@@ -594,6 +594,22 @@ def test_device_memory_roundtrip_is_bound_to_response_and_not_saved(voice_env):
 def test_device_memory_timeout_finishes_without_server_memory_fallback(voice_env, monkeypatch):
     client, repo, agents, headers = voice_env
     monkeypatch.setattr(settings, "LOCAL_MEMORY_CONTEXT_TIMEOUT_SECONDS", 0.1)
+    captured = []
+
+    @entrypoint(checkpointer=MemorySaver())
+    async def inspect_agent(inputs, *, previous, config):
+        from app.services.memory.local_context import device_memory
+
+        value = device_memory(
+            config["configurable"]["user_id"], config["configurable"]["thread_id"]
+        )
+        captured.append((value.context.context_status, value.context.epoch_known))
+        answer = AIMessage(content="超时降级回复。")
+        return entrypoint.final(
+            value={"messages": [answer]}, save={"messages": inputs["messages"] + [answer]}
+        )
+
+    agents["chatbot"] = inspect_agent
     auth = headers()
     session = create(client, auth, input_mode="text", memory_mode="local")
     with connect(client, session, auth) as ws:
@@ -602,10 +618,12 @@ def test_device_memory_timeout_finishes_without_server_memory_fallback(voice_env
         events = read_until(ws, "response.done")
         assert any(item["type"] == "memory.context.unavailable" for item in events)
         assert events[-1]["execution_status"] == "completed"
+        assert "memory_context_ready_ms" in events[-1]["latency_ms"]
         event(ws, "memory.context", response_id=events[-1]["response_id"], context={})
         assert read_until(ws, "error")[-1]["code"] == "stale_memory_context"
         event(ws, "session.close")
         read_until(ws, "session.closed")
+    assert captured == [("timeout", False)]
 
 
 def test_text_mode_skips_asr_and_keeps_agent_tts_and_history(voice_env, monkeypatch):

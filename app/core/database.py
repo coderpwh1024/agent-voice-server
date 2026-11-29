@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.store.postgres import AsyncPostgresStore
+from langgraph.store.postgres.base import PostgresIndexConfig
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
@@ -10,6 +11,46 @@ from psycopg_pool import AsyncConnectionPool
 from app.core.settings import settings
 
 logger = logging.getLogger(__name__)
+
+
+def _store_index_config() -> PostgresIndexConfig | None:
+    if not settings.LAYERED_MEMORY_ENABLED or not settings.LAYERED_MEMORY_VECTOR_ENABLED:
+        return None
+    key = settings.MEM0_API_KEY or settings.DASHSCOPE_API_KEY or settings.OPENAI_API_KEY
+    if key is None:
+        logger.warning(
+            "LAYERED_MEMORY_VECTOR_ENABLED=true but no embedding API key is configured; "
+            "falling back to structured and lexical store search"
+        )
+        return None
+    from langchain_openai import OpenAIEmbeddings
+
+    use_dashscope_or_mem0 = bool(settings.MEM0_API_KEY or settings.DASHSCOPE_API_KEY)
+    base_url = (
+        (settings.MEM0_BASE_URL or settings.DASHSCOPE_BASE_URL) if use_dashscope_or_mem0 else None
+    )
+    model = settings.MEM0_EMBEDDING_MODEL or (
+        settings.DASHSCOPE_EMBEDDING_MODEL if use_dashscope_or_mem0 else "text-embedding-3-small"
+    )
+    embed = OpenAIEmbeddings(
+        model=model,
+        api_key=key,
+        base_url=base_url,
+        dimensions=settings.LAYERED_MEMORY_EMBEDDING_DIMS,
+        timeout=settings.LAYERED_MEMORY_SEARCH_TIMEOUT_SECONDS,
+        max_retries=0,
+    )
+    logger.info(
+        "Configured AsyncPostgresStore vector index model=%s dims=%d",
+        model,
+        settings.LAYERED_MEMORY_EMBEDDING_DIMS,
+    )
+    return PostgresIndexConfig(
+        dims=settings.LAYERED_MEMORY_EMBEDDING_DIMS,
+        embed=embed,
+        fields=["text", "subject", "aliases"],
+        distance_type="cosine",
+    )
 
 
 def validate_postgres_config() -> None:
@@ -97,7 +138,8 @@ async def get_postgres_store():
         check=AsyncConnectionPool.check_connection,
     ) as pool:
         try:
-            store = AsyncPostgresStore(pool)  # type: ignore[bad-argument-type]
+            index_config = _store_index_config()
+            store = AsyncPostgresStore(pool, index=index_config)  # type: ignore[bad-argument-type]
             await store.setup()
             yield store
         finally:

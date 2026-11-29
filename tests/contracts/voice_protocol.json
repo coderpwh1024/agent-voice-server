@@ -214,6 +214,422 @@
       "title": "Configure",
       "type": "object"
     },
+    "DeviceLocation": {
+      "additionalProperties": false,
+      "properties": {
+        "latitude": {
+          "maximum": 90,
+          "minimum": -90,
+          "title": "Latitude",
+          "type": "number"
+        },
+        "longitude": {
+          "maximum": 180,
+          "minimum": -180,
+          "title": "Longitude",
+          "type": "number"
+        },
+        "accuracy_meters": {
+          "minimum": 0,
+          "title": "Accuracy Meters",
+          "type": "number"
+        },
+        "captured_at": {
+          "format": "date-time",
+          "title": "Captured At",
+          "type": "string"
+        },
+        "coordinate_system": {
+          "default": "wgs84",
+          "enum": [
+            "wgs84",
+            "gcj02"
+          ],
+          "title": "Coordinate System",
+          "type": "string"
+        }
+      },
+      "required": [
+        "latitude",
+        "longitude",
+        "accuracy_meters",
+        "captured_at"
+      ],
+      "title": "DeviceLocation",
+      "type": "object"
+    },
+    "LocalMemoryContext": {
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "epoch": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Epoch",
+          "type": "integer"
+        },
+        "epoch_known": {
+          "default": true,
+          "title": "Epoch Known",
+          "type": "boolean"
+        },
+        "context_status": {
+          "default": "ok",
+          "enum": [
+            "ok",
+            "timeout",
+            "unavailable"
+          ],
+          "title": "Context Status",
+          "type": "string"
+        },
+        "total_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Total Count",
+          "type": "integer"
+        },
+        "memories": {
+          "items": {
+            "$ref": "#/$defs/LocalMemoryReference"
+          },
+          "maxItems": 8,
+          "title": "Memories",
+          "type": "array"
+        },
+        "core_memories": {
+          "items": {
+            "$ref": "#/$defs/LocalMemoryReference"
+          },
+          "maxItems": 6,
+          "title": "Core Memories",
+          "type": "array"
+        },
+        "active_procedures": {
+          "items": {
+            "$ref": "#/$defs/LocalMemoryReference"
+          },
+          "maxItems": 6,
+          "title": "Active Procedures",
+          "type": "array"
+        }
+      },
+      "title": "LocalMemoryContext",
+      "type": "object"
+    },
+    "LocalMemoryContextInput": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Event Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "memory.context",
+          "title": "Type",
+          "type": "string"
+        },
+        "response_id": {
+          "format": "uuid",
+          "title": "Response Id",
+          "type": "string"
+        },
+        "context": {
+          "$ref": "#/$defs/LocalMemoryContext"
+        }
+      },
+      "required": [
+        "event_id",
+        "type",
+        "response_id",
+        "context"
+      ],
+      "title": "LocalMemoryContextInput",
+      "type": "object"
+    },
+    "LocalMemoryReference": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "format": "uuid",
+          "title": "Id",
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "profile",
+            "person",
+            "project",
+            "episode",
+            "procedure"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "text": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "procedure_key": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Procedure Key"
+        },
+        "procedure_domain": {
+          "anyOf": [
+            {
+              "enum": [
+                "image",
+                "video",
+                "email",
+                "chat",
+                "general"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Procedure Domain"
+        },
+        "fact_key": {
+          "anyOf": [
+            {
+              "enum": [
+                "preferred_name",
+                "response_style",
+                "home_city",
+                "preference",
+                "status",
+                "decision"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fact Key"
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "maxLength": 60,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Subject"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scope"
+        },
+        "topic": {
+          "anyOf": [
+            {
+              "enum": [
+                "image",
+                "video",
+                "email",
+                "project",
+                "other"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Topic"
+        },
+        "event_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Event At"
+        }
+      },
+      "required": [
+        "id",
+        "category",
+        "text"
+      ],
+      "title": "LocalMemoryReference",
+      "type": "object"
+    },
+    "LocationResult": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Event Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "denied",
+            "unavailable"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "device_location": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceLocation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "location.result",
+          "title": "Type",
+          "type": "string"
+        },
+        "request_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Request Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "status",
+        "type",
+        "request_id"
+      ],
+      "title": "LocationResult",
+      "type": "object"
+    },
+    "LocationUpdate": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Event Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "denied",
+            "unavailable"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "device_location": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceLocation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "location.update",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "status",
+        "type"
+      ],
+      "title": "LocationUpdate",
+      "type": "object"
+    },
+    "MemoryConfirmationInput": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Event Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "memory.confirm",
+          "title": "Type",
+          "type": "string"
+        },
+        "confirmation_id": {
+          "maxLength": 64,
+          "minLength": 64,
+          "pattern": "^[a-f0-9]+$",
+          "title": "Confirmation Id",
+          "type": "string"
+        },
+        "approved": {
+          "title": "Approved",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "event_id",
+        "type",
+        "confirmation_id",
+        "approved"
+      ],
+      "title": "MemoryConfirmationInput",
+      "type": "object"
+    },
     "Ping": {
       "additionalProperties": false,
       "properties": {
@@ -365,303 +781,6 @@
       ],
       "title": "TextInput",
       "type": "object"
-    },
-    "MemoryConfirmationInput": {
-      "additionalProperties": false,
-      "properties": {
-        "event_id": {
-          "maxLength": 128,
-          "minLength": 1,
-          "title": "Event Id",
-          "type": "string"
-        },
-        "type": {
-          "const": "memory.confirm",
-          "title": "Type",
-          "type": "string"
-        },
-        "confirmation_id": {
-          "maxLength": 64,
-          "minLength": 64,
-          "pattern": "^[a-f0-9]+$",
-          "title": "Confirmation Id",
-          "type": "string"
-        },
-        "approved": {
-          "title": "Approved",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "event_id",
-        "type",
-        "confirmation_id",
-        "approved"
-      ],
-      "title": "MemoryConfirmationInput",
-      "type": "object"
-    },
-    "LocalMemoryContext": {
-      "additionalProperties": false,
-      "properties": {
-        "revision": {
-          "default": 0,
-          "minimum": 0,
-          "title": "Revision",
-          "type": "integer"
-        },
-        "epoch": {
-          "default": 0,
-          "minimum": 0,
-          "title": "Epoch",
-          "type": "integer"
-        },
-        "total_count": {
-          "default": 0,
-          "minimum": 0,
-          "title": "Total Count",
-          "type": "integer"
-        },
-        "memories": {
-          "items": {
-            "$ref": "#/$defs/LocalMemoryReference"
-          },
-          "maxItems": 8,
-          "title": "Memories",
-          "type": "array"
-        }
-      },
-      "title": "LocalMemoryContext",
-      "type": "object"
-    },
-    "LocalMemoryContextInput": {
-      "additionalProperties": false,
-      "properties": {
-        "event_id": {
-          "maxLength": 128,
-          "minLength": 1,
-          "title": "Event Id",
-          "type": "string"
-        },
-        "type": {
-          "const": "memory.context",
-          "title": "Type",
-          "type": "string"
-        },
-        "response_id": {
-          "format": "uuid",
-          "title": "Response Id",
-          "type": "string"
-        },
-        "context": {
-          "$ref": "#/$defs/LocalMemoryContext"
-        }
-      },
-      "required": [
-        "event_id",
-        "type",
-        "response_id",
-        "context"
-      ],
-      "title": "LocalMemoryContextInput",
-      "type": "object"
-    },
-    "LocalMemoryReference": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "format": "uuid",
-          "title": "Id",
-          "type": "string"
-        },
-        "category": {
-          "enum": [
-            "profile",
-            "person",
-            "project",
-            "episode",
-            "procedure"
-          ],
-          "title": "Category",
-          "type": "string"
-        },
-        "text": {
-          "maxLength": 1000,
-          "minLength": 1,
-          "title": "Text",
-          "type": "string"
-        },
-        "procedure_key": {
-          "anyOf": [
-            {
-              "const": "image_review_first",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Procedure Key"
-        },
-        "event_at": {
-          "anyOf": [
-            {
-              "format": "date-time",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Event At"
-        }
-      },
-      "required": [
-        "id",
-        "category",
-        "text"
-      ],
-      "title": "LocalMemoryReference",
-      "type": "object"
-    },
-    "DeviceLocation": {
-      "additionalProperties": false,
-      "properties": {
-        "latitude": {
-          "maximum": 90,
-          "minimum": -90,
-          "title": "Latitude",
-          "type": "number"
-        },
-        "longitude": {
-          "maximum": 180,
-          "minimum": -180,
-          "title": "Longitude",
-          "type": "number"
-        },
-        "accuracy_meters": {
-          "minimum": 0,
-          "title": "Accuracy Meters",
-          "type": "number"
-        },
-        "captured_at": {
-          "format": "date-time",
-          "title": "Captured At",
-          "type": "string"
-        },
-        "coordinate_system": {
-          "default": "wgs84",
-          "enum": [
-            "wgs84",
-            "gcj02"
-          ],
-          "title": "Coordinate System",
-          "type": "string"
-        }
-      },
-      "required": [
-        "latitude",
-        "longitude",
-        "accuracy_meters",
-        "captured_at"
-      ],
-      "title": "DeviceLocation",
-      "type": "object"
-    },
-    "LocationResult": {
-      "additionalProperties": false,
-      "properties": {
-        "event_id": {
-          "maxLength": 128,
-          "minLength": 1,
-          "title": "Event Id",
-          "type": "string"
-        },
-        "type": {
-          "const": "location.result",
-          "title": "Type",
-          "type": "string"
-        },
-        "request_id": {
-          "maxLength": 128,
-          "minLength": 1,
-          "title": "Request Id",
-          "type": "string"
-        },
-        "status": {
-          "enum": [
-            "ok",
-            "denied",
-            "unavailable"
-          ],
-          "title": "Status",
-          "type": "string"
-        },
-        "device_location": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DeviceLocation"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        }
-      },
-      "required": [
-        "event_id",
-        "status",
-        "type",
-        "request_id"
-      ],
-      "title": "LocationResult",
-      "type": "object"
-    },
-    "LocationUpdate": {
-      "additionalProperties": false,
-      "properties": {
-        "event_id": {
-          "maxLength": 128,
-          "minLength": 1,
-          "title": "Event Id",
-          "type": "string"
-        },
-        "status": {
-          "enum": [
-            "ok",
-            "denied",
-            "unavailable"
-          ],
-          "title": "Status",
-          "type": "string"
-        },
-        "device_location": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DeviceLocation"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "type": {
-          "const": "location.update",
-          "title": "Type",
-          "type": "string"
-        }
-      },
-      "required": [
-        "event_id",
-        "status",
-        "type"
-      ],
-      "title": "LocationUpdate",
-      "type": "object"
     }
   },
   "discriminator": {
@@ -671,16 +790,16 @@
       "input.commit": "#/$defs/CommitInput",
       "input.speech_hint": "#/$defs/SpeechHint",
       "input.text": "#/$defs/TextInput",
+      "location.result": "#/$defs/LocationResult",
+      "location.update": "#/$defs/LocationUpdate",
+      "memory.confirm": "#/$defs/MemoryConfirmationInput",
+      "memory.context": "#/$defs/LocalMemoryContextInput",
       "ping": "#/$defs/Ping",
       "playback.finished": "#/$defs/PlaybackFinished",
       "playback.progress": "#/$defs/PlaybackProgress",
       "response.cancel": "#/$defs/CancelResponse",
       "session.close": "#/$defs/CloseSession",
-      "session.configure": "#/$defs/Configure",
-      "memory.confirm": "#/$defs/MemoryConfirmationInput",
-      "memory.context": "#/$defs/LocalMemoryContextInput",
-      "location.result": "#/$defs/LocationResult",
-      "location.update": "#/$defs/LocationUpdate"
+      "session.configure": "#/$defs/Configure"
     },
     "propertyName": "type"
   },

@@ -297,6 +297,18 @@ class Settings(BaseSettings):
     LOCAL_MEMORY_EXTRACTION_TIMEOUT_SECONDS: float = Field(default=20, ge=1, le=120)
     LOCAL_MEMORY_CONTEXT_TIMEOUT_SECONDS: float = Field(default=3, ge=0.1, le=10)
 
+    LAYERED_MEMORY_ENABLED: bool = True
+    LAYERED_MEMORY_SEARCH_TIMEOUT_SECONDS: float = Field(default=0.8, ge=0.1, le=10)
+    LAYERED_MEMORY_MAX_CONTEXT_CHARS: int = Field(default=3000, ge=200, le=20000)
+    LAYERED_MEMORY_HOT_CACHE_TTL_SECONDS: float = Field(default=60.0, ge=1.0, le=3600.0)
+    LAYERED_MEMORY_VECTOR_ENABLED: bool = False
+    LAYERED_MEMORY_EMBEDDING_DIMS: int = Field(default=1024, ge=1, le=4096)
+    LAYERED_MEMORY_ARCHIVE_RECALL_ENABLED: bool = True
+    LAYERED_MEMORY_ARCHIVE_TIMEOUT_SECONDS: float = Field(default=3.0, ge=0.2, le=30)
+    LAYERED_MEMORY_REFLECTION_ENABLED: bool = True
+    LAYERED_MEMORY_REFLECTION_DEBOUNCE_SECONDS: float = Field(default=8.0, ge=0.5, le=300.0)
+    LAYERED_MEMORY_REFLECTION_TIMEOUT_SECONDS: float = Field(default=20.0, ge=1.0, le=120.0)
+
     MEM0_ENABLED: bool = False
     MEM0_COLLECTION_NAME: str = Field(default="mem0_chat", pattern=r"^mem0_[a-z][a-z0-9_]{0,39}$")
     MEM0_LLM_MODEL: str = Field(default="qwen4-max", min_length=1)

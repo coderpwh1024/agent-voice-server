@@ -780,27 +780,36 @@ class VoiceConnection:
             async with asyncio.timeout(180), thread_guard(self.repo, self.session.thread_id):
                 location = self.turn_locations.pop(turn.response_id, None)
                 request = self.location_requests.get(turn.response_id)
-                if request is not None:
+
+                async def _resolve_location() -> DeviceLocation | None:
+                    if request is None:
+                        return location
                     try:
                         async with asyncio.timeout(self.settings.VOICE_LOCATION_TIMEOUT_SECONDS):
-                            location = await request
+                            return await request
                     except TimeoutError:
                         logger.info(
                             "Device location request timed out response_id=%s", turn.response_id
                         )
+                        return location
                     finally:
                         self.location_requests.pop(turn.response_id, None)
+
+                async def _resolve_memory() -> LocalMemoryContext | None:
+                    if self.session.memory_mode != "local":
+                        return None
+                    return await self.request_memory_context(turn)
+
+                location, local_memory = await asyncio.gather(
+                    _resolve_location(), _resolve_memory()
+                )
                 data = StreamInput(
                     message=turn.input_text,
                     model=self.session.model,
                     thread_id=self.session.thread_id,
                     user_id=self.session.user_id,
                     device_location=location,
-                    local_memory=(
-                        await self.request_memory_context(turn)
-                        if self.session.memory_mode == "local"
-                        else None
-                    ),
+                    local_memory=local_memory,
                 )
                 kwargs, run_id = await build_run_input(
                     data,
@@ -930,19 +939,29 @@ class VoiceConnection:
         try:
             async with asyncio.timeout(self.settings.LOCAL_MEMORY_CONTEXT_TIMEOUT_SECONDS):
                 context = await future
+            self.mark_timing(turn.response_id, "memory_context_ready")
             logger.info(
-                "Local memory context received response_id=%s revision=%d epoch=%d references=%d duration_ms=%d",
+                "Local memory context received response_id=%s revision=%d epoch=%d "
+                "epoch_known=%s references=%d core=%d procedures=%d duration_ms=%d",
                 turn.response_id,
                 context.revision,
                 context.epoch,
+                context.epoch_known,
                 len(context.memories),
+                len(context.core_memories),
+                len(context.active_procedures),
                 int((time.monotonic() - started) * 1000),
             )
             return context
         except TimeoutError:
-            logger.warning("Local memory context timed out response_id=%s", turn.response_id)
+            self.mark_timing(turn.response_id, "memory_context_ready")
+            logger.warning(
+                "Local memory context timed out response_id=%s duration_ms=%d",
+                turn.response_id,
+                int((time.monotonic() - started) * 1000),
+            )
             await self.emit("memory.context.unavailable", response_id=turn.response_id)
-            return LocalMemoryContext()
+            return LocalMemoryContext(context_status="timeout", epoch_known=False)
         finally:
             self.memory_requests.pop(turn.response_id, None)
 

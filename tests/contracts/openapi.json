@@ -5,25 +5,6 @@
     "version": "0.1.0"
   },
   "paths": {
-    "/health": {
-      "get": {
-        "summary": "Health Check",
-        "description": "Health check endpoint.",
-        "operationId": "health_check",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_str__str__"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/auth/token": {
       "post": {
         "summary": "Issue Token",
@@ -406,6 +387,25 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Health Check",
+        "description": "Health check endpoint.",
+        "operationId": "health_check",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__str__"
                 }
               }
             }
@@ -959,6 +959,577 @@
         }
       }
     },
+    "/layered-memories": {
+      "get": {
+        "tags": [
+          "layered-memories"
+        ],
+        "summary": "List Layered Memories",
+        "operationId": "list_layered_memories",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "layer",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "core_profile",
+                    "semantic_entity",
+                    "episodic",
+                    "procedural",
+                    "digest"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Layer"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scope"
+            }
+          },
+          {
+            "name": "include_inactive",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Inactive"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_LayeredMemoryList_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "layered-memories"
+        ],
+        "summary": "Upsert Layered Memory",
+        "operationId": "upsert_layered_memory",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LayeredMemoryCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_LayeredMemoryItem_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "layered-memories"
+        ],
+        "summary": "Forget All Layered Memories",
+        "operationId": "forget_all_layered_memories",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_LayeredMemoryDeleteResult_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/layered-memories/{memory_id}": {
+      "patch": {
+        "tags": [
+          "layered-memories"
+        ],
+        "summary": "Update Layered Memory",
+        "operationId": "update_layered_memory",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "memory_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Memory Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LayeredMemoryUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_LayeredMemoryItem_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "layered-memories"
+        ],
+        "summary": "Forget Layered Memory",
+        "operationId": "forget_layered_memory",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "memory_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Memory Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_LayeredMemoryDeleteResult_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/layered-memories/{memory_id}/lineage": {
+      "get": {
+        "tags": [
+          "layered-memories"
+        ],
+        "summary": "Layered Memory Lineage",
+        "operationId": "layered_memory_lineage",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "memory_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Memory Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_LayeredMemoryLineage_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/layered-memories/reflect": {
+      "post": {
+        "tags": [
+          "layered-memories"
+        ],
+        "summary": "Trigger Reflection",
+        "operationId": "trigger_reflection",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReflectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ReflectionRunResult_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/local-memories/extract": {
+      "post": {
+        "tags": [
+          "local-memories"
+        ],
+        "summary": "Extract Local Memories",
+        "operationId": "extract_local_memories",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LocalMemoryExtractionInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_LocalMemoryExtractionResult_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/skills/email/send": {
       "post": {
         "tags": [
@@ -1353,6 +1924,697 @@
         }
       }
     },
+    "/images": {
+      "post": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Create Image",
+        "operationId": "create_image",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9_-]+$",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImageCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ImageTask_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "images"
+        ],
+        "summary": "List Images",
+        "operationId": "list_images",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Page Size"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ImageStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "pattern": "^[^\\x00]+$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "name": "search_field",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "title",
+                    "content"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Search Field"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ImageTaskPage_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/images/{image_id}/edits": {
+      "post": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Edit Image",
+        "operationId": "edit_image",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "image_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "exclusiveMinimum": 0,
+              "title": "Image Id"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9_-]+$",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImageCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ImageTask_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/images/loops": {
+      "get": {
+        "tags": [
+          "images"
+        ],
+        "summary": "List Image Loop History",
+        "description": "List the current user's image editing history, newest loop first.",
+        "operationId": "list_image_loop_history",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 10,
+              "title": "Page Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ImageLoopHistoryPage_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/images/loops/{root_image_id}": {
+      "get": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Get Image Loop History",
+        "description": "Get a recorded image editing loop by its root image ID.",
+        "operationId": "get_image_loop_history",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "root_image_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "exclusiveMinimum": 0,
+              "title": "Root Image Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ImageLoopHistory_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/images/{image_id}/loop": {
+      "get": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Get Image Loop",
+        "operationId": "get_image_loop",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "image_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "exclusiveMinimum": 0,
+              "title": "Image Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ImageLoop_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/images/{image_id}/loop/edits": {
+      "post": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Edit Image Loop",
+        "operationId": "edit_image_loop",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "image_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "exclusiveMinimum": 0,
+              "title": "Image Id"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9_-]+$",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImageCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ImageTask_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/images/{image_id}/loop/close": {
+      "post": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Close Image Loop",
+        "operationId": "close_image_loop",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "image_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "exclusiveMinimum": 0,
+              "title": "Image Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImageLoopClose"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ImageLoop_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/images/{image_id}": {
+      "get": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Get Image",
+        "operationId": "get_image",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "image_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "exclusiveMinimum": 0,
+              "title": "Image Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ImageTask_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Update Image",
+        "operationId": "update_image",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "image_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "exclusiveMinimum": 0,
+              "title": "Image Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImageMetadataUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ImageTask_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "images"
+        ],
+        "summary": "Delete Image",
+        "operationId": "delete_image",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "image_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 9223372036854775807,
+              "exclusiveMinimum": 0,
+              "title": "Image Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__bool__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/files": {
       "post": {
         "tags": [
@@ -1563,6 +2825,149 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiResponse_ChatMessage_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/executions": {
+      "get": {
+        "summary": "Executions",
+        "operationId": "executions",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "mem0-chatbot",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ExecutionList_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/{agent_id}/executions": {
+      "get": {
+        "summary": "Executions",
+        "operationId": "executions_with_agent_id",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          },
+          {
+            "name": "thread_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "User Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ExecutionList_"
                 }
               }
             }
@@ -2218,904 +3623,6 @@
           }
         }
       }
-    },
-    "/executions": {
-      "get": {
-        "summary": "Executions",
-        "operationId": "executions",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "thread_id",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "title": "Thread Id"
-            }
-          },
-          {
-            "name": "user_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "User Id"
-            }
-          },
-          {
-            "name": "agent_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "default": "mem0-chatbot",
-              "title": "Agent Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_ExecutionList_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/{agent_id}/executions": {
-      "get": {
-        "summary": "Executions",
-        "operationId": "executions_with_agent_id",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Agent Id"
-            }
-          },
-          {
-            "name": "thread_id",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "title": "Thread Id"
-            }
-          },
-          {
-            "name": "user_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "User Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_ExecutionList_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/local-memories/extract": {
-      "post": {
-        "tags": [
-          "local-memories"
-        ],
-        "summary": "Extract Local Memories",
-        "operationId": "extract_local_memories",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "user_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "User Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/LocalMemoryExtractionInput"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_LocalMemoryExtractionResult_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/images": {
-      "post": {
-        "tags": [
-          "images"
-        ],
-        "summary": "Create Image",
-        "operationId": "create_image",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "idempotency-key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "pattern": "^[a-zA-Z0-9_-]+$",
-              "title": "Idempotency-Key"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ImageCreate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "202": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_ImageTask_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "get": {
-        "tags": [
-          "images"
-        ],
-        "summary": "List Images",
-        "operationId": "list_images",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "page",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 2147483647,
-              "minimum": 1,
-              "default": 1,
-              "title": "Page"
-            }
-          },
-          {
-            "name": "page_size",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 100,
-              "minimum": 1,
-              "default": 20,
-              "title": "Page Size"
-            }
-          },
-          {
-            "name": "status",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/ImageStatus"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Status"
-            }
-          },
-          {
-            "name": "q",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 200,
-                  "pattern": "^[^\\x00]+$"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Q"
-            }
-          },
-          {
-            "name": "search_field",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "enum": [
-                    "title",
-                    "content"
-                  ],
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Search Field"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_ImageTaskPage_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/images/{image_id}/edits": {
-      "post": {
-        "tags": [
-          "images"
-        ],
-        "summary": "Edit Image",
-        "operationId": "edit_image",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "image_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "maximum": 9223372036854775807,
-              "exclusiveMinimum": 0,
-              "title": "Image Id"
-            }
-          },
-          {
-            "name": "idempotency-key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "pattern": "^[a-zA-Z0-9_-]+$",
-              "title": "Idempotency-Key"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ImageCreate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "202": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_ImageTask_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/images/loops": {
-      "get": {
-        "tags": [
-          "images"
-        ],
-        "summary": "List Image Loop History",
-        "description": "List the current user's image editing history, newest loop first.",
-        "operationId": "list_image_loop_history",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "page",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 2147483647,
-              "minimum": 1,
-              "default": 1,
-              "title": "Page"
-            }
-          },
-          {
-            "name": "page_size",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 100,
-              "minimum": 1,
-              "default": 10,
-              "title": "Page Size"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_ImageLoopHistoryPage_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/images/loops/{root_image_id}": {
-      "get": {
-        "tags": [
-          "images"
-        ],
-        "summary": "Get Image Loop History",
-        "description": "Get a recorded image editing loop by its root image ID.",
-        "operationId": "get_image_loop_history",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "root_image_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "maximum": 9223372036854775807,
-              "exclusiveMinimum": 0,
-              "title": "Root Image Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_ImageLoopHistory_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/images/{image_id}": {
-      "get": {
-        "tags": [
-          "images"
-        ],
-        "summary": "Get Image",
-        "operationId": "get_image",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "image_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "maximum": 9223372036854775807,
-              "exclusiveMinimum": 0,
-              "title": "Image Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_ImageTask_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "patch": {
-        "tags": [
-          "images"
-        ],
-        "summary": "Update Image",
-        "operationId": "update_image",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "image_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "maximum": 9223372036854775807,
-              "exclusiveMinimum": 0,
-              "title": "Image Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ImageMetadataUpdate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_ImageTask_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "delete": {
-        "tags": [
-          "images"
-        ],
-        "summary": "Delete Image",
-        "operationId": "delete_image",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "image_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "maximum": 9223372036854775807,
-              "exclusiveMinimum": 0,
-              "title": "Image Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_str__bool__"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/images/{image_id}/loop": {
-      "get": {
-        "tags": [
-          "images"
-        ],
-        "summary": "Get Image Loop",
-        "operationId": "get_image_loop",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "image_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "maximum": 9223372036854775807,
-              "exclusiveMinimum": 0,
-              "title": "Image Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_ImageLoop_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/images/{image_id}/loop/edits": {
-      "post": {
-        "tags": [
-          "images"
-        ],
-        "summary": "Edit Image Loop",
-        "operationId": "edit_image_loop",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "image_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "maximum": 9223372036854775807,
-              "exclusiveMinimum": 0,
-              "title": "Image Id"
-            }
-          },
-          {
-            "name": "idempotency-key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "pattern": "^[a-zA-Z0-9_-]+$",
-              "title": "Idempotency-Key"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ImageCreate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "202": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_ImageTask_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/images/{image_id}/loop/close": {
-      "post": {
-        "tags": [
-          "images"
-        ],
-        "summary": "Close Image Loop",
-        "operationId": "close_image_loop",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "image_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "maximum": 9223372036854775807,
-              "exclusiveMinimum": 0,
-              "title": "Image Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ImageLoopClose"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_ImageLoop_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
     }
   },
   "components": {
@@ -3446,6 +3953,146 @@
         ],
         "title": "ApiResponse[EmailSendResult]"
       },
+      "ApiResponse_ExecutionList_": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionList"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ApiResponse[ExecutionList]"
+      },
+      "ApiResponse_FeedbackResponse_": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FeedbackResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ApiResponse[FeedbackResponse]"
+      },
+      "ApiResponse_ImageLoopHistoryPage_": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImageLoopHistoryPage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ApiResponse[ImageLoopHistoryPage]"
+      },
+      "ApiResponse_ImageLoopHistory_": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImageLoopHistory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ApiResponse[ImageLoopHistory]"
+      },
+      "ApiResponse_ImageLoop_": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImageLoop"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ApiResponse[ImageLoop]"
+      },
       "ApiResponse_ImageTaskPage_": {
         "properties": {
           "code": {
@@ -3502,7 +4149,7 @@
         ],
         "title": "ApiResponse[ImageTask]"
       },
-      "ApiResponse_ImageLoop_": {
+      "ApiResponse_LayeredMemoryDeleteResult_": {
         "properties": {
           "code": {
             "type": "integer",
@@ -3515,7 +4162,7 @@
           "data": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/ImageLoop"
+                "$ref": "#/components/schemas/LayeredMemoryDeleteResult"
               },
               {
                 "type": "null"
@@ -3528,9 +4175,9 @@
           "code",
           "message"
         ],
-        "title": "ApiResponse[ImageLoop]"
+        "title": "ApiResponse[LayeredMemoryDeleteResult]"
       },
-      "ApiResponse_FeedbackResponse_": {
+      "ApiResponse_LayeredMemoryItem_": {
         "properties": {
           "code": {
             "type": "integer",
@@ -3543,7 +4190,7 @@
           "data": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/FeedbackResponse"
+                "$ref": "#/components/schemas/LayeredMemoryItem"
               },
               {
                 "type": "null"
@@ -3556,7 +4203,91 @@
           "code",
           "message"
         ],
-        "title": "ApiResponse[FeedbackResponse]"
+        "title": "ApiResponse[LayeredMemoryItem]"
+      },
+      "ApiResponse_LayeredMemoryLineage_": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LayeredMemoryLineage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ApiResponse[LayeredMemoryLineage]"
+      },
+      "ApiResponse_LayeredMemoryList_": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LayeredMemoryList"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ApiResponse[LayeredMemoryList]"
+      },
+      "ApiResponse_LocalMemoryExtractionResult_": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocalMemoryExtractionResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ApiResponse[LocalMemoryExtractionResult]"
       },
       "ApiResponse_MemoryDeleteResult_": {
         "properties": {
@@ -3669,6 +4400,34 @@
           "message"
         ],
         "title": "ApiResponse[MemoryRecord]"
+      },
+      "ApiResponse_ReflectionRunResult_": {
+        "properties": {
+          "code": {
+            "type": "integer",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReflectionRunResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ApiResponse[ReflectionRunResult]"
       },
       "ApiResponse_ServiceMetadata_": {
         "properties": {
@@ -4567,6 +5326,50 @@
         "title": "DeveloperMessage",
         "description": "A developer message."
       },
+      "DeviceLocation": {
+        "properties": {
+          "latitude": {
+            "type": "number",
+            "maximum": 90.0,
+            "minimum": -90.0,
+            "title": "Latitude"
+          },
+          "longitude": {
+            "type": "number",
+            "maximum": 180.0,
+            "minimum": -180.0,
+            "title": "Longitude"
+          },
+          "accuracy_meters": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Accuracy Meters"
+          },
+          "captured_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Captured At"
+          },
+          "coordinate_system": {
+            "type": "string",
+            "enum": [
+              "wgs84",
+              "gcj02"
+            ],
+            "title": "Coordinate System",
+            "default": "wgs84"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "latitude",
+          "longitude",
+          "accuracy_meters",
+          "captured_at"
+        ],
+        "title": "DeviceLocation"
+      },
       "DocumentInputContent": {
         "properties": {
           "type": {
@@ -4764,6 +5567,370 @@
         ],
         "title": "EmailSendResult"
       },
+      "ExecutionConfirmation": {
+        "properties": {
+          "confirmation_id": {
+            "type": "string",
+            "title": "Confirmation Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "confirmation_id",
+          "label",
+          "expires_at"
+        ],
+        "title": "ExecutionConfirmation"
+      },
+      "ExecutionImage": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url"
+          },
+          "source_image_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Image Id"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "create_time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Create Time"
+          },
+          "loop_root_image_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loop Root Image Id"
+          },
+          "loop_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loop Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "status"
+        ],
+        "title": "ExecutionImage"
+      },
+      "ExecutionImageResults": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExecutionImage"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 1,
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ExecutionImageResults"
+      },
+      "ExecutionList": {
+        "properties": {
+          "executions": {
+            "items": {
+              "$ref": "#/components/schemas/ExecutionSnapshot"
+            },
+            "type": "array",
+            "title": "Executions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "executions"
+        ],
+        "title": "ExecutionList"
+      },
+      "ExecutionSnapshot": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "execution.progress",
+            "title": "Type",
+            "default": "execution.progress"
+          },
+          "version": {
+            "type": "integer",
+            "const": 1,
+            "title": "Version",
+            "default": 1
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "response_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Id"
+          },
+          "message_id": {
+            "type": "string",
+            "title": "Message Id"
+          },
+          "input_message_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Message Id"
+          },
+          "sequence": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Sequence",
+            "default": 0
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "succeeded",
+              "warning",
+              "failed",
+              "cancelled",
+              "waiting_input",
+              "waiting_confirmation",
+              "unknown"
+            ],
+            "title": "Status",
+            "default": "running"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ExecutionStep"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Steps"
+          },
+          "confirmation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionConfirmation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "default": ""
+          },
+          "video": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Video"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionImage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "image_results": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionImageResults"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "message_id"
+        ],
+        "title": "ExecutionSnapshot"
+      },
+      "ExecutionStep": {
+        "properties": {
+          "step_id": {
+            "type": "string",
+            "title": "Step Id"
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "succeeded",
+              "warning",
+              "failed",
+              "cancelled",
+              "waiting_input",
+              "waiting_confirmation",
+              "unknown"
+            ],
+            "title": "Status",
+            "default": "running"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "step_id",
+          "stage",
+          "label"
+        ],
+        "title": "ExecutionStep"
+      },
       "FakeModelName": {
         "type": "string",
         "enum": [
@@ -4941,213 +6108,49 @@
         ],
         "title": "ImageCreate"
       },
-      "ImageMetadataUpdate": {
+      "ImageInputContent": {
         "properties": {
-          "title": {
+          "type": {
             "type": "string",
-            "maxLength": 200,
-            "minLength": 1,
-            "pattern": "^[^\\x00]+$",
-            "title": "Title"
+            "const": "image",
+            "title": "Type",
+            "default": "image"
+          },
+          "source": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/InputContentDataSource"
+              },
+              {
+                "$ref": "#/components/schemas/InputContentUrlSource"
+              }
+            ],
+            "title": "Source",
+            "discriminator": {
+              "propertyName": "type",
+              "mapping": {
+                "data": "#/components/schemas/InputContentDataSource",
+                "url": "#/components/schemas/InputContentUrlSource"
+              }
+            }
+          },
+          "metadata": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
           }
         },
-        "additionalProperties": false,
+        "additionalProperties": true,
         "type": "object",
         "required": [
-          "title"
+          "source"
         ],
-        "title": "ImageMetadataUpdate"
-      },
-      "ImageStatus": {
-        "type": "string",
-        "enum": [
-          "QUEUED",
-          "SUBMITTING",
-          "PENDING",
-          "RUNNING",
-          "STORING",
-          "SUCCEEDED",
-          "FAILED",
-          "SUBMISSION_UNKNOWN",
-          "CANCELED"
-        ],
-        "title": "ImageStatus"
-      },
-      "ImageTask": {
-        "properties": {
-          "id": {
-            "type": "integer",
-            "maximum": 9.223372036854776e+18,
-            "exclusiveMinimum": 0.0,
-            "title": "Id"
-          },
-          "title": {
-            "type": "string",
-            "title": "Title"
-          },
-          "prompt": {
-            "type": "string",
-            "title": "Prompt"
-          },
-          "model": {
-            "type": "string",
-            "enum": [
-              "qwen-image-3.0-pro",
-              "qwen-image-3.0",
-              "qwen-image-2.1-pro",
-              "qwen-image-2.1-turbo"
-            ],
-            "title": "Model"
-          },
-          "status": {
-            "$ref": "#/components/schemas/ImageStatus"
-          },
-          "source_image_id": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "maximum": 9.223372036854776e+18,
-                "exclusiveMinimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source Image Id"
-          },
-          "source_file_ids": {
-            "items": {
-              "type": "integer",
-              "maximum": 9.223372036854776e+18,
-              "exclusiveMinimum": 0.0
-            },
-            "type": "array",
-            "title": "Source File Ids"
-          },
-          "size": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Size"
-          },
-          "image_url": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 2083,
-                "minLength": 1,
-                "format": "uri"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Image Url"
-          },
-          "error_code": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error Code"
-          },
-          "create_time": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Create Time"
-          },
-          "update_time": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Update Time"
-          },
-          "loop_root_image_id": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "maximum": 9.223372036854776e+18,
-                "exclusiveMinimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Loop Root Image Id"
-          },
-          "loop_version": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Loop Version"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "title",
-          "prompt",
-          "model",
-          "status",
-          "source_image_id",
-          "source_file_ids",
-          "size",
-          "image_url",
-          "error_code",
-          "create_time",
-          "update_time"
-        ],
-        "title": "ImageTask"
-      },
-      "ImageTaskPage": {
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/ImageTask"
-            },
-            "type": "array",
-            "title": "Items"
-          },
-          "total": {
-            "type": "integer",
-            "title": "Total"
-          },
-          "page": {
-            "type": "integer",
-            "title": "Page"
-          },
-          "page_size": {
-            "type": "integer",
-            "title": "Page Size"
-          },
-          "total_pages": {
-            "type": "integer",
-            "title": "Total Pages"
-          }
-        },
-        "type": "object",
-        "required": [
-          "items",
-          "total",
-          "page",
-          "page_size",
-          "total_pages"
-        ],
-        "title": "ImageTaskPage"
+        "title": "ImageInputContent",
+        "description": "An image input content fragment."
       },
       "ImageLoop": {
         "properties": {
@@ -5363,105 +6366,213 @@
         ],
         "title": "ImageLoopHistoryPage"
       },
-      "ApiResponse_ImageLoopHistory_": {
+      "ImageMetadataUpdate": {
         "properties": {
-          "code": {
-            "type": "integer",
-            "title": "Code"
-          },
-          "message": {
+          "title": {
             "type": "string",
-            "title": "Message"
-          },
-          "data": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ImageLoopHistory"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "^[^\\x00]+$",
+            "title": "Title"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
-          "code",
-          "message"
+          "title"
         ],
-        "title": "ApiResponse[ImageLoopHistory]"
+        "title": "ImageMetadataUpdate"
       },
-      "ApiResponse_ImageLoopHistoryPage_": {
+      "ImageStatus": {
+        "type": "string",
+        "enum": [
+          "QUEUED",
+          "SUBMITTING",
+          "PENDING",
+          "RUNNING",
+          "STORING",
+          "SUCCEEDED",
+          "FAILED",
+          "SUBMISSION_UNKNOWN",
+          "CANCELED"
+        ],
+        "title": "ImageStatus"
+      },
+      "ImageTask": {
         "properties": {
-          "code": {
+          "id": {
             "type": "integer",
-            "title": "Code"
+            "maximum": 9.223372036854776e+18,
+            "exclusiveMinimum": 0.0,
+            "title": "Id"
           },
-          "message": {
+          "title": {
             "type": "string",
-            "title": "Message"
+            "title": "Title"
           },
-          "data": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ImageLoopHistoryPage"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "code",
-          "message"
-        ],
-        "title": "ApiResponse[ImageLoopHistoryPage]"
-      },
-      "ImageInputContent": {
-        "properties": {
-          "type": {
+          "prompt": {
             "type": "string",
-            "const": "image",
-            "title": "Type",
-            "default": "image"
+            "title": "Prompt"
           },
-          "source": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/InputContentDataSource"
-              },
-              {
-                "$ref": "#/components/schemas/InputContentUrlSource"
-              }
+          "model": {
+            "type": "string",
+            "enum": [
+              "qwen-image-3.0-pro",
+              "qwen-image-3.0",
+              "qwen-image-2.1-pro",
+              "qwen-image-2.1-turbo"
             ],
-            "title": "Source",
-            "discriminator": {
-              "propertyName": "type",
-              "mapping": {
-                "data": "#/components/schemas/InputContentDataSource",
-                "url": "#/components/schemas/InputContentUrlSource"
-              }
-            }
+            "title": "Model"
           },
-          "metadata": {
+          "status": {
+            "$ref": "#/components/schemas/ImageStatus"
+          },
+          "source_image_id": {
             "anyOf": [
-              {},
+              {
+                "type": "integer",
+                "maximum": 9.223372036854776e+18,
+                "exclusiveMinimum": 0.0
+              },
               {
                 "type": "null"
               }
             ],
-            "title": "Metadata"
+            "title": "Source Image Id"
+          },
+          "source_file_ids": {
+            "items": {
+              "type": "integer",
+              "maximum": 9.223372036854776e+18,
+              "exclusiveMinimum": 0.0
+            },
+            "type": "array",
+            "title": "Source File Ids"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Size"
+          },
+          "image_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2083,
+                "minLength": 1,
+                "format": "uri"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Url"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "create_time": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Create Time"
+          },
+          "update_time": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Update Time"
+          },
+          "loop_root_image_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9.223372036854776e+18,
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loop Root Image Id"
+          },
+          "loop_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loop Version"
           }
         },
-        "additionalProperties": true,
         "type": "object",
         "required": [
-          "source"
+          "id",
+          "title",
+          "prompt",
+          "model",
+          "status",
+          "source_image_id",
+          "source_file_ids",
+          "size",
+          "image_url",
+          "error_code",
+          "create_time",
+          "update_time"
         ],
-        "title": "ImageInputContent",
-        "description": "An image input content fragment."
+        "title": "ImageTask"
+      },
+      "ImageTaskPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ImageTask"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "page_size": {
+            "type": "integer",
+            "title": "Page Size"
+          },
+          "total_pages": {
+            "type": "integer",
+            "title": "Total Pages"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "page_size",
+          "total_pages"
+        ],
+        "title": "ImageTaskPage"
       },
       "InputContentDataSource": {
         "properties": {
@@ -5520,6 +6631,1193 @@
         ],
         "title": "InputContentUrlSource",
         "description": "URL-referenced source."
+      },
+      "LayeredMemoryCreate": {
+        "properties": {
+          "layer": {
+            "type": "string",
+            "enum": [
+              "core_profile",
+              "semantic_entity",
+              "episodic",
+              "procedural",
+              "digest"
+            ],
+            "title": "Layer"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "profile",
+              "person",
+              "project",
+              "episode",
+              "procedure",
+              "digest"
+            ],
+            "title": "Category"
+          },
+          "scope": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-zA-Z0-9:_-]+$",
+            "title": "Scope",
+            "default": "global"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Aliases"
+          },
+          "fact_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "preferred_name",
+                  "response_style",
+                  "home_city",
+                  "preference",
+                  "status",
+                  "decision"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fact Key"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "video",
+                  "email",
+                  "project",
+                  "other"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic"
+          },
+          "procedure_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Procedure Key"
+          },
+          "procedure_domain": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "video",
+                  "email",
+                  "chat",
+                  "general"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Procedure Domain"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "requires_confirmation": {
+            "type": "boolean",
+            "title": "Requires Confirmation",
+            "default": false
+          },
+          "attribution": {
+            "type": "string",
+            "enum": [
+              "user_explicit",
+              "user_implied",
+              "assistant_observed",
+              "external_tool",
+              "reflection"
+            ],
+            "title": "Attribution",
+            "default": "user_explicit"
+          },
+          "confidence": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Confidence",
+            "default": 0.95
+          },
+          "intent_status": {
+            "type": "string",
+            "enum": [
+              "none",
+              "planned",
+              "active",
+              "completed",
+              "cancelled"
+            ],
+            "title": "Intent Status",
+            "default": "none"
+          },
+          "task_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Ref"
+          },
+          "source_thread_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Thread Id"
+          },
+          "source_turn_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Turn Id"
+          },
+          "event_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event At"
+          },
+          "valid_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid From"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "layer",
+          "category",
+          "text"
+        ],
+        "title": "LayeredMemoryCreate"
+      },
+      "LayeredMemoryDeleteResult": {
+        "properties": {
+          "deleted_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Deleted Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "deleted_count"
+        ],
+        "title": "LayeredMemoryDeleteResult"
+      },
+      "LayeredMemoryItem": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "user_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "User Id"
+          },
+          "layer": {
+            "type": "string",
+            "enum": [
+              "core_profile",
+              "semantic_entity",
+              "episodic",
+              "procedural",
+              "digest"
+            ],
+            "title": "Layer"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "profile",
+              "person",
+              "project",
+              "episode",
+              "procedure",
+              "digest"
+            ],
+            "title": "Category"
+          },
+          "scope": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[a-zA-Z0-9:_-]+$",
+            "title": "Scope",
+            "default": "global"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Aliases"
+          },
+          "fact_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "preferred_name",
+                  "response_style",
+                  "home_city",
+                  "preference",
+                  "status",
+                  "decision"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fact Key"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "video",
+                  "email",
+                  "project",
+                  "other"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic"
+          },
+          "procedure_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Procedure Key"
+          },
+          "procedure_domain": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "video",
+                  "email",
+                  "chat",
+                  "general"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Procedure Domain"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": true
+          },
+          "requires_confirmation": {
+            "type": "boolean",
+            "title": "Requires Confirmation",
+            "default": false
+          },
+          "attribution": {
+            "type": "string",
+            "enum": [
+              "user_explicit",
+              "user_implied",
+              "assistant_observed",
+              "external_tool",
+              "reflection"
+            ],
+            "title": "Attribution",
+            "default": "user_explicit"
+          },
+          "confidence": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Confidence",
+            "default": 0.9
+          },
+          "reinforcement_count": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Reinforcement Count",
+            "default": 1
+          },
+          "intent_status": {
+            "type": "string",
+            "enum": [
+              "none",
+              "planned",
+              "active",
+              "completed",
+              "cancelled"
+            ],
+            "title": "Intent Status",
+            "default": "none"
+          },
+          "task_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task Ref"
+          },
+          "source_thread_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Thread Id"
+          },
+          "source_turn_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Turn Id"
+          },
+          "event_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event At"
+          },
+          "valid_from": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Valid From"
+          },
+          "valid_to": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid To"
+          },
+          "superseded_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Superseded By"
+          },
+          "ingested_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Ingested At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Revision",
+            "default": 1
+          },
+          "is_deleted": {
+            "type": "boolean",
+            "title": "Is Deleted",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "user_id",
+          "layer",
+          "category",
+          "text"
+        ],
+        "title": "LayeredMemoryItem"
+      },
+      "LayeredMemoryLineage": {
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/LayeredMemoryItem"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/LayeredMemoryItem"
+            },
+            "type": "array",
+            "title": "History"
+          }
+        },
+        "type": "object",
+        "required": [
+          "current",
+          "history"
+        ],
+        "title": "LayeredMemoryLineage"
+      },
+      "LayeredMemoryList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LayeredMemoryItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "LayeredMemoryList"
+      },
+      "LayeredMemoryUpdate": {
+        "properties": {
+          "text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[a-zA-Z0-9:_-]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "aliases": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 8
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Aliases"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "intent_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "planned",
+                  "active",
+                  "completed",
+                  "cancelled"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intent Status"
+          },
+          "expected_revision": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "LayeredMemoryUpdate"
+      },
+      "LocalMemoryContext": {
+        "properties": {
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision",
+            "default": 0
+          },
+          "epoch": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Epoch",
+            "default": 0
+          },
+          "epoch_known": {
+            "type": "boolean",
+            "title": "Epoch Known",
+            "default": true
+          },
+          "context_status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "timeout",
+              "unavailable"
+            ],
+            "title": "Context Status",
+            "default": "ok"
+          },
+          "total_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total Count",
+            "default": 0
+          },
+          "memories": {
+            "items": {
+              "$ref": "#/components/schemas/LocalMemoryReference"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Memories"
+          },
+          "core_memories": {
+            "items": {
+              "$ref": "#/components/schemas/LocalMemoryReference"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "title": "Core Memories"
+          },
+          "active_procedures": {
+            "items": {
+              "$ref": "#/components/schemas/LocalMemoryReference"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "title": "Active Procedures"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "LocalMemoryContext"
+      },
+      "LocalMemoryExtractionInput": {
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Source Id"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 6000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          },
+          "utc_offset_minutes": {
+            "type": "integer",
+            "maximum": 840.0,
+            "minimum": -840.0,
+            "title": "Utc Offset Minutes",
+            "default": 0
+          },
+          "context": {
+            "$ref": "#/components/schemas/LocalMemoryContext"
+          },
+          "version": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              3
+            ],
+            "title": "Version",
+            "default": 1
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_id",
+          "text"
+        ],
+        "title": "LocalMemoryExtractionInput"
+      },
+      "LocalMemoryExtractionResult": {
+        "properties": {
+          "proposals": {
+            "items": {
+              "$ref": "#/components/schemas/LocalMemoryProposal"
+            },
+            "type": "array",
+            "maxItems": 6,
+            "title": "Proposals"
+          },
+          "source_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Source Id"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "epoch": {
+            "type": "integer",
+            "title": "Epoch"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "proposed",
+              "no_change"
+            ],
+            "title": "Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_id",
+          "revision",
+          "epoch",
+          "status"
+        ],
+        "title": "LocalMemoryExtractionResult"
+      },
+      "LocalMemoryProposal": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "update",
+              "delete",
+              "clear"
+            ],
+            "title": "Action"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "profile",
+              "person",
+              "project",
+              "episode",
+              "procedure"
+            ],
+            "title": "Category"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Text",
+            "default": ""
+          },
+          "evidence": {
+            "type": "string",
+            "maxLength": 6000,
+            "minLength": 1,
+            "title": "Evidence"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "requires_confirmation": {
+            "type": "boolean",
+            "title": "Requires Confirmation",
+            "default": true
+          },
+          "fact_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "preferred_name",
+                  "response_style",
+                  "home_city",
+                  "preference",
+                  "status",
+                  "decision"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fact Key"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 60,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 5,
+            "title": "Aliases"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "video",
+                  "email",
+                  "project",
+                  "other"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic"
+          },
+          "event_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event At"
+          },
+          "valid_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid From"
+          },
+          "procedure_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9_]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Procedure Key"
+          },
+          "procedure_domain": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "video",
+                  "email",
+                  "chat",
+                  "general"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Procedure Domain"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "category",
+          "evidence"
+        ],
+        "title": "LocalMemoryProposal"
+      },
+      "LocalMemoryReference": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "profile",
+              "person",
+              "project",
+              "episode",
+              "procedure"
+            ],
+            "title": "Category"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "procedure_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9_]{0,63}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Procedure Key"
+          },
+          "procedure_domain": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "video",
+                  "email",
+                  "chat",
+                  "general"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Procedure Domain"
+          },
+          "fact_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "preferred_name",
+                  "response_style",
+                  "home_city",
+                  "preference",
+                  "status",
+                  "decision"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fact Key"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 60,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "topic": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "video",
+                  "email",
+                  "project",
+                  "other"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topic"
+          },
+          "event_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "category",
+          "text"
+        ],
+        "title": "LocalMemoryReference"
       },
       "MemoryDeleteResult": {
         "properties": {
@@ -5810,6 +8108,71 @@
         "title": "ReasoningMessage",
         "description": "A reasoning message containing the agent's internal reasoning process."
       },
+      "ReflectRequest": {
+        "properties": {
+          "thread_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Thread Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "thread_id"
+        ],
+        "title": "ReflectRequest"
+      },
+      "ReflectionRunResult": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "skipped",
+              "disabled",
+              "failed"
+            ],
+            "title": "Status"
+          },
+          "promoted": {
+            "type": "integer",
+            "title": "Promoted",
+            "default": 0
+          },
+          "superseded": {
+            "type": "integer",
+            "title": "Superseded",
+            "default": 0
+          },
+          "episodes_added": {
+            "type": "integer",
+            "title": "Episodes Added",
+            "default": 0
+          },
+          "procedures_proposed": {
+            "type": "integer",
+            "title": "Procedures Proposed",
+            "default": 0
+          },
+          "digests_updated": {
+            "type": "integer",
+            "title": "Digests Updated",
+            "default": 0
+          },
+          "duration_ms": {
+            "type": "integer",
+            "title": "Duration Ms",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ReflectionRunResult"
+      },
       "ResumeEntry": {
         "properties": {
           "interruptId": {
@@ -5997,6 +8360,26 @@
       },
       "StreamInput": {
         "properties": {
+          "local_memory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocalMemoryContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "device_location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "message": {
             "type": "string",
             "title": "Message",
@@ -6068,26 +8451,6 @@
             "title": "Stream Tokens",
             "description": "Whether to stream LLM tokens to the client.",
             "default": true
-          },
-          "local_memory": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/LocalMemoryContext"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "device_location": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DeviceLocation"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "type": "object",
@@ -6444,6 +8807,26 @@
       },
       "UserInput": {
         "properties": {
+          "local_memory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LocalMemoryContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "device_location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceLocation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "message": {
             "type": "string",
             "title": "Message",
@@ -6507,26 +8890,6 @@
             "examples": [
               {
                 "spicy_level": 0.8
-              }
-            ]
-          },
-          "local_memory": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/LocalMemoryContext"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "device_location": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DeviceLocation"
-              },
-              {
-                "type": "null"
               }
             ]
           }
@@ -7201,6 +9564,15 @@
             "title": "Agent Id",
             "default": "chatbot"
           },
+          "memory_mode": {
+            "type": "string",
+            "enum": [
+              "mem0",
+              "local"
+            ],
+            "title": "Memory Mode",
+            "default": "mem0"
+          },
           "model": {
             "anyOf": [
               {
@@ -7343,15 +9715,6 @@
             "const": 1,
             "title": "Protocol Version",
             "default": 1
-          },
-          "memory_mode": {
-            "type": "string",
-            "enum": [
-              "mem0",
-              "local"
-            ],
-            "title": "Memory Mode",
-            "default": "mem0"
           }
         },
         "type": "object",
@@ -7370,6 +9733,15 @@
             "minLength": 1,
             "title": "Agent Id",
             "default": "chatbot"
+          },
+          "memory_mode": {
+            "type": "string",
+            "enum": [
+              "mem0",
+              "local"
+            ],
+            "title": "Memory Mode",
+            "default": "mem0"
           },
           "model": {
             "anyOf": [
@@ -7490,799 +9862,11 @@
             "minimum": 0.0,
             "title": "Pre Roll Samples",
             "default": 0
-          },
-          "memory_mode": {
-            "type": "string",
-            "enum": [
-              "mem0",
-              "local"
-            ],
-            "title": "Memory Mode",
-            "default": "mem0"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "title": "VoiceSessionInput"
-      },
-      "ApiResponse_ExecutionList_": {
-        "properties": {
-          "code": {
-            "type": "integer",
-            "title": "Code"
-          },
-          "message": {
-            "type": "string",
-            "title": "Message"
-          },
-          "data": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ExecutionList"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "code",
-          "message"
-        ],
-        "title": "ApiResponse[ExecutionList]"
-      },
-      "ExecutionConfirmation": {
-        "properties": {
-          "confirmation_id": {
-            "type": "string",
-            "title": "Confirmation Id"
-          },
-          "label": {
-            "type": "string",
-            "title": "Label"
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Expires At"
-          }
-        },
-        "type": "object",
-        "required": [
-          "confirmation_id",
-          "label",
-          "expires_at"
-        ],
-        "title": "ExecutionConfirmation"
-      },
-      "ExecutionList": {
-        "properties": {
-          "executions": {
-            "items": {
-              "$ref": "#/components/schemas/ExecutionSnapshot"
-            },
-            "type": "array",
-            "title": "Executions"
-          }
-        },
-        "type": "object",
-        "required": [
-          "executions"
-        ],
-        "title": "ExecutionList"
-      },
-      "ExecutionImage": {
-        "properties": {
-          "id": {
-            "type": "integer",
-            "title": "Id"
-          },
-          "title": {
-            "type": "string",
-            "title": "Title"
-          },
-          "status": {
-            "type": "string",
-            "title": "Status"
-          },
-          "image_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Image Url"
-          },
-          "source_image_id": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source Image Id"
-          },
-          "error_code": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error Code"
-          },
-          "size": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Size"
-          },
-          "create_time": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Create Time"
-          },
-          "loop_root_image_id": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Loop Root Image Id"
-          },
-          "loop_version": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Loop Version"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "title",
-          "status"
-        ],
-        "title": "ExecutionImage"
-      },
-      "ExecutionSnapshot": {
-        "properties": {
-          "type": {
-            "type": "string",
-            "const": "execution.progress",
-            "title": "Type",
-            "default": "execution.progress"
-          },
-          "version": {
-            "type": "integer",
-            "const": 1,
-            "title": "Version",
-            "default": 1
-          },
-          "run_id": {
-            "type": "string",
-            "title": "Run Id"
-          },
-          "response_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Response Id"
-          },
-          "message_id": {
-            "type": "string",
-            "title": "Message Id"
-          },
-          "input_message_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Input Message Id"
-          },
-          "sequence": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Sequence",
-            "default": 0
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "running",
-              "succeeded",
-              "warning",
-              "failed",
-              "cancelled",
-              "waiting_input",
-              "waiting_confirmation",
-              "unknown"
-            ],
-            "title": "Status",
-            "default": "running"
-          },
-          "steps": {
-            "items": {
-              "$ref": "#/components/schemas/ExecutionStep"
-            },
-            "type": "array",
-            "maxItems": 50,
-            "title": "Steps"
-          },
-          "confirmation": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ExecutionConfirmation"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Updated At"
-          },
-          "text": {
-            "type": "string",
-            "title": "Text",
-            "default": ""
-          },
-          "video": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Video"
-          },
-          "image": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ExecutionImage"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "image_results": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ExecutionImageResults"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "run_id",
-          "message_id"
-        ],
-        "title": "ExecutionSnapshot"
-      },
-      "ExecutionStep": {
-        "properties": {
-          "step_id": {
-            "type": "string",
-            "title": "Step Id"
-          },
-          "stage": {
-            "type": "string",
-            "title": "Stage"
-          },
-          "label": {
-            "type": "string",
-            "title": "Label"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "running",
-              "succeeded",
-              "warning",
-              "failed",
-              "cancelled",
-              "waiting_input",
-              "waiting_confirmation",
-              "unknown"
-            ],
-            "title": "Status",
-            "default": "running"
-          },
-          "detail": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Detail"
-          },
-          "started_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Started At"
-          },
-          "duration_ms": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Duration Ms"
-          }
-        },
-        "type": "object",
-        "required": [
-          "step_id",
-          "stage",
-          "label"
-        ],
-        "title": "ExecutionStep"
-      },
-      "ApiResponse_LocalMemoryExtractionResult_": {
-        "properties": {
-          "code": {
-            "type": "integer",
-            "title": "Code"
-          },
-          "message": {
-            "type": "string",
-            "title": "Message"
-          },
-          "data": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/LocalMemoryExtractionResult"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "code",
-          "message"
-        ],
-        "title": "ApiResponse[LocalMemoryExtractionResult]"
-      },
-      "LocalMemoryContext": {
-        "properties": {
-          "revision": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Revision",
-            "default": 0
-          },
-          "epoch": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Epoch",
-            "default": 0
-          },
-          "total_count": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Total Count",
-            "default": 0
-          },
-          "memories": {
-            "items": {
-              "$ref": "#/components/schemas/LocalMemoryReference"
-            },
-            "type": "array",
-            "maxItems": 8,
-            "title": "Memories"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "title": "LocalMemoryContext"
-      },
-      "LocalMemoryExtractionInput": {
-        "properties": {
-          "source_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Source Id"
-          },
-          "text": {
-            "type": "string",
-            "maxLength": 6000,
-            "minLength": 1,
-            "title": "Text"
-          },
-          "occurred_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Occurred At"
-          },
-          "utc_offset_minutes": {
-            "type": "integer",
-            "maximum": 840.0,
-            "minimum": -840.0,
-            "title": "Utc Offset Minutes",
-            "default": 0
-          },
-          "context": {
-            "$ref": "#/components/schemas/LocalMemoryContext"
-          },
-          "version": {
-            "type": "integer",
-            "enum": [
-              1,
-              2
-            ],
-            "title": "Version",
-            "default": 1
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "source_id",
-          "text"
-        ],
-        "title": "LocalMemoryExtractionInput"
-      },
-      "LocalMemoryExtractionResult": {
-        "properties": {
-          "proposals": {
-            "items": {
-              "$ref": "#/components/schemas/LocalMemoryProposal"
-            },
-            "type": "array",
-            "maxItems": 6,
-            "title": "Proposals"
-          },
-          "source_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Source Id"
-          },
-          "revision": {
-            "type": "integer",
-            "title": "Revision"
-          },
-          "epoch": {
-            "type": "integer",
-            "title": "Epoch"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "proposed",
-              "no_change"
-            ],
-            "title": "Status"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "source_id",
-          "revision",
-          "epoch",
-          "status"
-        ],
-        "title": "LocalMemoryExtractionResult"
-      },
-      "LocalMemoryProposal": {
-        "properties": {
-          "action": {
-            "type": "string",
-            "enum": [
-              "add",
-              "update",
-              "delete",
-              "clear"
-            ],
-            "title": "Action"
-          },
-          "category": {
-            "type": "string",
-            "enum": [
-              "profile",
-              "person",
-              "project",
-              "episode",
-              "procedure"
-            ],
-            "title": "Category"
-          },
-          "text": {
-            "type": "string",
-            "maxLength": 1000,
-            "title": "Text",
-            "default": ""
-          },
-          "evidence": {
-            "type": "string",
-            "maxLength": 6000,
-            "minLength": 1,
-            "title": "Evidence"
-          },
-          "target_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target Id"
-          },
-          "requires_confirmation": {
-            "type": "boolean",
-            "title": "Requires Confirmation",
-            "default": true
-          },
-          "fact_key": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "preferred_name",
-                  "response_style",
-                  "home_city",
-                  "preference",
-                  "status",
-                  "decision"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Fact Key"
-          },
-          "subject": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 60,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Subject"
-          },
-          "topic": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "image",
-                  "video",
-                  "email",
-                  "project",
-                  "other"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Topic"
-          },
-          "event_at": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Event At"
-          },
-          "procedure_key": {
-            "anyOf": [
-              {
-                "type": "string",
-                "const": "image_review_first"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Procedure Key"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "action",
-          "category",
-          "evidence"
-        ],
-        "title": "LocalMemoryProposal"
-      },
-      "LocalMemoryReference": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Id"
-          },
-          "category": {
-            "type": "string",
-            "enum": [
-              "profile",
-              "person",
-              "project",
-              "episode",
-              "procedure"
-            ],
-            "title": "Category"
-          },
-          "text": {
-            "type": "string",
-            "maxLength": 1000,
-            "minLength": 1,
-            "title": "Text"
-          },
-          "procedure_key": {
-            "anyOf": [
-              {
-                "type": "string",
-                "const": "image_review_first"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Procedure Key"
-          },
-          "event_at": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Event At"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "id",
-          "category",
-          "text"
-        ],
-        "title": "LocalMemoryReference"
-      },
-      "DeviceLocation": {
-        "properties": {
-          "latitude": {
-            "type": "number",
-            "maximum": 90.0,
-            "minimum": -90.0,
-            "title": "Latitude"
-          },
-          "longitude": {
-            "type": "number",
-            "maximum": 180.0,
-            "minimum": -180.0,
-            "title": "Longitude"
-          },
-          "accuracy_meters": {
-            "type": "number",
-            "minimum": 0.0,
-            "title": "Accuracy Meters"
-          },
-          "captured_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Captured At"
-          },
-          "coordinate_system": {
-            "type": "string",
-            "enum": [
-              "wgs84",
-              "gcj02"
-            ],
-            "title": "Coordinate System",
-            "default": "wgs84"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "latitude",
-          "longitude",
-          "accuracy_meters",
-          "captured_at"
-        ],
-        "title": "DeviceLocation"
-      },
-      "ExecutionImageResults": {
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/ExecutionImage"
-            },
-            "type": "array",
-            "maxItems": 6,
-            "minItems": 1,
-            "title": "Items"
-          },
-          "total": {
-            "type": "integer",
-            "minimum": 1.0,
-            "title": "Total"
-          }
-        },
-        "type": "object",
-        "required": [
-          "items",
-          "total"
-        ],
-        "title": "ExecutionImageResults"
       }
     },
     "securitySchemes": {

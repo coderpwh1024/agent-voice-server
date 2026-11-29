@@ -1,0 +1,232 @@
+"""Schemas for cloud hierarchical long-term memory, procedures, recall and reflection."""
+
+from datetime import UTC, datetime
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+MemoryLayer = Literal["core_profile", "semantic_entity", "episodic", "procedural", "digest"]
+LayeredCategory = Literal["profile", "person", "project", "episode", "procedure", "digest"]
+MemoryAttribution = Literal[
+    "user_explicit",
+    "user_implied",
+    "assistant_observed",
+    "external_tool",
+    "reflection",
+]
+ProcedureDomain = Literal["image", "video", "email", "chat", "general"]
+MemoryFactKey = Literal[
+    "preferred_name", "response_style", "home_city", "preference", "status", "decision"
+]
+MemoryTopic = Literal["image", "video", "email", "project", "other"]
+IntentStatus = Literal["none", "planned", "active", "completed", "cancelled"]
+NonEmptyMemoryText = Annotated[
+    str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=2000)
+]
+ScopeName = Annotated[
+    str,
+    StringConstraints(
+        strict=True,
+        strip_whitespace=True,
+        min_length=1,
+        max_length=64,
+        pattern=r"^[a-zA-Z0-9:_-]+$",
+    ),
+]
+
+
+class LayeredMemoryItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: UUID = Field(default_factory=uuid4)
+    user_id: str = Field(min_length=1, max_length=128)
+    layer: MemoryLayer
+    category: LayeredCategory
+    scope: ScopeName = "global"
+    text: NonEmptyMemoryText
+    evidence: str | None = Field(default=None, max_length=2000)
+    subject: str | None = Field(default=None, min_length=1, max_length=80)
+    aliases: list[str] = Field(default_factory=list, max_length=8)
+    fact_key: MemoryFactKey | None = None
+    topic: MemoryTopic | None = None
+    procedure_key: str | None = Field(default=None, min_length=1, max_length=64)
+    procedure_domain: ProcedureDomain | None = None
+    enabled: bool = True
+    requires_confirmation: bool = False
+    attribution: MemoryAttribution = "user_explicit"
+    confidence: float = Field(default=0.9, ge=0.0, le=1.0)
+    reinforcement_count: int = Field(default=1, ge=1)
+    intent_status: IntentStatus = "none"
+    task_ref: str | None = Field(default=None, max_length=128)
+    source_thread_id: str | None = Field(default=None, max_length=128)
+    source_turn_id: str | None = Field(default=None, max_length=128)
+    event_at: AwareDatetime | None = None
+    valid_from: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
+    valid_to: AwareDatetime | None = None
+    superseded_by: UUID | None = None
+    ingested_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
+    revision: int = Field(default=1, ge=1)
+    is_deleted: bool = False
+
+    @model_validator(mode="after")
+    def validate_layer_fields(self) -> "LayeredMemoryItem":
+        if self.layer == "procedural":
+            if self.category != "procedure" or not self.procedure_key:
+                raise ValueError(
+                    "Procedural memory items require category='procedure' and procedure_key"
+                )
+        if self.valid_to is not None and self.valid_to < self.valid_from:
+            raise ValueError("valid_to cannot precede valid_from")
+        return self
+
+    @property
+    def is_active(self) -> bool:
+        return not self.is_deleted and self.valid_to is None
+
+
+class LayeredMemoryCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    layer: MemoryLayer
+    category: LayeredCategory
+    scope: ScopeName = "global"
+    text: NonEmptyMemoryText
+    evidence: str | None = Field(default=None, max_length=2000)
+    subject: str | None = Field(default=None, min_length=1, max_length=80)
+    aliases: list[str] = Field(default_factory=list, max_length=8)
+    fact_key: MemoryFactKey | None = None
+    topic: MemoryTopic | None = None
+    procedure_key: str | None = Field(default=None, min_length=1, max_length=64)
+    procedure_domain: ProcedureDomain | None = None
+    enabled: bool = True
+    requires_confirmation: bool = False
+    attribution: MemoryAttribution = "user_explicit"
+    confidence: float = Field(default=0.95, ge=0.0, le=1.0)
+    intent_status: IntentStatus = "none"
+    task_ref: str | None = Field(default=None, max_length=128)
+    source_thread_id: str | None = Field(default=None, max_length=128)
+    source_turn_id: str | None = Field(default=None, max_length=128)
+    event_at: AwareDatetime | None = None
+    valid_from: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def validate_create_fields(self) -> "LayeredMemoryCreate":
+        if self.layer == "procedural":
+            if self.category != "procedure" or not self.procedure_key:
+                raise ValueError(
+                    "Procedural memory items require category='procedure' and procedure_key"
+                )
+        elif self.category == "procedure" or self.procedure_key is not None:
+            raise ValueError("Only procedural layer items may specify procedure fields")
+        if self.layer == "episodic" and self.category != "episode":
+            raise ValueError("Episodic memory items require category='episode'")
+        if self.layer == "digest" and self.category != "digest":
+            raise ValueError("Digest memory items require category='digest'")
+        return self
+
+
+class LayeredMemoryUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: NonEmptyMemoryText | None = None
+    scope: ScopeName | None = None
+    aliases: list[str] | None = Field(default=None, max_length=8)
+    enabled: bool | None = None
+    intent_status: IntentStatus | None = None
+    expected_revision: int | None = Field(default=None, ge=1)
+
+
+class LayeredMemoryList(BaseModel):
+    items: list[LayeredMemoryItem]
+    total: int = Field(ge=0)
+
+
+class LayeredMemoryLineage(BaseModel):
+    current: LayeredMemoryItem
+    history: list[LayeredMemoryItem]
+
+
+class LayeredMemoryDeleteResult(BaseModel):
+    deleted_count: int = Field(ge=0)
+
+
+class LayeredMemoryRecallContext(BaseModel):
+    """Turn-scoped bounded memories retrieved from the hierarchical cloud store."""
+
+    core_profile: list[LayeredMemoryItem] = Field(default_factory=list)
+    entities: list[LayeredMemoryItem] = Field(default_factory=list)
+    episodes: list[LayeredMemoryItem] = Field(default_factory=list)
+    digests: list[LayeredMemoryItem] = Field(default_factory=list)
+    procedures: list[LayeredMemoryItem] = Field(default_factory=list)
+    superseded_facts: list[LayeredMemoryItem] = Field(default_factory=list)
+    status: Literal["available", "disabled", "timeout", "failed"] = "available"
+    cache_hit: bool = False
+    duration_ms: int = 0
+
+    def has_context(self) -> bool:
+        return bool(
+            self.core_profile
+            or self.entities
+            or self.episodes
+            or self.digests
+            or self.superseded_facts
+        )
+
+
+class ArchiveRecallHit(BaseModel):
+    source_kind: Literal["episode", "digest", "superseded_fact", "chat_record", "local_reference"]
+    source_id: str
+    content: str
+    scope: str | None = None
+    subject: str | None = None
+    event_at: str | None = None
+    valid_from: str | None = None
+    valid_to: str | None = None
+    source_thread_id: str | None = None
+    score: float | None = None
+
+
+class ArchiveRecallResult(BaseModel):
+    status: Literal["found", "empty", "restricted", "timeout", "failed"]
+    query: str
+    hits: list[ArchiveRecallHit] = Field(default_factory=list)
+    duration_ms: int = 0
+    note: str | None = None
+
+
+class ReflectionCandidate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    layer: Literal["core_profile", "semantic_entity", "episodic", "procedural", "digest"]
+    category: LayeredCategory
+    scope: ScopeName = "global"
+    text: NonEmptyMemoryText
+    evidence: str = Field(min_length=1, max_length=1000)
+    subject: str | None = Field(default=None, min_length=1, max_length=80)
+    aliases: list[str] = Field(default_factory=list, max_length=6)
+    fact_key: MemoryFactKey | None = None
+    topic: MemoryTopic | None = None
+    procedure_key: str | None = Field(default=None, min_length=1, max_length=64)
+    procedure_domain: ProcedureDomain | None = None
+    intent_status: IntentStatus = "none"
+    event_at: AwareDatetime | None = None
+    confidence: float = Field(default=0.85, ge=0.0, le=1.0)
+    durable: bool = True
+
+
+class ReflectionProposalBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidates: list[ReflectionCandidate] = Field(default_factory=list, max_length=8)
+
+
+class ReflectionRunResult(BaseModel):
+    status: Literal["completed", "skipped", "disabled", "failed"]
+    promoted: int = 0
+    superseded: int = 0
+    episodes_added: int = 0
+    procedures_proposed: int = 0
+    digests_updated: int = 0
+    duration_ms: int = 0

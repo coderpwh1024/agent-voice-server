@@ -9,6 +9,7 @@ from app.api import (
     files,
     health,
     image,
+    layered_memories,
     local_memories,
     memories,
     users,
@@ -42,6 +43,9 @@ protected.include_router(agui.router)
 
 
 protected.include_router(memories.router)
+
+
+protected.include_router(layered_memories.router)
 
 
 protected.include_router(local_memories.router)
