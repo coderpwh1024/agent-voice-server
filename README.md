@@ -1,6 +1,6 @@
 # Agent Voice Server
 
-基于 **FastAPI · LangGraph · Mem0 · PostgreSQL/pgvector** 的对话与实时语音后端，为 [Agent Voice App](https://github.com/coderpwh1024/agent-voice-app) 和 Streamlit 客户端提供服务。
+基于 **FastAPI · LangGraph · PostgreSQL** 的对话与实时语音后端，为 [Agent Voice App](https://github.com/coderpwh1024/agent-voice-app) 和 Streamlit 客户端提供服务。
 
 由 [coderpwh](https://github.com/coderpwh1024) 开发和维护，采用 [Apache License 2.0](LICENSE)，版权声明见 [NOTICE](NOTICE)。第三方组件遵循各自的许可证。
 
@@ -13,9 +13,9 @@ cd agent-voice-server
 
 项目原名为 `agent-service-toolkit`。Nacos 主配置的默认 Data ID 为 `agent-voice.yaml`，兼容旧 Data ID `agent-service-toolkit.yaml`。服务注册名、缓存目录和 PostgreSQL application name 沿用原值，登录令牌继续使用原签发者与受众。Compose 显式保留原项目名 `agent-service-toolkit`，继续使用现有 PostgreSQL、Redis 数据卷；已有 `-p` 或 `COMPOSE_PROJECT_NAME` 配置仍优先。新生成的部署包与安装目录示例使用 `agent-voice-server`，systemd 单元名和服务账号沿用原值；已有 Linux 部署升级前需按实际安装路径调整单元文件。
 
-项目只运行一个 Mem0 主 Agent，内部实现为 `mem0_chat`，现有对外标识 `mem0-chatbot` 保持不变。它负责日常对话、用户长期记忆、邮件 Skill、视频 Skill、语音图像生成与编辑，以及按需加载的高德地图 MCP 查询；研究、RAG、Supervisor、GitHub MCP 及 `chatbot` 的独立实现和注册均已移除。旧 `chatbot` 请求值只在 API 边界解析到主 Agent，已有 App 无需修改 URL 或参数。
+项目只运行一个主 Agent，内部实现为 `voice_chat`，对外标识为 `voice-chat`。它负责日常对话、用户长期记忆、邮件 Skill、视频 Skill、语音图像生成与编辑，以及按需加载的高德地图 MCP 查询；研究、RAG、Supervisor、GitHub MCP 及 `chatbot` 的独立实现和注册均已移除。旧 `chatbot` 请求值只在 API 边界解析到主 Agent，已有 App 无需修改 URL 或参数。
 
-兼容新版 Flutter App 的首选记忆方案为手机端 `MEMORY.md`：App 按需提供相关片段，服务端只返回候选，由手机检查版本并写回。原 Mem0 代码、管理接口和旧客户端行为保留为备选。存储位置、开关、协议、遗忘与隐私边界见[手机端 Markdown 记忆](docs/local-memory.md)。
+支持本机记忆的 Flutter 会话使用手机端 `MEMORY.md`。App 负责筛选与落盘，服务端按需生成候选。没有本机上下文的请求走后端自建分层 Store。两端的存储、读取和遗忘边界见[会话与长期记忆](docs/ai-voice-architecture/05-memory.md)。
 
 Agent 回归评测使用固定的业务场景清单，覆盖记忆、邮件、视频、地图、权限、流式与语音交付：
 
@@ -33,9 +33,10 @@ flowchart TD
     App --> HTTP[FastAPI HTTP / SSE / AG-UI]
     App --> WS[语音 WebSocket]
     WS --> ASR[百炼 ASR]
-    ASR --> Main[mem0-chatbot]
+    ASR --> Main[voice-chat]
     HTTP --> Main
-    Main --> Memory[Mem0 用户记忆]
+    Main --> CloudMemory[云端分层 Store]
+    Main <-->|本机模式下交换本轮参考| AppMemory[手机 MEMORY.md]
     Main --> Search[百炼内置联网搜索]
     Main --> Email[当前用户邮件 Skill]
     Main --> Video[视频 Skill / 视频服务]
@@ -54,17 +55,17 @@ flowchart TD
 一轮有效输入按以下顺序处理：
 
 1. 校验用户身份与线程归属，恢复历史和待处理业务状态。
-2. 优先处理邮件请求与记忆管理指令。
+2. 优先处理可直接完成的邮件与图像请求。
 3. 召回当前用户的长期事实，将其作为不可信参考传给主模型。
 4. 主模型直接回答，按需使用百炼内置联网搜索，或加载视频 Skill / 高德地图 MCP 后执行受控操作或查询。
 5. 根回答流式发送到 UI；实时语音同时断句、合成 PCM 并下发播放。
-6. 普通聊天等待 Mem0 提取本轮用户事实后完成。邮件、视频和地图查询分支提前返回，保留各自业务状态。
+6. 普通云端聊天回复后调度后台分层提炼。手机本机模式由 App 接收有效输入后发起整理，独立于回答流程。
 
 视频生成、SMTP 接受、TTS 合成与手机播放分别确认。取消语音不会撤回已提交的邮件或视频任务。
 
 ## FastAPI 结构
 
-参考 `aigc-platform` 的分层职责，结合当前 psycopg、LangGraph、Mem0 和实时语音实现组织代码，没有引入 ORM、改表或增加 `/api/v1` 等接口前缀。
+参考 `aigc-platform` 的分层职责，结合当前 psycopg、LangGraph 和实时语音实现组织代码，没有引入 ORM、改表或增加 `/api/v1` 等接口前缀。
 
 ```text
 app/
@@ -73,10 +74,10 @@ app/
 ├── __main__.py         python -m app 启动入口
 ├── api/                路由、依赖、异常响应与 WebSocket 连接
 ├── services/           业务流程、模型、记忆、Skill、ASR/TTS 和供应商调用
-├── repositories/       PostgreSQL、Redis 和 Mem0 审计数据访问
+├── repositories/       PostgreSQL、Redis 和审计数据访问
 ├── models/             持久化记录与原有 SQL 定义
 ├── schemas/            Pydantic 请求、响应和事件契约
-├── agents/             唯一 Mem0 Agent 及其编排
+├── agents/             唯一主 Agent 及其编排
 └── core/               配置、Nacos、模型工厂、日志与基础设施
 client/                 Python 客户端与 Streamlit 语音适配
 streamlit_app.py         开发聊天界面
@@ -90,21 +91,21 @@ streamlit_app.py         开发聊天界面
 | `app/api/` | 按业务划分的认证、用户、语音、记忆、邮件、视频、图像、文件、AG-UI 路由 |
 | `app/api/dependencies.py`、`app/api/errors.py` | 认证依赖、旧请求值兼容与业务异常到 HTTP 的映射 |
 | `app/services/auth.py`、`app/services/email_auth.py`、`app/services/users.py` | 令牌与线程授权、验证码登录、用户资料业务 |
-| `app/repositories/` | 用户、文件、视频、图像、语音、验证码和 Mem0 审计数据访问 |
+| `app/repositories/` | 用户、文件、视频、图像、语音、验证码和审计数据访问 |
 | `app/models/` | 持久化记录及 `sql/` 中的 PostgreSQL 数据库定义 |
 | `app/schemas/` | Pydantic 请求、响应、语音事件与业务数据契约 |
-| `app/agents/mem0_chat.py` | 唯一主 Agent；历史、记忆与业务分流 |
+| `app/agents/voice_chat.py` | 唯一主 Agent；历史、记忆与业务分流 |
 | `app/agents/chat.py`、`app/agents/amap_chat.py` | 主模型调用、提示词上下文与视频 / 地图技能加载 |
 | `app/services/amap_mcp.py` | 高德官方 MCP 的鉴权、连接与资源释放 |
 | `app/services/skills/` | 邮件、视频与语音图像 Skill 的受控执行 |
 | `app/api/voice_connection.py`、`app/services/voice/` | WebSocket 会话、ASR/TTS 供应商、断句与播放协调 |
-| `app/services/memory/`、`app/core/database.py` | Mem0 SDK、长期记忆服务、PostgreSQL 检查点与 Store |
+| `app/services/memory/`、`app/core/database.py` | 自建长期记忆、手机候选提炼、PostgreSQL 检查点与 Store |
 | `app/services/video/` | 视频生成、编辑、异步状态同步与七牛归档 |
 | `app/services/image/` | 千问图像生成与编辑、异步队列和七牛归档 |
 | `app/core/` | Settings、模型工厂、日志、模型调用指标与 Skill 定义 |
 | `client/`、`streamlit_app.py` | Python 客户端与开发聊天界面 |
 
-服务启动先加载 Nacos 配置，再初始化 PostgreSQL、主 Agent、Mem0、邮箱认证、邮件调度、语音、视频、文件和图像服务。退出时释放连接并取消后台任务。PostgreSQL 不可用时启动失败。
+服务启动先加载 Nacos 配置，再初始化 PostgreSQL、主 Agent、分层记忆后台服务、邮箱认证、邮件调度、语音、视频、文件和图像服务。退出时释放连接并取消后台任务。PostgreSQL 不可用时启动失败。
 
 ## App 接口与兼容性
 
@@ -118,14 +119,15 @@ streamlit_app.py         开发聊天界面
 | 邮件 Skill | `POST /skills/email/send` 与主 Agent 的文字 / 语音调用 |
 | 视频制作与管理 | `/videos` 现有创建、列表、详情、修改、删除接口与视频 Skill |
 | 图像工作室 | `/images` 创建、编辑、列表、详情、改名、逻辑删除与语音入口，见[图像服务](docs/image-generation.md)和[语音编辑 LOOP](docs/image-loop.md) |
-| 文件与记忆 | `/files`、`/memories` 现有接口 |
+| 文件 | `/files` |
+| 长期记忆 | `/layered-memories` 管理云端分层条目；`POST /local-memories/extract` 提炼手机候选 |
 | AG-UI | `POST /agui/run`、`POST /agui/{agent_id}/run` |
 
 保留这些接口的路径、方法、参数、默认值、响应 schema 和 operation ID。SSE、WebSocket、音频帧、输入去重、回压、插话取消、播放确认和所有权校验沿用原实现。
 
 `tests/contracts/` 保存调整目录前的 OpenAPI 和客户端语音事件 schema，测试会逐项比较，防止内部目录变化影响前端协议。业务层与仓储层的依赖方向由 `tests/core/test_architecture.py` 检查。
 
-`/info` 与 `/voice/capabilities` 只列出 `mem0-chatbot`。语音创建请求的 `agent_id` 默认仍为 `chatbot`，由后端映射到同一主 Agent。继续已有线程时应继续使用该线程原来的标识，后端不改写其所有权或检查点 metadata。
+`/info` 与 `/voice/capabilities` 只列出 `voice-chat`。语音创建请求的 `agent_id` 默认仍为 `chatbot`，由后端映射到同一主 Agent。继续已有线程时应继续使用该线程原来的标识，后端不改写其所有权或检查点 metadata。
 
 其他 Agent 标识返回 404。旧数据库、历史记录与记忆不在本次收敛中删除或迁移。旧 Nacos 的研究、RAG、GitHub MCP 配置字段仍接受加载，但不能恢复已移除的独立研究能力。主 Agent 使用百炼模型时，普通回答默认开启百炼内置联网搜索；可通过 Nacos 的 `models.dashscope.enable_search` 或环境变量 `DASHSCOPE_ENABLE_SEARCH` 关闭。搜索按模型请求决定是否实际触发，不能把开关开启等同于已完成联网核实。Streamlit 和事件层保留旧历史消息的兼容展示与协议解析。
 
@@ -147,12 +149,8 @@ streamlit_app.py         开发聊天界面
 恢复查询不重放音频、不重新发送邮件、不重新生成视频，也不会自动续跑中断的模型请求。
 超过五分钟未更新的运行快照显示“结果待核实”，不能据此推断外部操作失败。
 
-记忆修改和删除的确认提供有期限的 `confirmation_id`，绑定当前操作、候选目标和内容。
-App 使用新增的 `memory.confirm` 控制事件，传入 `confirmation_id` 和布尔值 `approved`；
-HTTP/SSE 客户端可通过 `agent_config.memory_confirmation` 提交同一结构。
-后端在原有线程锁内恢复检查点，再校验当前操作、有效期和用户绑定；旧按钮、重复确认或
-操作变化不会触发另一个修改。原来的文字确认和 LangGraph `approval.submit` 继续支持，
-两种确认机制保持独立。
+云端分层记忆通过 `/layered-memories` 编辑和遗忘条目，编辑可携带 `expected_revision`。
+手机记忆在本机记忆页处理确认和写入。当前记忆管理流程见[会话与长期记忆](docs/ai-voice-architecture/05-memory.md)。
 
 Flutter 客户端在助手消息中展示可折叠步骤，历史详情复用同一组件。重新连接或打开历史时
 合并持久快照，按运行 ID 和序号去重；实时文字仍由文字流更新，恢复数据不插入正在输出的
@@ -193,9 +191,9 @@ uv run python -m app
 uv run streamlit run streamlit_app.py
 ```
 
-运行时聊天、记忆 Prompt 与邮件 / 视频 Skill 由 Nacos 加载。密钥放在配置中心或忽略的环境覆盖文件中，不提交到仓库。
+运行时聊天模板与邮件 / 视频 Skill 由 Nacos 加载。密钥放在配置中心或忽略的环境覆盖文件中，不提交到仓库。
 
-百炼聊天与 Mem0 提取默认使用正式版 `qwen4-max`，仍支持显式选择 `qwen3.8-max`。
+百炼聊天默认使用正式版 `qwen4-max`，仍支持显式选择 `qwen3.8-max`。
 千问模型、百炼接入参数和语音供应商配置统一维护在 Nacos
 `agent-voice.yaml` 的 `models.dashscope` 中。以下片段应合并到现有文档，保留
 原有认证、存储、音色和其他业务配置：
@@ -207,22 +205,15 @@ models:
     api_key: replace-with-bailian-api-key
     base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
     embedding_model: qwen3.7-text-embedding
-    memory:
-      llm_model: qwen4-max
-      embedding_model: qwen3.7-text-embedding-flash
-      embedding_dims: 1024
-      rerank_model: qwen3.7-text-rerank
-      rerank_url: https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank
     realtime:
       stt_model: qwen-audio-3.1-asr-flash-streaming
       tts_model: qwen-audio-3.1-tts-flash
       voices_model: qwen-audio-3.1-tts-flash
 ```
 
-`models.dashscope.memory` 可独立配置 `api_key`、`base_url`；未指定时复用百炼公共配置。
 音色、协议、WebSocket 地址和供应商超时同样放在 `models.dashscope.realtime`；视频 API
-地址可放在 `models.dashscope.video.api_base_url`。记忆启停、召回策略和集合名仍放在
-`memory.mem0`，语音启停、会话、VAD 和唤醒规则仍放在 `voice`；聊天与语音的思考开关
+地址可放在 `models.dashscope.video.api_base_url`。分层记忆与本机记忆分别通过
+`memory.layered` 和 `memory.local` 配置。语音启停、会话、VAD 和唤醒规则放在 `voice`。聊天与语音的思考开关
 继续使用 `models.chat.enable_thinking` 和 `voice.llm.enable_thinking`。
 
 `local` 和 `test` 的标准启动配置默认启用 Nacos。启动时先读取上述文档，再初始化模型、
@@ -234,8 +225,8 @@ Data ID。请求 `agent-voice.yaml` 或 `agent-service-toolkit.yaml` 时，若 N
 `nacos-cli config-set --file` 按原文发布到 `agent-voice.yaml`。回读核对正文后重启后端。
 仍显式使用旧 Data ID 的部署可以在迁移期间继续读取旧配置。
 
-未指定的字段保留兼容默认值。旧顶层 `DEFAULT_MODEL`、`MEM0_*`、`VOICE_REALTIME_*`，
-以及旧 `memory.mem0` 模型字段、`voice.realtime` 和 `video.api_base_url` 路径仍可加载；
+未指定的字段保留兼容默认值。旧顶层 `DEFAULT_MODEL`、`VOICE_REALTIME_*`，
+以及 `voice.realtime` 和 `video.api_base_url` 仍可加载；
 同一字段使用新旧路径时必须值相同，否则拒绝应用整份配置。
 
 升级已有部署时，先部署支持新分组的代码，再通过 `nacos-cli config-set` 更新文档并回读

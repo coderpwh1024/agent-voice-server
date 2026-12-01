@@ -127,8 +127,6 @@ async def _graph_events(
         else:
             mode, event = stream_event
             namespace = ()
-        if any(part.startswith("mem0_research:") for part in namespace):
-            continue
         if mode == "messages":
             if not stream_tokens:
                 continue
@@ -156,8 +154,6 @@ async def _graph_events(
         batches: list[tuple[str, list]] = []
         if mode == "updates":
             for node, updates in event.items():
-                if node == "mem0_research":
-                    continue
                 if node == "__interrupt__":
                     for interrupt in updates:
                         yield AgentEvent(

@@ -1,6 +1,5 @@
 """A streaming chatbot with thread history, hierarchical cloud store and device-scoped memories."""
 
-import asyncio
 import json
 import logging
 from contextlib import nullcontext
@@ -11,21 +10,16 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from langchain_core.runnables import RunnableConfig
 from langgraph.config import get_store, get_stream_writer
 from langgraph.func import entrypoint
-from pydantic import ValidationError
 
 from app.agents.chat import answer_chat
 from app.agents.email_commands import handle_email_command
-from app.agents.memory_commands import handle_memory_command
 from app.core import get_model, settings
-from app.schemas.execution import ExecutionConfirmation
 from app.schemas.layered_memory import LayeredMemoryRecallContext
-from app.schemas.memory_commands import MemoryDialogue
-from app.services.execution import ExecutionTrace, confirmation_id, progress
+from app.services.execution import ExecutionTrace, progress
 from app.services.memory.archive_recall import ArchiveRecallScope, archive_recall_scope
 from app.services.memory.layered_store import LayeredMemoryService, layered_memory_scope
 from app.services.memory.local_context import device_memory
 from app.services.memory.local_extraction import is_image_review_request
-from app.services.memory.mem0_service import Mem0Service, get_mem0_service
 from app.services.memory.reflection import get_reflection_service
 from app.services.skills.image_voice import ImageVoiceSession
 from app.services.skills.video_chat import VideoSkillSession
@@ -36,9 +30,8 @@ logger = logging.getLogger(__name__)
 CHAT_MESSAGE_LIMIT = 20
 
 
-class Mem0ChatState(TypedDict):
+class VoiceChatState(TypedDict):
     messages: list[BaseMessage]
-    memory_dialogue: NotRequired[dict[str, Any]]
     email_dialogue: NotRequired[dict[str, Any] | None]
     video_dialogue: NotRequired[dict[str, Any] | None]
     image_dialogue: NotRequired[dict[str, Any] | None]
@@ -47,7 +40,7 @@ class Mem0ChatState(TypedDict):
 
 
 def _local_history_start(
-    previous: Mem0ChatState | None, epoch: int, *, epoch_known: bool = True
+    previous: VoiceChatState | None, epoch: int, *, epoch_known: bool = True
 ) -> int:
     previous = previous or {"messages": []}
     if not epoch_known:
@@ -65,7 +58,7 @@ def _chat_prompt(
     procedures: list[str] | None = None,
 ) -> list[BaseMessage]:
     prefix: list[BaseMessage] = [
-        SystemMessage(content=settings.mem0_prompts.chat_system),
+        SystemMessage(content=settings.chat_prompts.chat_system),
     ]
     recent_messages = [
         message for message in messages if isinstance(message, (HumanMessage, AIMessage))
@@ -73,7 +66,7 @@ def _chat_prompt(
     prefix.extend(recent_messages[:-1])
     prefix.append(
         SystemMessage(
-            content=settings.mem0_prompts.memory_status_template.format(status=status),
+            content=settings.chat_prompts.memory_status_template.format(status=status),
             name="runtime_context",
         )
     )
@@ -92,51 +85,6 @@ def _chat_prompt(
     return prefix + recent_messages[-1:]
 
 
-def _extraction_context(messages: list[BaseMessage]) -> list[dict[str, str]]:
-    context: list[dict[str, str]] = []
-    remaining = settings.MEM0_MAX_CONTEXT_CHARS
-    for message in reversed(messages):
-        if isinstance(message, AIMessage) and message.response_metadata.get("memory_status") in {
-            "updated",
-            "unchanged",
-            "deleted",
-            "cleared",
-        }:
-            break
-        if not isinstance(message, (HumanMessage, AIMessage)) or not isinstance(
-            message.content, str
-        ):
-            continue
-        if isinstance(message, AIMessage) and message.response_metadata.get("research_status"):
-            continue
-        if len(message.content) > remaining:
-            break
-        context.append(
-            {
-                "role": "user" if isinstance(message, HumanMessage) else "assistant",
-                "content": message.content,
-            }
-        )
-        remaining -= len(message.content)
-        if len(context) == 10:
-            break
-    return list(reversed(context))
-
-
-async def _retrieve_facts(
-    memory: Mem0Service | None, user_messages: list[dict[str, str]], user_id: str
-) -> tuple[list[str], str]:
-    if memory is None:
-        return [], "disabled"
-    if not user_messages:
-        return [], "available"
-    try:
-        return await memory.search(user_messages[-1]["content"], user_id), "available"
-    except Exception as exc:
-        logger.warning("Mem0 search failed error_type=%s", type(exc).__name__)
-        return [], "search_failed"
-
-
 async def _retrieve_layered(
     store: Any | None, user_messages: list[dict[str, str]], user_id: str
 ) -> LayeredMemoryRecallContext:
@@ -146,10 +94,10 @@ async def _retrieve_layered(
     return await LayeredMemoryService(store).retrieve_for_turn(user_id, query)
 
 
-async def _mem0_chat(
+async def _voice_chat(
     inputs: dict[str, list[BaseMessage]],
     *,
-    previous: Mem0ChatState | None,
+    previous: VoiceChatState | None,
     config: RunnableConfig,
 ) -> entrypoint.final:
     started = monotonic()
@@ -157,9 +105,9 @@ async def _mem0_chat(
     user_id = configurable.get("user_id")
     thread_id = configurable.get("thread_id")
     if not isinstance(user_id, str) or not user_id.strip():
-        raise ValueError("A bound user_id is required for mem0-chatbot")
+        raise ValueError("A bound user_id is required for voice-chat")
     if not isinstance(thread_id, str) or not thread_id.strip():
-        raise ValueError("thread_id is required for mem0-chatbot")
+        raise ValueError("thread_id is required for voice-chat")
     new_messages = inputs["messages"]
     user_messages = [
         {"role": "user", "content": message.content}
@@ -173,16 +121,6 @@ async def _mem0_chat(
     image_dialogue = previous.get("image_dialogue") if previous else None
     local = device_memory(user_id, thread_id)
     store = None if local is not None else get_store()
-    memory = None if local is not None else get_mem0_service()
-    dialogue = MemoryDialogue(user_id=user_id)
-    saved_dialogue = previous.get("memory_dialogue") if previous else None
-    if saved_dialogue:
-        try:
-            restored = MemoryDialogue.model_validate(saved_dialogue)
-            if restored.user_id == user_id:
-                dialogue = restored
-        except ValidationError:
-            logger.warning("Discarded invalid memory dialogue checkpoint")
     model_name = configurable.get("model", settings.DEFAULT_MODEL)
     thinking = configurable.get(
         "voice_enable_thinking",
@@ -214,7 +152,6 @@ async def _mem0_chat(
                 value={"messages": [email_response]},
                 save={
                     "messages": messages + [email_response],
-                    "memory_dialogue": dialogue.model_dump(mode="json"),
                     "email_dialogue": email_dialogue,
                     "video_dialogue": video_dialogue,
                     "image_dialogue": None,
@@ -235,41 +172,18 @@ async def _mem0_chat(
                 value={"messages": [image_response]},
                 save={
                     "messages": messages + [image_response],
-                    "memory_dialogue": dialogue.model_dump(mode="json"),
                     "email_dialogue": email_dialogue,
                     "video_dialogue": video_dialogue,
                     "image_dialogue": image_dialogue,
                 },
             )
-        command_response = (
-            await handle_memory_command(
-                user_messages[-1]["content"], memory, user_id, dialogue, model, config
-            )
-            if local is None
-            else None
-        )
-        if command_response is not None:
-            logger.info(
-                "Memory command completed memory_status=%s duration_ms=%d",
-                command_response.response_metadata["memory_status"],
-                int((monotonic() - started) * 1000),
-            )
-            return entrypoint.final(
-                value={"messages": [command_response]},
-                save={
-                    "messages": messages + [command_response],
-                    "memory_dialogue": dialogue.model_dump(mode="json"),
-                    "video_dialogue": video_dialogue,
-                    "image_dialogue": image_dialogue,
-                },
-            )
     logger.info(
-        "Mem0 chatbot started mem0_enabled=%s layered_enabled=%s local_mode=%s",
-        memory is not None,
+        "Voice chat started layered_enabled=%s local_mode=%s",
         store is not None and settings.LAYERED_MEMORY_ENABLED,
         local is not None,
     )
     await progress("memory.search", "检索相关记忆")
+    facts: list[str] = []
     episodes: list[str] = []
     procedures: list[str] = []
     layered_recall: LayeredMemoryRecallContext | None = None
@@ -300,16 +214,13 @@ async def _mem0_chat(
             len(local.context.all_procedures()),
         )
     else:
-        (facts, status), layered_recall = await asyncio.gather(
-            _retrieve_facts(memory, user_messages, user_id),
-            _retrieve_layered(store, user_messages, user_id),
-        )
+        layered_recall = await _retrieve_layered(store, user_messages, user_id)
         if layered_recall.status == "available":
-            layered_facts = [
-                item.text for item in (*layered_recall.core_profile, *layered_recall.entities)
-            ]
-            if layered_facts:
-                facts = list(dict.fromkeys([*facts, *layered_facts]))
+            facts = list(
+                dict.fromkeys(
+                    item.text for item in (*layered_recall.core_profile, *layered_recall.entities)
+                )
+            )
             episodes = [
                 f"{(item.event_at or item.ingested_at).isoformat()} {item.text}"
                 for item in layered_recall.episodes
@@ -321,8 +232,11 @@ async def _mem0_chat(
                 and item.procedure_key != "image_review_first"
                 and item.procedure_domain in {"chat", "general", None}
             ]
-            if status == "disabled" and (layered_recall.has_context() or procedures):
-                status = "available"
+            status = "available"
+        elif layered_recall.status == "disabled":
+            status = "disabled"
+        else:
+            status = "search_failed"
 
     await progress(
         "memory.search",
@@ -366,7 +280,7 @@ async def _mem0_chat(
                 )
             ),
         )
-    logger.info("Mem0 answer started preparation_ms=%d", int((monotonic() - started) * 1000))
+    logger.info("Voice chat answer started preparation_ms=%d", int((monotonic() - started) * 1000))
     human = next(
         (message for message in reversed(new_messages) if isinstance(message, HumanMessage)),
         None,
@@ -377,7 +291,7 @@ async def _mem0_chat(
         else None
     )
     runtime_checkpointer = configurable.get("__pregel_checkpointer") or getattr(
-        mem0_chat, "checkpointer", None
+        voice_chat, "checkpointer", None
     )
     archive_ctx = (
         ArchiveRecallScope(
@@ -416,27 +330,9 @@ async def _mem0_chat(
             value={"messages": [response]},
             save={
                 "messages": messages + [response],
-                "memory_dialogue": dialogue.model_dump(mode="json"),
                 "video_dialogue": video_dialogue,
                 "image_dialogue": image_dialogue,
             },
-        )
-    if memory and user_messages:
-        await progress("memory.write", "整理本轮记忆")
-        try:
-            await memory.remember(
-                [user_messages[-1]], user_id, thread_id, context=_extraction_context(messages[:-1])
-            )
-            status = "saved" if status == "available" else "saved_search_failed"
-        except Exception as exc:
-            status = "write_failed"
-            logger.warning("Mem0 write failed error_type=%s", type(exc).__name__)
-    if memory and user_messages:
-        await progress(
-            "memory.write",
-            "整理本轮记忆",
-            "warning" if status == "write_failed" else "succeeded",
-            "记忆写入未确认，请稍后查询" if status == "write_failed" else "记忆处理完成",
         )
     if local is None and store is not None and user_messages:
         reflection = get_reflection_service()
@@ -450,7 +346,7 @@ async def _mem0_chat(
             )
     response.response_metadata["memory_status"] = status
     logger.info(
-        "Mem0 chatbot completed memory_status=%s duration_ms=%d",
+        "Voice chat completed memory_status=%s duration_ms=%d",
         status,
         int((monotonic() - started) * 1000),
     )
@@ -458,7 +354,6 @@ async def _mem0_chat(
         value={"messages": [response]},
         save={
             "messages": messages + [response],
-            "memory_dialogue": dialogue.model_dump(mode="json"),
             "video_dialogue": video_dialogue,
             "image_dialogue": image_dialogue,
         },
@@ -466,20 +361,20 @@ async def _mem0_chat(
 
 
 @entrypoint()
-async def mem0_chat(
+async def voice_chat(
     inputs: dict[str, list[BaseMessage]],
     *,
-    previous: Mem0ChatState | None,
+    previous: VoiceChatState | None,
     config: RunnableConfig,
 ) -> entrypoint.final:
     values = config.get("configurable", {})
     for name in ("user_id", "thread_id"):
         if not isinstance(values.get(name), str) or not values[name].strip():
-            raise ValueError(f"A bound {name} is required for mem0-chatbot")
+            raise ValueError(f"A bound {name} is required for voice-chat")
     latest = inputs["messages"][-1] if inputs["messages"] else None
     trace = ExecutionTrace(config, get_store(), get_stream_writer(), latest.id if latest else None)
     async with trace.bind():
-        result = await _mem0_chat(inputs, previous=previous, config=config)
+        result = await _voice_chat(inputs, previous=previous, config=config)
         local = device_memory(values["user_id"], values["thread_id"])
         if local is not None:
             if local.context.epoch_known:
@@ -495,18 +390,5 @@ async def mem0_chat(
                         "local_memory_context_start"
                     ]
         response = result.value["messages"][-1]
-        saved = result.save.get("memory_dialogue")
-        dialogue = MemoryDialogue.model_validate(saved) if saved else None
-        if (
-            dialogue
-            and dialogue.pending
-            and dialogue.pending.stage == "confirm"
-            and response.response_metadata.get("memory_status") == "confirmation_required"
-        ):
-            trace.snapshot.confirmation = ExecutionConfirmation(
-                confirmation_id=confirmation_id(dialogue.pending),
-                label=str(response.content),
-                expires_at=dialogue.pending.expires_at,
-            )
         await trace.finish(response)
         return result

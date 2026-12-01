@@ -28,7 +28,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import Field
 
 from app.agents.chat import _RULES, answer_chat
-from app.agents.mem0_chat import _chat_prompt
+from app.agents.voice_chat import _chat_prompt
 from app.core import settings
 from app.core.logging import configure_logging
 from app.core.nacos import NacosIntegration
@@ -90,7 +90,7 @@ async def build_prompt(trial: Trial, question: str) -> tuple[list[BaseMessage], 
         messages = [
             SystemMessage(content=trial.system),
             SystemMessage(
-                content=settings.mem0_prompts.memory_status_template.format(status="available")
+                content=settings.chat_prompts.memory_status_template.format(status="available")
             ),
             SystemMessage(
                 content=_RULES
@@ -123,7 +123,7 @@ async def run_trials(args: argparse.Namespace) -> dict[str, Any]:
         baseline = (
             Path(args.baseline_prompt).read_text()
             if args.baseline_prompt
-            else settings.mem0_prompts.chat_system
+            else settings.chat_prompts.chat_system
         )
         candidate = Path(args.candidate_prompt).read_text() if args.candidate_prompt else baseline
         trials = [

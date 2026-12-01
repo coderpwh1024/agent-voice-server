@@ -20,9 +20,9 @@ from app.schemas.layered_memory import (
     LayeredMemoryList,
     LayeredMemoryUpdate,
     MemoryLayer,
+    MemoryUserId,
     ReflectionRunResult,
 )
-from app.schemas.memory import MemoryUserId
 from app.services.auth import authorize_thread, bind_user
 from app.services.memory.layered_store import LayeredMemoryService
 from app.services.memory.reflection import MemoryReflectionService, get_reflection_service

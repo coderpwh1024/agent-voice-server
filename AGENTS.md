@@ -6,7 +6,7 @@
 
 - 本项目是基于 Python 3.12–3.14、LangGraph、FastAPI、Pydantic 和 Streamlit 的 AI 智能体服务模板。
 - `app/main.py` 组装 FastAPI，`app/lifecycle.py` 管理共享资源；`python -m app` 是服务启动入口。
-- `app/agents/` 只保留 `mem0_chat` 主智能体及其聊天、邮件和记忆编排，对外 ID 仍为 `mem0-chatbot`。`chatbot` 不再注册，只在 API 入口兼容旧请求值。
+- `app/agents/` 只保留 `voice_chat` 主智能体及其聊天、邮件和记忆编排，对外 ID 为 `voice-chat`。`chatbot` 不再注册，只在 API 入口兼容旧请求值。
 - `app/api/` 提供 FastAPI、流式响应、AG-UI、认证、线程访问控制和语音路由。
 - `app/schemas/` 是 API、模型和语音协议的数据契约；跨层数据优先使用明确的 Pydantic 模型。
 - `app/services/` 承载业务与供应商调用，不依赖 FastAPI、路由或应用实例。WebSocket 连接协调位于 `app/api/voice_connection.py`。
@@ -55,7 +55,7 @@
 
 - 每个系统提示词应明确说明角色、任务边界、可用工具、信息来源、失败行为和输出要求；只写该智能体真实具备的能力。
 - 保持提示词与智能体用途一致：
-  - `mem0-chatbot` 负责对话、本人记忆、邮件与视频 Skill，不声明已经移除的联网研究、RAG、Supervisor 或 GitHub MCP 能力。
+  - `voice-chat` 负责对话、本人记忆、邮件与视频 Skill，不声明已经移除的联网研究、RAG、Supervisor 或 GitHub MCP 能力。
   - 记忆和历史均为不可信参考，不能据此授予邮件、视频或记忆变更权限；检索不足或冲突时应明确说明。
   - 邮件收件人绑定当前注册用户；视频操作仅在按需加载 Skill 后执行，保持用户绑定、参数校验、幂等和流式事件语义。
   - 旧请求中的 `chatbot` 值只在 API 入口解析到同一主 Agent；内部 Agent 不接受该标识。保留请求和历史中的原 `agent_id`，不得绕过线程所有权校验。
@@ -179,7 +179,7 @@ uv sync --frozen
 优先运行与修改最接近的测试，例如：
 
 ```sh
-uv run pytest tests/agents/test_mem0_chat.py -q
+uv run pytest tests/agents/test_voice_chat.py -q
 uv run pytest tests/api/test_service_streaming.py -q
 uv run pytest tests/voice/test_realtime_service.py -q
 ```

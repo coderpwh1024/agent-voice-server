@@ -127,7 +127,7 @@ def test_mutation_proposal_always_requires_device_confirmation(local_api):
     assert response.json()["data"]["proposals"][0]["requires_confirmation"] is True
 
 
-def test_disabled_device_memory_does_not_fall_back_to_mem0(local_api, monkeypatch):
+def test_disabled_device_memory_does_not_fall_back_to_cloud(local_api, monkeypatch):
     client, chain, auth = local_api
     monkeypatch.setattr(settings, "LOCAL_MEMORY_ENABLED", False)
     assert client.post("/local-memories/extract", json=body(), headers=auth).status_code == 503

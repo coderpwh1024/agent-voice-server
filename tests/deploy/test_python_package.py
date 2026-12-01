@@ -44,7 +44,7 @@ def test_python_build_includes_both_packages_and_database_schemas(tmp_path: Path
         distribution = metadata_path.removesuffix("/METADATA")
         for name in ("LICENSE", "NOTICE"):
             assert wheel.read(f"{distribution}/licenses/{name}") == (ROOT / name).read_bytes()
-        assert {"app/main.py", "app/agents/mem0_chat.py", "client/client.py"} <= names
+        assert {"app/main.py", "app/agents/voice_chat.py", "client/client.py"} <= names
         for schema in (ROOT / "app" / "models" / "sql").glob("*.sql"):
             path = schema.relative_to(ROOT).as_posix()
             assert wheel.read(path) == schema.read_bytes()

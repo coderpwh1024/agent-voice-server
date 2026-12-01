@@ -69,7 +69,10 @@ async def test_official_amap_streamable_http_uses_query_key_and_calls_weather(
             result = {"tools": [{"name": "maps_weather", "inputSchema": {"type": "object"}}]}
         else:
             assert method == "tools/call"
-            assert body["params"] == {"name": "maps_weather", "arguments": {"city": "杭州"}}
+            assert {k: v for k, v in body["params"].items() if k != "_meta" or v} == {
+                "name": "maps_weather",
+                "arguments": {"city": "杭州"},
+            }
             message = {
                 "jsonrpc": "2.0",
                 "id": body["id"],

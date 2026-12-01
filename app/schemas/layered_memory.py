@@ -21,6 +21,9 @@ MemoryFactKey = Literal[
 ]
 MemoryTopic = Literal["image", "video", "email", "project", "other"]
 IntentStatus = Literal["none", "planned", "active", "completed", "cancelled"]
+MemoryUserId = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)
+]
 NonEmptyMemoryText = Annotated[
     str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=2000)
 ]

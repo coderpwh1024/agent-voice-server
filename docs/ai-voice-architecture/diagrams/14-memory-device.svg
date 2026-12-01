@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="617" viewBox="0 0 1000 617">
+<rect x="0" y="0" width="1000" height="617" fill="#F4F7FB" stroke="none" stroke-width="1.5" rx="18"/>
+<rect x="0" y="0" width="1000" height="99" fill="#142744" stroke="none" stroke-width="1.5" rx="18"/>
+<rect x="0" y="79" width="1000" height="20" fill="#142744" stroke="none" stroke-width="1.5" rx="0"/>
+<rect x="34" y="23" width="5" height="53" fill="#6EB7FF" stroke="none" stroke-width="1.5" rx="2"/>
+<text x="54" y="49" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="30" fill="#FFFFFF" font-weight="700">手机本机记忆如何读写</text>
+<text x="55" y="77" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" fill="#C9D9EF" font-weight="400">手机检索并负责落盘，后端生成回答及结构化候选</text>
+<text x="34" y="135" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="21" fill="#225DC6" font-weight="650">回答前  ·  拉取少量相关参考</text>
+<rect x="34" y="153" width="296" height="106" fill="#EBF3FF" stroke="#D5E0EF" stroke-width="1.5" rx="14"/>
+<rect x="48" y="169" width="4" height="22" fill="#225DC6" stroke="none" stroke-width="1.5" rx="2"/>
+<text x="60" y="187" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="22" fill="#20344E" font-weight="650">后端 ⇢ App</text>
+<text x="60" y="215" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" fill="#4E6480" font-weight="400">请求本轮参考</text>
+<text x="60" y="239" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" fill="#4E6480" font-weight="400">memory.context.request</text>
+<rect x="352" y="153" width="296" height="106" fill="#EDF9F6" stroke="#D5E0EF" stroke-width="1.5" rx="14"/>
+<rect x="366" y="169" width="4" height="22" fill="#08786F" stroke="none" stroke-width="1.5" rx="2"/>
+<text x="378" y="187" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="22" fill="#20344E" font-weight="650">App 读本机文件</text>
+<text x="378" y="215" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" fill="#4E6480" font-weight="400">按词项、主体和时间筛选</text>
+<text x="378" y="239" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" fill="#4E6480" font-weight="400">核心画像与流程独立装槽</text>
+<rect x="670" y="153" width="296" height="106" fill="#EBF3FF" stroke="#D5E0EF" stroke-width="1.5" rx="14"/>
+<rect x="684" y="169" width="4" height="22" fill="#225DC6" stroke="none" stroke-width="1.5" rx="2"/>
+<text x="696" y="187" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="22" fill="#20344E" font-weight="650">App ⇢ 后端</text>
+<text x="696" y="215" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" fill="#4E6480" font-weight="400">只回传选中的参考</text>
+<text x="696" y="239" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" fill="#4E6480" font-weight="400">memory.context → 本轮回答</text>
+<line x1="334" y1="206" x2="346" y2="206" stroke="#225DC6" stroke-width="2.4"/>
+<polygon points="346,206 339,202 339,210" fill="#225DC6"/>
+<line x1="652" y1="206" x2="664" y2="206" stroke="#225DC6" stroke-width="2.4"/>
+<polygon points="664,206 657,202 657,210" fill="#225DC6"/>
+<text x="34" y="304" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="21" fill="#08786F" font-weight="650">收到有效输入后  ·  后台提炼并写回</text>
+<rect x="34" y="323" width="296" height="106" fill="#EDF9F6" stroke="#D5E0EF" stroke-width="1.5" rx="14"/>
+<rect x="48" y="339" width="4" height="22" fill="#08786F" stroke="none" stroke-width="1.5" rx="2"/>
+<text x="60" y="357" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="22" fill="#20344E" font-weight="650">App 先记来源</text>
+<text x="60" y="385" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" fill="#4E6480" font-weight="400">input.accepted → 待整理任务</text>
+<text x="60" y="409" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" fill="#4E6480" font-weight="400">按 turn_id 防重复</text>
+<rect x="352" y="323" width="296" height="106" fill="#EBF3FF" stroke="#D5E0EF" stroke-width="1.5" rx="14"/>
+<rect x="366" y="339" width="4" height="22" fill="#225DC6" stroke="none" stroke-width="1.5" rx="2"/>
+<text x="378" y="357" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="22" fill="#20344E" font-weight="650">后端返回候选</text>
+<text x="378" y="385" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" fill="#4E6480" font-weight="400">POST /local-memories/extract</text>
+<text x="378" y="409" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" fill="#4E6480" font-weight="400">校验证据 · 无手机文件写入口</text>
+<rect x="670" y="323" width="296" height="106" fill="#EDF9F6" stroke="#D5E0EF" stroke-width="1.5" rx="14"/>
+<rect x="684" y="339" width="4" height="22" fill="#08786F" stroke="none" stroke-width="1.5" rx="2"/>
+<text x="696" y="357" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="22" fill="#20344E" font-weight="650">App 决定是否应用</text>
+<text x="696" y="385" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" fill="#4E6480" font-weight="400">检查版本、代次和确认要求</text>
+<text x="696" y="409" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" fill="#4E6480" font-weight="400">原子替换本机 MEMORY.md</text>
+<line x1="334" y1="376" x2="346" y2="376" stroke="#08786F" stroke-width="2.4"/>
+<polygon points="346,376 339,372 339,380" fill="#08786F"/>
+<line x1="652" y1="376" x2="664" y2="376" stroke="#08786F" stroke-width="2.4"/>
+<polygon points="664,376 657,372 657,380" fill="#08786F"/>
+<rect x="34" y="467" width="932" height="113" fill="#FFFFFF" stroke="#D5E0EF" stroke-width="1.5" rx="14"/>
+<text x="55" y="503" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="21" fill="#20344E" font-weight="650">两端交换的内容</text>
+<text x="55" y="534" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" fill="#4E6480" font-weight="400">回答前传回选中的参考。提炼时发送本轮来源和有限参考，返回候选。</text>
+<text x="55" y="559" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" fill="#4E6480" font-weight="400">没有文件同步。超时使用空本机参考继续，旧任务不能跨遗忘代次写入。</text>
+</svg>

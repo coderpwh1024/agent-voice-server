@@ -1,7 +1,7 @@
 import pytest
 
 from app.agents import DEFAULT_AGENT, get_agent, get_all_agent_info
-from app.agents.mem0_chat import mem0_chat
+from app.agents.voice_chat import voice_chat
 from app.api.dependencies import get_agent as api_agent
 
 REMOVED_AGENTS = [
@@ -19,9 +19,9 @@ REMOVED_AGENTS = [
 ]
 
 
-def test_only_mem0_is_advertised() -> None:
+def test_only_voice_chat_is_advertised() -> None:
     assert [agent.key for agent in get_all_agent_info()] == [DEFAULT_AGENT]
-    assert get_agent(DEFAULT_AGENT) is mem0_chat
+    assert get_agent(DEFAULT_AGENT) is voice_chat
 
 
 @pytest.mark.parametrize("agent_id", REMOVED_AGENTS)

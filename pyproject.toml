@@ -57,7 +57,6 @@ dependencies = [
     "pyyaml~=6.0.3",
     "qiniu~=7.18.0",
     "python-multipart~=0.0.32",
-    "mem0ai==2.2.1",
     "mcp>=2.0,<3.0",
     "httpx2>=2.0,<3.0",
 ]

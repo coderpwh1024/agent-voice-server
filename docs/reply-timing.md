@@ -39,7 +39,7 @@
 | 阶段开始进度的落库、发布，以及阶段内程序处理 | 计入 |
 | 模型调用、供应商网络等待、首 Token 等待、后续全部文字生成 | 计入 |
 | 在 `answer_chat()` 内执行的视频技能、参数提取及工具请求 | 工具场景计入；主图仅展示普通聊天 |
-| 后续 Mem0 模式的记忆整理 | 不计入 |
+| 后续云端模式的记忆提炼 | 不计入 |
 | 本机模式独立请求的记忆提炼、手机 MD 落盘 | 不作为这个阶段的完成条件 |
 | 全部语音合成、手机收齐音频、界面渲染与完整播报 | 不作为这个阶段的完成条件；语音可以与它并行 |
 
@@ -79,7 +79,7 @@ await progress("chat.answer", "生成回复", "succeeded")
 
 ## 源码定位
 
-- 后端阶段边界：`app/agents/mem0_chat.py` 的 `_mem0_chat()`。
+- 后端阶段边界：`app/agents/voice_chat.py` 的 `_voice_chat()`。
 - 后端时钟与快照：`app/services/execution.py` 的 `ExecutionTrace.step()`、`publish()`、`finish()`。
 - 模型首输出与完整调用日志：`app/core/model_metrics.py`。
 - 语音并发与响应结束：`app/api/voice_connection.py` 的 `generate()`、`speak()`、`execute()`。

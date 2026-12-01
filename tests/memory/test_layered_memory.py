@@ -23,7 +23,7 @@ from app.services.memory.layered_store import LayeredMemoryService, reset_hot_ca
 from app.services.memory.local_context import DeviceMemory, device_memory_scope
 from app.services.memory.reflection import MemoryReflectionService
 
-agent_module = importlib.import_module("app.agents.mem0_chat")
+agent_module = importlib.import_module("app.agents.voice_chat")
 
 
 @pytest.fixture(autouse=True)
@@ -140,9 +140,8 @@ async def test_layered_store_optimistic_revision_and_logical_forget():
 async def test_p0_timeout_unknown_epoch_prevents_deleted_dialogue_resurrection(monkeypatch):
     model = Mock(ainvoke=AsyncMock(return_value=AIMessage(content="收到")))
     model.bind_tools.return_value = model
-    monkeypatch.setattr(agent_module, "get_mem0_service", lambda: None)
     monkeypatch.setattr(agent_module, "get_model", lambda _, **kwargs: model)
-    graph = agent_module.mem0_chat.copy()
+    graph = agent_module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
     cfg = {"configurable": {"user_id": "alice", "thread_id": "thread-timeout"}}
 
@@ -185,7 +184,6 @@ async def test_p0_core_and_procedure_slots_preserve_image_review_procedure(monke
         )
     )
     model.bind_tools.return_value = model
-    monkeypatch.setattr(agent_module, "get_mem0_service", lambda: None)
     monkeypatch.setattr(agent_module, "get_model", lambda _, **kwargs: model)
     monkeypatch.setattr(image_voice, "get_image_service", lambda: service)
     monkeypatch.setattr(settings, "IMAGE_SKILL_ENABLED", True)
@@ -194,7 +192,7 @@ async def test_p0_core_and_procedure_slots_preserve_image_review_procedure(monke
         "_image_skill",
         SimpleNamespace(name="image-skill", instructions="skill"),
     )
-    graph = agent_module.mem0_chat.copy()
+    graph = agent_module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
 
     # Fill all 8 recall slots with unrelated episodes while keeping image_review_first in active_procedures!
@@ -274,7 +272,7 @@ async def test_p2_archive_recall_enforces_local_epoch_and_searches_cloud_archive
 
 
 @pytest.mark.asyncio
-async def test_p2_archive_recall_tool_in_mem0_chat(monkeypatch):
+async def test_p2_archive_recall_tool_in_voice_chat(monkeypatch):
     store = InMemoryStore()
     service = LayeredMemoryService(store)
     await service.upsert_item(
@@ -314,10 +312,9 @@ async def test_p2_archive_recall_tool_in_mem0_chat(monkeypatch):
     model = Mock(ainvoke=AsyncMock(side_effect=[tool_call_msg, final_msg]))
     model.bind_tools.return_value = model
 
-    monkeypatch.setattr(agent_module, "get_mem0_service", lambda: None)
     monkeypatch.setattr(agent_module, "get_model", lambda _, **kwargs: model)
     monkeypatch.setattr(agent_module, "get_reflection_service", lambda: None)
-    graph = agent_module.mem0_chat.copy()
+    graph = agent_module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
     graph.store = store
 
@@ -445,7 +442,6 @@ async def test_p2_cloud_layered_procedure_applies_to_image_skill(monkeypatch):
         )
     )
     model.bind_tools.return_value = model
-    monkeypatch.setattr(agent_module, "get_mem0_service", lambda: None)
     monkeypatch.setattr(agent_module, "get_model", lambda _, **kwargs: model)
     monkeypatch.setattr(agent_module, "get_reflection_service", lambda: None)
     monkeypatch.setattr(image_voice, "get_image_service", lambda: service)
@@ -455,7 +451,7 @@ async def test_p2_cloud_layered_procedure_applies_to_image_skill(monkeypatch):
         "_image_skill",
         SimpleNamespace(name="image-skill", instructions="skill"),
     )
-    graph = agent_module.mem0_chat.copy()
+    graph = agent_module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
     graph.store = store
 
@@ -568,9 +564,9 @@ async def test_layered_store_blocks_unrelated_high_prior_and_isolates_store_cach
 
 
 @pytest.mark.asyncio
-async def test_mem0_chat_copy_binds_runtime_checkpointer_for_archive_recall(monkeypatch):
+async def test_voice_chat_copy_binds_runtime_checkpointer_for_archive_recall(monkeypatch):
     store = InMemoryStore()
-    graph = agent_module.mem0_chat.copy()
+    graph = agent_module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
     graph.store = store
 
@@ -594,20 +590,19 @@ async def test_mem0_chat_copy_binds_runtime_checkpointer_for_archive_recall(monk
         )
     )
     model.bind_tools.return_value = model
-    monkeypatch.setattr(agent_module, "get_mem0_service", lambda: None)
     monkeypatch.setattr(agent_module, "get_model", lambda _, **kwargs: model)
     monkeypatch.setattr(agent_module, "get_reflection_service", lambda: None)
 
     cfg = {
         "configurable": {"user_id": "alice", "thread_id": "t-cp-1"},
-        "metadata": {"user_id": "alice", "agent_id": "mem0-chatbot"},
+        "metadata": {"user_id": "alice", "agent_id": "voice-chat"},
     }
     await graph.ainvoke({"messages": [HumanMessage(content="我买了耶加雪菲咖啡豆烘焙")]}, cfg)
     res = await graph.ainvoke(
         {"messages": [HumanMessage(content="我上次买啥咖啡豆烘焙来着")]},
         {
             "configurable": {"user_id": "alice", "thread_id": "t-cp-2"},
-            "metadata": {"user_id": "alice", "agent_id": "mem0-chatbot"},
+            "metadata": {"user_id": "alice", "agent_id": "voice-chat"},
         },
     )
     assert "耶加雪菲" in res["messages"][0].content

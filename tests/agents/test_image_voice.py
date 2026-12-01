@@ -16,7 +16,7 @@ from app.schemas.local_memory import LocalMemoryContext, LocalMemoryReference
 from app.services.memory.local_context import DeviceMemory, device_memory_scope
 from app.services.skills import image_voice
 
-agent_module = importlib.import_module("app.agents.mem0_chat")
+agent_module = importlib.import_module("app.agents.voice_chat")
 SKILL_REFERENCE = "已发布图像工作流测试说明"
 
 
@@ -66,9 +66,9 @@ def setup(monkeypatch):
     model = Mock(ainvoke=AsyncMock(return_value=AIMessage(content="普通回复")))
     model.bind_tools.return_value = model
     service = Mock(create=AsyncMock(), query=AsyncMock(), list_tasks=AsyncMock())
-    memory = Mock(search=AsyncMock(return_value=[]), remember=AsyncMock())
+    reflection = Mock(schedule=Mock())
     monkeypatch.setattr(agent_module, "get_model", lambda *_args, **_kwargs: model)
-    monkeypatch.setattr(agent_module, "get_mem0_service", lambda: memory)
+    monkeypatch.setattr(agent_module, "get_reflection_service", lambda: reflection)
     monkeypatch.setattr(image_voice, "get_image_service", lambda: service)
     monkeypatch.setattr(app_settings, "IMAGE_SKILL_ENABLED", True)
     monkeypatch.setattr(
@@ -76,9 +76,9 @@ def setup(monkeypatch):
         "_image_skill",
         SkillDefinition(IMAGE_SKILL_NAME, "语音生成图像", SKILL_REFERENCE, "a" * 64),
     )
-    graph = agent_module.mem0_chat.copy()
+    graph = agent_module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
-    return graph, model, service, memory
+    return graph, model, service, reflection
 
 
 @pytest.mark.asyncio
@@ -167,7 +167,7 @@ async def test_voice_background_change_requires_an_image_reference(setup):
     "transcript", ["请生成一张图像，纸艺风景里有一座绿色小山", "给我画个纸艺风格的小山"]
 )
 async def test_voice_generation_is_idempotent_and_publishes_structured_task(setup, transcript):
-    graph, model, service, memory = setup
+    graph, model, service, reflection = setup
     model.ainvoke.return_value = operation("create", prompt="纸艺风景，一座绿色小山")
     service.create.return_value = image_task(12, ImageStatus.QUEUED)
     request = user_input(transcript)
@@ -199,7 +199,7 @@ async def test_voice_generation_is_idempotent_and_publishes_structured_task(setu
         "name": IMAGE_SKILL_NAME,
         "instructions": SKILL_REFERENCE,
     }
-    memory.remember.assert_not_awaited()
+    reflection.schedule.assert_not_called()
 
 
 @pytest.mark.asyncio

@@ -483,7 +483,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "default": "mem0-chatbot",
+              "default": "voice-chat",
               "title": "Agent Id"
             }
           }
@@ -504,445 +504,6 @@
             "content": {
               "application/json": {
                 "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/memories": {
-      "get": {
-        "tags": [
-          "memories"
-        ],
-        "summary": "List Memories",
-        "operationId": "list_memories",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 100,
-              "minimum": 1,
-              "default": 50,
-              "title": "Limit"
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Cursor"
-            }
-          },
-          {
-            "name": "user_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "User Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_MemoryList_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "delete": {
-        "tags": [
-          "memories"
-        ],
-        "summary": "Delete All Memories",
-        "operationId": "delete_all_memories",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "user_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "User Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_MemoryDeleteResult_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/memories/{memory_id}": {
-      "get": {
-        "tags": [
-          "memories"
-        ],
-        "summary": "Get Memory",
-        "operationId": "get_memory",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "memory_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Memory Id"
-            }
-          },
-          {
-            "name": "user_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "User Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_MemoryRecord_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "put": {
-        "tags": [
-          "memories"
-        ],
-        "summary": "Update Memory",
-        "operationId": "update_memory",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "memory_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Memory Id"
-            }
-          },
-          {
-            "name": "user_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "User Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/MemoryUpdate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_MemoryRecord_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "delete": {
-        "tags": [
-          "memories"
-        ],
-        "summary": "Delete Memory",
-        "operationId": "delete_memory",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "memory_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Memory Id"
-            }
-          },
-          {
-            "name": "user_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "User Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_MemoryDeleteResult_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/memories/{memory_id}/history": {
-      "get": {
-        "tags": [
-          "memories"
-        ],
-        "summary": "Memory History",
-        "operationId": "memory_history",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "memory_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Memory Id"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 100,
-              "minimum": 1,
-              "default": 50,
-              "title": "Limit"
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "integer",
-                  "maximum": 9223372036854775807,
-                  "minimum": 1
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Cursor"
-            }
-          },
-          {
-            "name": "user_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "User Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_MemoryHistory_"
-                }
               }
             }
           },
@@ -2749,7 +2310,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "default": "mem0-chatbot",
+              "default": "voice-chat",
               "title": "Agent Id"
             }
           }
@@ -2885,7 +2446,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "default": "mem0-chatbot",
+              "default": "voice-chat",
               "title": "Agent Id"
             }
           }
@@ -3002,7 +2563,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "default": "mem0-chatbot",
+              "default": "voice-chat",
               "title": "Agent Id"
             }
           }
@@ -3159,7 +2720,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "default": "mem0-chatbot",
+              "default": "voice-chat",
               "title": "Agent Id"
             }
           }
@@ -3270,7 +2831,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "default": "mem0-chatbot",
+              "default": "voice-chat",
               "title": "Agent Id"
             }
           },
@@ -3403,7 +2964,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "default": "mem0-chatbot",
+              "default": "voice-chat",
               "title": "Agent Id"
             }
           },
@@ -3522,7 +3083,7 @@
             "required": false,
             "schema": {
               "type": "string",
-              "default": "mem0-chatbot",
+              "default": "voice-chat",
               "title": "Agent Id"
             }
           },
@@ -4288,118 +3849,6 @@
           "message"
         ],
         "title": "ApiResponse[LocalMemoryExtractionResult]"
-      },
-      "ApiResponse_MemoryDeleteResult_": {
-        "properties": {
-          "code": {
-            "type": "integer",
-            "title": "Code"
-          },
-          "message": {
-            "type": "string",
-            "title": "Message"
-          },
-          "data": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/MemoryDeleteResult"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "code",
-          "message"
-        ],
-        "title": "ApiResponse[MemoryDeleteResult]"
-      },
-      "ApiResponse_MemoryHistory_": {
-        "properties": {
-          "code": {
-            "type": "integer",
-            "title": "Code"
-          },
-          "message": {
-            "type": "string",
-            "title": "Message"
-          },
-          "data": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/MemoryHistory"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "code",
-          "message"
-        ],
-        "title": "ApiResponse[MemoryHistory]"
-      },
-      "ApiResponse_MemoryList_": {
-        "properties": {
-          "code": {
-            "type": "integer",
-            "title": "Code"
-          },
-          "message": {
-            "type": "string",
-            "title": "Message"
-          },
-          "data": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/MemoryList"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "code",
-          "message"
-        ],
-        "title": "ApiResponse[MemoryList]"
-      },
-      "ApiResponse_MemoryRecord_": {
-        "properties": {
-          "code": {
-            "type": "integer",
-            "title": "Code"
-          },
-          "message": {
-            "type": "string",
-            "title": "Message"
-          },
-          "data": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/MemoryRecord"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "code",
-          "message"
-        ],
-        "title": "ApiResponse[MemoryRecord]"
       },
       "ApiResponse_ReflectionRunResult_": {
         "properties": {
@@ -7819,220 +7268,6 @@
         ],
         "title": "LocalMemoryReference"
       },
-      "MemoryDeleteResult": {
-        "properties": {
-          "deleted_count": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Deleted Count"
-          }
-        },
-        "type": "object",
-        "required": [
-          "deleted_count"
-        ],
-        "title": "MemoryDeleteResult"
-      },
-      "MemoryHistory": {
-        "properties": {
-          "history": {
-            "items": {
-              "$ref": "#/components/schemas/MemoryHistoryEntry"
-            },
-            "type": "array",
-            "title": "History"
-          },
-          "next_cursor": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next Cursor"
-          }
-        },
-        "type": "object",
-        "required": [
-          "history"
-        ],
-        "title": "MemoryHistory"
-      },
-      "MemoryHistoryEntry": {
-        "properties": {
-          "id": {
-            "type": "integer",
-            "title": "Id"
-          },
-          "memory_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Memory Id"
-          },
-          "event": {
-            "type": "string",
-            "enum": [
-              "ADD",
-              "UPDATE",
-              "DELETE"
-            ],
-            "title": "Event"
-          },
-          "old_memory": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Old Memory"
-          },
-          "new_memory": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "New Memory"
-          },
-          "created_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Created At"
-          },
-          "updated_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Updated At"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "memory_id",
-          "event"
-        ],
-        "title": "MemoryHistoryEntry"
-      },
-      "MemoryList": {
-        "properties": {
-          "memories": {
-            "items": {
-              "$ref": "#/components/schemas/MemoryRecord"
-            },
-            "type": "array",
-            "title": "Memories"
-          },
-          "next_cursor": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next Cursor"
-          }
-        },
-        "type": "object",
-        "required": [
-          "memories"
-        ],
-        "title": "MemoryList"
-      },
-      "MemoryRecord": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Id"
-          },
-          "memory": {
-            "type": "string",
-            "title": "Memory"
-          },
-          "user_id": {
-            "type": "string",
-            "title": "User Id"
-          },
-          "agent_id": {
-            "type": "string",
-            "title": "Agent Id"
-          },
-          "created_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Created At"
-          },
-          "updated_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Updated At"
-          },
-          "metadata": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Metadata"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "memory",
-          "user_id",
-          "agent_id"
-        ],
-        "title": "MemoryRecord"
-      },
-      "MemoryUpdate": {
-        "properties": {
-          "text": {
-            "type": "string",
-            "maxLength": 6000,
-            "minLength": 1,
-            "title": "Text"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "text"
-        ],
-        "title": "MemoryUpdate"
-      },
       "OllamaModelName": {
         "type": "string",
         "enum": [
@@ -9567,11 +8802,11 @@
           "memory_mode": {
             "type": "string",
             "enum": [
-              "mem0",
+              "cloud",
               "local"
             ],
             "title": "Memory Mode",
-            "default": "mem0"
+            "default": "cloud"
           },
           "model": {
             "anyOf": [
@@ -9737,11 +8972,11 @@
           "memory_mode": {
             "type": "string",
             "enum": [
-              "mem0",
+              "cloud",
               "local"
             ],
             "title": "Memory Mode",
-            "default": "mem0"
+            "default": "cloud"
           },
           "model": {
             "anyOf": [

@@ -11,7 +11,6 @@ from app.api import (
     image,
     layered_memories,
     local_memories,
-    memories,
     users,
     video,
     voice,
@@ -40,9 +39,6 @@ protected = APIRouter(dependencies=[Depends(verify_bearer)])
 
 
 protected.include_router(agui.router)
-
-
-protected.include_router(memories.router)
 
 
 protected.include_router(layered_memories.router)

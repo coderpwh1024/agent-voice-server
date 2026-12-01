@@ -26,25 +26,11 @@ from app.schemas.chat import (
     UserThreadsInput,
 )
 from app.schemas.llm import AllModelEnum
-from app.schemas.memory import (
-    MemoryDeleteResult,
-    MemoryHistory,
-    MemoryHistoryEntry,
-    MemoryList,
-    MemoryRecord,
-    MemoryUpdate,
-)
 
 __all__ = [
     "AgentInfo",
     "AllModelEnum",
     "ApiResponse",
-    "MemoryDeleteResult",
-    "MemoryHistory",
-    "MemoryHistoryEntry",
-    "MemoryList",
-    "MemoryRecord",
-    "MemoryUpdate",
     "EmailAuthResponse",
     "EmailCodeAccepted",
     "EmailCodeRequest",

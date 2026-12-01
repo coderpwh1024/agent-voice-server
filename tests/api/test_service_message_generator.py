@@ -11,17 +11,16 @@ from app.schemas import StreamInput
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("agent_id", ["mem0-chatbot", "chatbot"])
+@pytest.mark.parametrize("agent_id", ["voice-chat", "chatbot"])
 @pytest.mark.parametrize("stream_tokens", [True, False])
 async def test_main_agent_stream_keeps_tokens_messages_and_done(
     monkeypatch, agent_id, stream_tokens
 ):
-    module = importlib.import_module("app.agents.mem0_chat")
-    monkeypatch.setattr(module, "get_mem0_service", lambda: None)
+    module = importlib.import_module("app.agents.voice_chat")
     monkeypatch.setattr(
         module, "get_model", lambda *args, **kwargs: FakeListChatModel(responses=["你好。"])
     )
-    graph = module.mem0_chat.copy()
+    graph = module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
     with patch("app.api.chats.get_agent", return_value=graph):
         chunks = [

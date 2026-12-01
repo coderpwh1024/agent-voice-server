@@ -12,7 +12,7 @@ from app.core import settings
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("agent_name", ["mem0_chat"])
+@pytest.mark.parametrize("agent_name", ["voice_chat"])
 @pytest.mark.parametrize("legacy_dialogue", [False, True])
 async def test_video_requests_use_ordinary_chat_without_video_execution(
     monkeypatch, agent_name, legacy_dialogue
@@ -24,8 +24,6 @@ async def test_video_requests_use_ordinary_chat_without_video_execution(
     monkeypatch.setattr(runtime, "_service", service)
     monkeypatch.setattr(settings, "VIDEO_ENABLED", True)
     monkeypatch.setattr(module, "get_model", lambda *_, **kwargs: model)
-    if agent_name == "mem0_chat":
-        monkeypatch.setattr(module, "get_mem0_service", lambda: None)
     graph = getattr(module, agent_name).copy()
     graph.checkpointer = MemorySaver()
     config = {

@@ -11,7 +11,7 @@ def test_json_logs_have_timestamp_and_redact_exception_value():
         import sys
 
         record = logging.LogRecord(
-            "app.services.memory.mem0_service",
+            "app.services.memory.layered_store",
             logging.ERROR,
             __file__,
             1,
@@ -29,7 +29,6 @@ def test_json_logs_have_timestamp_and_redact_exception_value():
 def test_sdk_payload_logs_are_filtered():
     log_filter = ServiceLogFilter()
     for name in [
-        "mem0.memory.main",
         "httpx",
         "httpx2",
         "openai._base_client",
@@ -39,5 +38,5 @@ def test_sdk_payload_logs_are_filtered():
     ]:
         assert not log_filter.filter(logging.LogRecord(name, logging.DEBUG, "", 1, "", (), None))
     assert log_filter.filter(
-        logging.LogRecord("app.services.memory.mem0_service", logging.INFO, "", 1, "", (), None)
+        logging.LogRecord("app.services.memory.layered_store", logging.INFO, "", 1, "", (), None)
     )

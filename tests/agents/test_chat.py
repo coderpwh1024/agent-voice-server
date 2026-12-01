@@ -113,12 +113,8 @@ async def test_bailian_search_is_scoped_to_main_answer(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("legacy_research_enabled", [False, True])
-async def test_plain_chat_has_no_research_tools_and_uses_runtime_date(
-    monkeypatch, legacy_research_enabled
-):
+async def test_plain_chat_has_no_research_tools_and_uses_runtime_date(monkeypatch):
     monkeypatch.setattr(settings, "VIDEO_SKILL_ENABLED", False)
-    monkeypatch.setattr(settings, "MEM0_RESEARCH_ENABLED", legacy_research_enabled)
     model = chat_model(AIMessage(content="暂时无法联网核实最新消息。"))
     prompt = [SystemMessage(content="角色规则"), HumanMessage(content="联网查最新消息")]
     reply = await answer_chat(model, prompt, CONFIG)
@@ -136,7 +132,6 @@ async def test_plain_chat_has_no_research_tools_and_uses_runtime_date(
 @pytest.mark.asyncio
 async def test_only_video_skill_is_offered_when_enabled(monkeypatch):
     monkeypatch.setattr(settings, "VIDEO_SKILL_ENABLED", True)
-    monkeypatch.setattr(settings, "MEM0_RESEARCH_ENABLED", True)
     human = HumanMessage(content="你好")
     video = VideoSkillSession(human, None, [])
     model = chat_model(AIMessage(content="你好。"))

@@ -517,11 +517,11 @@ async def test_aget_chat_record_detail(agent_client) -> None:
     )
 
 
-@pytest.mark.parametrize("selected", ["mem0-chatbot", "chatbot"])
+@pytest.mark.parametrize("selected", ["voice-chat", "chatbot"])
 def test_single_agent_metadata_accepts_legacy_selection(mock_env, selected):
     info = ServiceMetadata(
-        default_agent="mem0-chatbot",
-        agents=[AgentInfo(key="mem0-chatbot", description="Main agent")],
+        default_agent="voice-chat",
+        agents=[AgentInfo(key="voice-chat", description="Main agent")],
         default_model=OpenAIModelName.GPT_5_NANO,
         models=[OpenAIModelName.GPT_5_NANO],
     )

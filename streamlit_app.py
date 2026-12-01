@@ -109,7 +109,7 @@ async def main() -> None:
     agent_list = [a.key for a in agent_client.info.agents]
     if (
         st.query_params.get("agent") == "chatbot"
-        and "mem0-chatbot" in agent_list
+        and "voice-chat" in agent_list
         and "chatbot" not in agent_list
     ):
         agent_list.append("chatbot")

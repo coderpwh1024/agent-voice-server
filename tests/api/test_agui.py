@@ -352,14 +352,13 @@ def test_main_agent_publishes_execution_progress_over_agui(test_client, monkeypa
 
     from langgraph.store.memory import InMemoryStore
 
-    module = importlib.import_module("app.agents.mem0_chat")
-    graph = module.mem0_chat.copy()
+    module = importlib.import_module("app.agents.voice_chat")
+    graph = module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
     graph.store = InMemoryStore()
     monkeypatch.setattr(
         module, "get_model", lambda *args, **kwargs: FakeListChatModel(responses=["Hello"])
     )
-    monkeypatch.setattr(module, "get_mem0_service", lambda: None)
     monkeypatch.setattr("app.api.agui.get_agent", lambda _: graph)
     monkeypatch.setattr(settings, "AUTH_SECRET", None)
     monkeypatch.setattr(settings, "APP_TOKEN_SECRET", None)

@@ -50,7 +50,7 @@ class VoiceOption(BaseModel):
 class VoiceSessionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     agent_id: str = Field(default="chatbot", min_length=1, max_length=100)
-    memory_mode: Literal["mem0", "local"] = "mem0"
+    memory_mode: Literal["cloud", "local"] = "cloud"
     model: AllModelEnum | None = None
     thread_id: str | None = Field(default=None, min_length=1, max_length=128)
     user_id: str | None = Field(default=None, min_length=1, max_length=128)
@@ -116,7 +116,7 @@ class VoiceTranscriptReview(BaseModel):
 
 class VoiceSession(BaseModel):
     agent_id: str = "chatbot"
-    memory_mode: Literal["mem0", "local"] = "mem0"
+    memory_mode: Literal["cloud", "local"] = "cloud"
     model: AllModelEnum | None = None
     voice: str
     language: Literal["zh", "en", "auto"] = "zh"

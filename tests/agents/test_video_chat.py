@@ -19,15 +19,14 @@ def call(name, args=None, call_id="call"):
     return AIMessage(content="", tool_calls=[{"name": name, "args": args or {}, "id": call_id}])
 
 
-@pytest.fixture(params=["mem0_chat"])
+@pytest.fixture(params=["voice_chat"])
 def setup(request, monkeypatch):
     module = importlib.import_module(f"app.agents.{request.param}")
     model = Mock(ainvoke=AsyncMock(return_value=AIMessage(content="你好")))
     model.bind_tools.return_value = model
-    memory = Mock(search=AsyncMock(return_value=[]), remember=AsyncMock())
+    reflection = Mock(schedule=Mock())
     monkeypatch.setattr(module, "get_model", lambda *args, **kwargs: model)
-    if request.param == "mem0_chat":
-        monkeypatch.setattr(module, "get_mem0_service", lambda: memory)
+    monkeypatch.setattr(module, "get_reflection_service", lambda: reflection)
     monkeypatch.setattr(settings, "VIDEO_ENABLED", True)
     monkeypatch.setattr(settings, "VIDEO_SKILL_ENABLED", True)
     monkeypatch.setattr(
@@ -43,7 +42,7 @@ def setup(request, monkeypatch):
     graph = getattr(module, request.param).copy()
     graph.checkpointer = MemorySaver()
     config = {"configurable": {"user_id": "7", "authenticated_user_id": "7", "thread_id": "skills"}}
-    return graph, model, config, memory, module
+    return graph, model, config, reflection, module
 
 
 @pytest.mark.asyncio
@@ -74,7 +73,7 @@ async def test_unavailable_skill_does_not_block_ordinary_chat(setup, monkeypatch
 async def test_on_demand_count_uses_owned_service_without_leaking_skill_history(setup, monkeypatch):
     from app.services.video import runtime
 
-    graph, model, config, memory, _ = setup
+    graph, model, config, reflection, _ = setup
     service = Mock(
         list_tasks=AsyncMock(
             return_value=VideoTaskPage(items=[], total=42, page=1, page_size=1, total_pages=42)
@@ -93,7 +92,7 @@ async def test_on_demand_count_uses_owned_service_without_leaking_skill_history(
     assert "FULL_VIDEO_RULES_MARKER" not in str(model.ainvoke.await_args_list[0])
     assert "FULL_VIDEO_RULES_MARKER" in str(model.ainvoke.await_args_list[1])
     assert service.list_tasks.await_args.args[0] == 7
-    memory.remember.assert_not_awaited()
+    reflection.schedule.assert_not_called()
     checkpoint = await graph.checkpointer.aget_tuple(config)
     saved = checkpoint.checkpoint["channel_values"]["__previous__"]
     assert saved["video_dialogue"]["user_id"] == "7"

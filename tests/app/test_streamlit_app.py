@@ -708,9 +708,9 @@ def test_app_thread_fetch_error_shows_caption(mock_agent_client):
 def test_legacy_bookmark_keeps_agent_and_thread_with_single_agent_metadata(mock_agent_client):
     from app.schemas import AgentInfo
 
-    mock_agent_client.info.default_agent = "mem0-chatbot"
-    mock_agent_client.info.agents = [AgentInfo(key="mem0-chatbot", description="Main agent")]
-    mock_agent_client.agent = "mem0-chatbot"
+    mock_agent_client.info.default_agent = "voice-chat"
+    mock_agent_client.info.agents = [AgentInfo(key="voice-chat", description="Main agent")]
+    mock_agent_client.agent = "voice-chat"
     mock_agent_client.get_history.return_value = ChatHistory(
         messages=[
             ChatMessage(type="human", content="旧问题"),

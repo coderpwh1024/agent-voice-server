@@ -2,7 +2,7 @@
     "python_version": "3.12",
     "dependencies": ["."],
     "graphs": {
-        "mem0_chat": "./app/agents/mem0_chat.py:mem0_chat"
+        "voice_chat": "./app/agents/voice_chat.py:voice_chat"
     },
     "env": "./.env"
 }

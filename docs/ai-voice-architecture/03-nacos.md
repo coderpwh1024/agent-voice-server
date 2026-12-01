@@ -7,7 +7,7 @@
 ![Nacos 主配置、Prompt、Skill 与应用启动关系](diagrams/07-nacos.svg)
 
 1. **主配置。** `NacosIntegration.load_remote_config()` 启动时读取 YAML。主 Data ID 缺内容时可尝试旧名 `agent-service-toolkit.yaml`。本次 CLI 在同分组列到主名，旧名未返回资源。远端键展开到 Settings，同一设置的新旧路径若冲突则拒绝应用。远端不能覆盖 Nacos 引导配置。标准环境启用必需存储校验。
-2. **AI Prompt。** 应用按六个键与 `MEM0_PROMPT_LABEL` 查询发布模板，要求键一致、版本存在、正文有值。主配置没有覆盖 Prompt 键和标签，沿用默认 `latest`。模板不完整时，启动流程失败。即使本机 Markdown 模式绕开云端 Mem0，主 Agent 仍使用 Nacos 聊天模板。
+2. **AI Prompt。** 应用按两个键与 `CHAT_PROMPT_LABEL` 查询发布模板，要求键一致、版本存在、正文有值。主配置没有覆盖 Prompt 键和标签，沿用默认 `latest`。模板不完整时，启动流程失败。云端和本机模式都使用 Nacos 聊天模板。自建分层提炼使用服务端的独立提炼规则。
 3. **AI Skill。** 启用的 Skill 在启动期下载，显式版本优先于标签。加载器检查 ZIP 大小、路径、条目数量和 `SKILL.md` 元数据，只把说明交给受控代码。业务入口、schema、权限、幂等和持久化由项目实现。包内脚本不在服务端运行。
 4. **生命周期。** 应用当前在启动时批量装配配置、模板和 Skill。变更发布后需要重启后端加载。App 重新拉取 capabilities；已有语音会话的音色在替换后失效时须重建会话。
 
@@ -33,20 +33,16 @@
 
 源码：[字段映射](../../app/core/nacos.py)、[语音配置推导](../../app/core/speech.py)、[模型参数应用](../../app/services/voice/providers/alibaba_inference.py)。
 
-## AI Prompt 发布版本
+## 当前对话模板
 
 通过 `nacos-cli config-get <key>.json nacos-ai-prompt` 读取发布记录，核对键、版本和模板内容。应用用 AI SDK 的 `get_prompt` 按标签解析。另以 Nacos AI 客户端接口确认 `latest` 返回相同版本。状态模板需要恰好一个 `{status}` 占位符。
 
 | 键 | 本机版本 | 消费位置 |
 | --- | --- | --- |
-| `mem0-chat-system` | 1.0.1 | 主 Agent 系统角色、记忆边界与对话要求 |
-| `mem0-memory-status` | 1.0.0 | 对话运行时记忆状态 |
-| `mem0-memory-intent` | 1.0.1 | 识别更新、删除等显式记忆命令 |
-| `mem0-memory-match` | 1.0.1 | 从已召回候选中定位目标 |
-| `mem0-fact-extraction-instructions` | 1.0.1 | Mem0 候选提炼指令 |
-| `mem0-fact-extraction-system` | 1.0.2 | 事实提取系统规则与结构化输出约束 |
+| `chat-system` | 1.0.1 | 主 Agent 系统角色、记忆边界与对话要求 |
+| `chat-memory-status` | 1.0.0 | 对话运行时记忆状态 |
 
-源码：[Prompt 契约](../../app/schemas/prompts.py)、[对话系统 Prompt](../../app/agents/mem0_chat.py)、[记忆命令](../../app/agents/memory_commands.py)、[Mem0 SDK 适配](../../app/services/memory/mem0_sdk.py)。
+源码：[Prompt 契约](../../app/schemas/prompts.py)、[对话系统 Prompt](../../app/agents/voice_chat.py)、[分层提炼规则](../../app/services/memory/reflection.py)、[本机候选提炼](../../app/services/memory/local_extraction.py)。
 
 ## AI Skill 与产品开关
 
@@ -56,9 +52,9 @@
 | `manage-user-videos` | 1.5.2 | 启用、在线，`latest` 指向同版；下载的 `SKILL.md` 与仓库相同 |
 | `send-current-user-email` | 1.1.0 | 启用、在线，`latest` 指向同版；发布包兼容字段沿用旧项目名和 YAML 版本写法，业务说明与仓库相同 |
 
-三项 Skill 超时均配置 20 秒。图像、视频、文件上传、邮箱认证和 Langfuse 都在本机快照启用。图像配置 `qwen-image-3.0`，全局并发 4、每用户活跃任务 2、编辑轮次上限 5。SMTP 选择 SSL，定时邮件时区为 `Asia/Shanghai`。云端 Mem0 启用，召回 Top 5、阈值 0.3，可重排 20 个候选；主模型 `qwen4-max`，百炼搜索开关显式为 `false`。高德 URL 和 Key 有配置；是否能查询需要在实际部署环境验证。
+三项 Skill 超时均配置 20 秒。图像、视频、文件上传、邮箱认证和 Langfuse 都在本机快照启用。图像配置 `qwen-image-3.0`，全局并发 4、每用户活跃任务 2、编辑轮次上限 5。SMTP 选择 SSL，定时邮件时区为 `Asia/Shanghai`。主模型 `qwen4-max`，百炼搜索开关显式为 `false`。高德 URL 和 Key 有配置；是否能查询需要在实际部署环境验证。
 
-本机记忆段未显式覆盖，代码默认启用，候选提炼预算 20 秒、本轮设备参考等待 3 秒。图像/视频 REST 开关与对话 Skill 开关独立，语音路径同时依赖服务和相应 Skill。
+当前长期记忆的配置入口为 `memory.layered` 与 `memory.local`。云端分层普通读库预算默认 0.8 秒，手机候选提炼默认 20 秒、本轮设备参考等待默认 3 秒。图像/视频 REST 开关与对话 Skill 开关独立，语音路径同时依赖服务和相应 Skill。
 
 ## 只读核对方式
 

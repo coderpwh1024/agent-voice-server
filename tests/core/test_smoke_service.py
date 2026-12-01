@@ -31,7 +31,8 @@ def test_smoke_server_requires_fake_mode_and_isolates_external_services(fake: bo
         not getattr(config, name)
         for name in (
             "NACOS_ENABLED",
-            "MEM0_ENABLED",
+            "LAYERED_MEMORY_ENABLED",
+            "LOCAL_MEMORY_ENABLED",
             "EMAIL_AUTH_ENABLED",
             "EMAIL_SKILL_ENABLED",
             "VIDEO_ENABLED",
@@ -40,5 +41,5 @@ def test_smoke_server_requires_fake_mode_and_isolates_external_services(fake: bo
             "FILE_UPLOAD_ENABLED",
         )
     )
-    assert config.mem0_prompts.chat_system
-    assert config.mem0_prompts.memory_status_template.format(status="disabled")
+    assert config.chat_prompts.chat_system
+    assert config.chat_prompts.memory_status_template.format(status="disabled")

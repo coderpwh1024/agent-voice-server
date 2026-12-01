@@ -30,7 +30,7 @@ metadata:
 
 ## 执行
 
-项目的 `chatbot` 和默认 `mem0-chatbot` 会在语音转写后加载本技能，使用
+项目的 `chatbot` 和默认 `voice-chat` 会在语音转写后加载本技能，使用
 `EmailIntent` 结构化结果提取输入，调用受控的 `send_current_user_email` 能力。
 服务负责认证、邮箱查找、格式及时间校验、Redis 去重与每日限额以及 SMTP 发送。
 指定未来时间时先写入 Redis 队列，后台服务到期后调用 SMTP；预约成功不代表已发送。

@@ -15,9 +15,9 @@
 
 **Flutter 是完整业务端。** `main.dart` 组装应用，登录态与服务地址决定后续请求。语音页用控制器维护会话、录音、播放、消息和执行进度；原生音频由 Android 和 iOS 分别实现。个人库、图像和视频工作室、记忆与对话归档通过各自的 HTTP API 访问。Streamlit 通过 Python SDK 提供开发聊天与文本流展示，Python 语音客户端还可直接消费 WebSocket 协议。
 
-**FastAPI 统一承接身份、语音与业务入口。** 路由和 Pydantic schema 定义协议。服务层负责业务规则和供应商调用，仓储层负责持久化。应用进程依次读取 Nacos、启动 Langfuse 与 PostgreSQL Checkpointer/Store、设置主 Agent、初始化 Mem0 和业务资源，再注册 Nacos 实例。退出时关闭连接、停止后台任务和注销实例。标准启动依赖 PostgreSQL。
+**FastAPI 统一承接身份、语音与业务入口。** 路由和 Pydantic schema 定义协议。服务层负责业务规则和供应商调用，仓储层负责持久化。应用进程依次读取 Nacos、启动 Langfuse 与 PostgreSQL Checkpointer/Store、设置主 Agent、初始化分层记忆后台服务和业务资源，再注册 Nacos 实例。退出时关闭连接、停止后台任务和注销实例。标准启动依赖 PostgreSQL。
 
-**数据归属按用途划分。** PostgreSQL 保存线程所有权、Graph 检查点、执行快照、语音会话/轮次、用户、媒体任务和上传记录。Redis 保存邮箱验证码及邮件的限流、幂等和定时状态。七牛保存头像、素材、图像、视频与视频封面。手机保留登录状态、本机唤醒模型和本机记忆文件。阿里云百炼承担 LLM、语音和媒体生成。高德地图、SMTP 和 Langfuse 分别承担只读地理查询、投递和观测。
+**数据归属按用途划分。** PostgreSQL 保存线程所有权、Graph 检查点、云端分层长期记忆、执行快照、语音会话/轮次、用户、媒体任务和上传记录。Redis 保存邮箱验证码及邮件的限流、幂等和定时状态。七牛保存头像、素材、图像、视频与视频封面。手机保留登录状态、本机唤醒模型和本机记忆文件。阿里云百炼承担 LLM、语音和媒体生成。高德地图、SMTP 和 Langfuse 分别承担只读地理查询、投递和观测。
 
 实现入口：[应用启动](../../app/lifecycle.py)、[接口注册](../../app/api/routes.py)、[PostgreSQL 初始化](../../app/core/persistence.py)、[Flutter 应用装配](https://github.com/coderpwh1024/agent-voice-app/blob/069a5ca/lib/app.dart)、[Streamlit](../../streamlit_app.py)、[Python 语音客户端](../../client/voice.py)。
 
@@ -26,8 +26,8 @@
 ![HTTP、AG-UI 与语音共用执行层](diagrams/02-events.svg)
 
 1. **入口。** `/invoke` 返回完整结果，`/stream` 将增量文字与消息写入 SSE，`/agui/run` 编码为 AG-UI 的 run、消息和工具事件。Flutter 语音页的点击说话、听写后发送和键入文字共用语音 WebSocket，文字可在该连接中直接走 `input.text`。
-2. **执行身份。** API 从 Bearer 取出当前用户，校验请求用户与线程归属；`build_run_input` 装配模型、消息、`thread_id`、`user_id`、检查点和本轮作用域；运行登记写入 `app_runs`。线程锁协调同一线程的并发写入。服务只注册 `mem0-chatbot`，旧请求值 `chatbot` 由 API 映射，原有历史归属和值继续兼容。
-3. **业务分流。** 主 Agent 先处理邮件，再处理图像，再处理显式云端记忆命令。普通对话阶段加载相关记忆，并由聊天模型按需选择视频或地图能力。当前百炼搜索开关以配置快照为准。模型发现多个工具调用或参数无效时，代码会返回提示而不提交业务动作。
+2. **执行身份。** API 从 Bearer 取出当前用户，校验请求用户与线程归属；`build_run_input` 装配模型、消息、`thread_id`、`user_id`、检查点和本轮作用域；运行登记写入 `app_runs`。线程锁协调同一线程的并发写入。服务只注册 `voice-chat`，旧请求值 `chatbot` 由 API 映射，原有历史归属和值继续兼容。
+3. **业务分流。** 主 Agent 优先处理邮件和图像。普通对话阶段加载云端分层记忆或本机回传的参考，并由聊天模型按需选择视频或地图能力。当前百炼搜索开关以配置快照为准。模型发现多个工具调用或参数无效时，代码会返回提示而不提交业务动作。
 4. **响应与恢复。** SSE 与语音通过 `graph_events` 归一化增量、消息、工具与自定义事件，并过滤标记为 `skip_stream` 的内部输出。AG-UI 由专用适配器编码，`/invoke` 直接等待图执行结果。语音对文字之外另发音频、合成结果和播放控制。执行层按 `run_id` 和序号保存快照，Flutter 按 `response_id` 挂载卡片并合并历史，语音轮次另存播放确认。恢复动作不应重放文字增量或重新提交任务。
 
 | 标识 | 作用 |
@@ -38,7 +38,7 @@
 | `run_id` / `response_id` | 执行观测与语音回合交付 |
 | 应用记录 ID / 供应商任务 ID | 前者供业务列表、详情与卡片定位，后者供后台供应商轮询 |
 
-实现入口：[聊天路由](../../app/api/chats.py)、[AG-UI](../../app/api/agui.py)、[输入构建](../../app/services/chat.py)、[统一事件](../../app/services/agent_runner.py)、[主 Agent](../../app/agents/mem0_chat.py)、[执行快照](../../app/services/execution.py)。
+实现入口：[聊天路由](../../app/api/chats.py)、[AG-UI](../../app/api/agui.py)、[输入构建](../../app/services/chat.py)、[统一事件](../../app/services/agent_runner.py)、[主 Agent](../../app/agents/voice_chat.py)、[执行快照](../../app/services/execution.py)。
 
 ## 支撑能力与故障定位
 

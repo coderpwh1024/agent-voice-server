@@ -33,7 +33,6 @@ from app.schemas import (
     api_success,
 )
 from app.schemas.execution import ExecutionList
-from app.schemas.memory_commands import PendingMemoryCommand
 from app.services.agent_runner import graph_events, thread_guard
 from app.services.auth import authorize_thread, bind_user
 from app.services.chat import build_run_input, invoke_agent
@@ -164,7 +163,7 @@ async def executions(
         if isinstance(previous, dict)
         else None
     )
-    current_id = confirmation_id(PendingMemoryCommand.model_validate(pending)) if pending else None
+    current_id = confirmation_id(pending) if pending else None
     checkpoint_at = datetime.fromisoformat(checkpoint.checkpoint["ts"]) if checkpoint else None
     for snapshot in snapshots:
         if (

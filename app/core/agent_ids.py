@@ -1,4 +1,4 @@
-MAIN_AGENT_ID = "mem0-chatbot"
+MAIN_AGENT_ID = "voice-chat"
 
 
 def canonical_agent_id(agent_id: str) -> str:

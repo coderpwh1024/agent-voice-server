@@ -15,7 +15,7 @@
 <rect x="25.0" y="272" width="256.6666666666667" height="90" rx="11" fill="#FFFFFF" stroke="#CDD9E7"/>
 <rect x="37.0" y="285" width="5" height="64" rx="2" fill="#5D429E" stroke="none"/>
 <text x="52.0" y="308" font-family="PingFang SC, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="21" font-weight="700" fill="#5D429E" text-anchor="start">AI Prompt</text>
-<text x="52.0" y="335" font-family="PingFang SC, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="16" font-weight="400" fill="#465A75" text-anchor="start">6 个键，按发布标签解析</text>
+<text x="52.0" y="335" font-family="PingFang SC, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="16" font-weight="400" fill="#465A75" text-anchor="start">2 个键，按发布标签解析</text>
 <rect x="25.0" y="386" width="256.6666666666667" height="90" rx="11" fill="#FFFFFF" stroke="#CDD9E7"/>
 <rect x="37.0" y="399" width="5" height="64" rx="2" fill="#5D429E" stroke="none"/>
 <text x="52.0" y="422" font-family="PingFang SC, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="21" font-weight="700" fill="#5D429E" text-anchor="start">AI Skill</text>

@@ -157,15 +157,13 @@ async def test_ordinary_mailbox_fact_does_not_trigger_skill(email_runtime):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("agent_name", ["mem0_chat"])
+@pytest.mark.parametrize("agent_name", ["voice_chat"])
 async def test_both_streaming_agents_execute_skill_and_checkpoint_result(
     email_runtime, monkeypatch, agent_name
 ):
     service, model, _ = email_runtime
     module = importlib.import_module(f"app.agents.{agent_name}")
     monkeypatch.setattr(module, "get_model", lambda _, **kwargs: model)
-    if agent_name == "mem0_chat":
-        monkeypatch.setattr(module, "get_mem0_service", lambda: None)
     graph = getattr(module, agent_name).copy()
     graph.checkpointer = MemorySaver()
     result = await graph.ainvoke(

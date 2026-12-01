@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from time import monotonic
+from typing import Any
 from uuid import uuid4
 
 from langchain_core.callbacks.manager import adispatch_custom_event
@@ -15,6 +16,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.store.base import BaseStore
 from langgraph.types import StreamWriter
+from pydantic import BaseModel
 
 from app.schemas.events import CustomData
 from app.schemas.execution import (
@@ -24,14 +26,14 @@ from app.schemas.execution import (
     ExecutionStatus,
     ExecutionStep,
 )
-from app.schemas.memory_commands import PendingMemoryCommand
 from app.services.messages import convert_message_content_to_string
 
 _current: ContextVar["ExecutionTrace | None"] = ContextVar("execution_trace", default=None)
 
 
-def confirmation_id(pending: PendingMemoryCommand) -> str:
-    payload = json.dumps(pending.model_dump(mode="json"), sort_keys=True, ensure_ascii=False)
+def confirmation_id(pending: dict[str, Any] | BaseModel) -> str:
+    data = pending.model_dump(mode="json") if isinstance(pending, BaseModel) else pending
+    payload = json.dumps(data, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(payload.encode()).hexdigest()
 
 

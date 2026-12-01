@@ -17,18 +17,17 @@ from app.main import app
 
 @pytest.fixture
 def main_client(monkeypatch):
-    module = importlib.import_module("app.agents.mem0_chat")
+    module = importlib.import_module("app.agents.voice_chat")
     monkeypatch.setattr(settings, "AUTH_SECRET", None)
     monkeypatch.setattr(settings, "APP_TOKEN_SECRET", None)
     monkeypatch.setattr(settings, "VOICE_ENABLED", False)
     monkeypatch.setattr(settings, "VIDEO_SKILL_ENABLED", False)
     monkeypatch.setattr(app.state, "voice_repository", None, raising=False)
-    monkeypatch.setattr(module, "get_mem0_service", lambda: None)
     model = FakeListChatModel(responses=["主 Agent 回答。", "继续回答。"])
     monkeypatch.setattr(module, "get_model", lambda *args, **kwargs: model)
-    graph = module.mem0_chat.copy()
+    graph = module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
-    monkeypatch.setattr(runtime, "mem0_chat", graph)
+    monkeypatch.setattr(runtime, "voice_chat", graph)
     client = TestClient(app, raise_server_exceptions=False)
     try:
         yield client, graph

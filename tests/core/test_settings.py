@@ -111,69 +111,24 @@ def test_email_timezone_must_be_valid():
         Settings(_env_file=None, EMAIL_SKILL_TIMEZONE="invalid-zone")
 
 
-@pytest.mark.parametrize("budget", [0, 2047, 131073])
-def test_mem0_chat_budget_rejects_invalid_limits(budget):
-    with pytest.raises(ValidationError, match="MEM0_CHAT_CONTEXT_TOKENS"):
-        Settings(_env_file=None, MEM0_CHAT_CONTEXT_TOKENS=budget)
-
-
-@pytest.mark.parametrize(
-    "name,maximum",
-    [
-        ("MEM0_RESEARCH_TIMEOUT_SECONDS", 120),
-        ("MEM0_RESEARCH_FINAL_TIMEOUT_SECONDS", 60),
-        ("RESEARCH_SEARCH_TIMEOUT_SECONDS", 60),
-    ],
-)
 @pytest.mark.parametrize("invalid", [0, -1, 1000])
-def test_research_deadlines_reject_invalid_values(name, maximum, invalid):
-    with pytest.raises(ValidationError, match=name):
-        Settings(_env_file=None, **{name: invalid})
-    with pytest.raises(ValidationError, match=name):
-        Settings(_env_file=None, **{name: maximum + 1})
-    assert getattr(Settings(_env_file=None, **{name: maximum}), name) == maximum
+def test_research_deadlines_reject_invalid_values(invalid):
+    with pytest.raises(ValidationError, match="RESEARCH_SEARCH_TIMEOUT_SECONDS"):
+        Settings(_env_file=None, RESEARCH_SEARCH_TIMEOUT_SECONDS=invalid)
+    with pytest.raises(ValidationError, match="RESEARCH_SEARCH_TIMEOUT_SECONDS"):
+        Settings(_env_file=None, RESEARCH_SEARCH_TIMEOUT_SECONDS=61)
+    assert (
+        Settings(_env_file=None, RESEARCH_SEARCH_TIMEOUT_SECONDS=60).RESEARCH_SEARCH_TIMEOUT_SECONDS
+        == 60
+    )
 
 
 def test_research_defaults_and_environment_override(monkeypatch):
     defaults = Settings(_env_file=None)
-    assert not defaults.MEM0_RESEARCH_ENABLED
-    assert defaults.MEM0_RESEARCH_TIMEOUT_SECONDS == 90
-    assert defaults.MEM0_RESEARCH_FINAL_TIMEOUT_SECONDS == 15
     assert defaults.RESEARCH_SEARCH_TIMEOUT_SECONDS == 60
-    monkeypatch.setenv("MEM0_RESEARCH_ENABLED", "false")
-    monkeypatch.setenv("MEM0_RESEARCH_TIMEOUT_SECONDS", "10")
     monkeypatch.setenv("RESEARCH_SEARCH_TIMEOUT_SECONDS", "7")
     config = Settings(_env_file=None)
-    assert not config.MEM0_RESEARCH_ENABLED and config.MEM0_RESEARCH_TIMEOUT_SECONDS == 10
     assert config.RESEARCH_SEARCH_TIMEOUT_SECONDS == 7
-
-
-def test_mem0_reranker_requires_model_and_url_together():
-    from pydantic import SecretStr
-
-    for options in (
-        {"MEM0_RERANK_MODEL": "qwen3.7-text-rerank"},
-        {"MEM0_RERANK_URL": "https://example.test/rerank"},
-    ):
-        config = Settings(
-            _env_file=None,
-            USE_FAKE_MODEL=True,
-            MEM0_ENABLED=True,
-            MEM0_API_KEY=SecretStr("test"),
-            **options,
-        )
-        with pytest.raises(ValueError, match="MEM0_RERANK_MODEL and MEM0_RERANK_URL"):
-            config.require_mem0_configuration()
-
-    config = Settings(
-        _env_file=None,
-        USE_FAKE_MODEL=True,
-        MEM0_ENABLED=True,
-        MEM0_API_KEY=SecretStr("test"),
-        MEM0_RERANK_MODEL="qwen3.7-text-rerank",
-        MEM0_RERANK_URL="https://example.test/rerank",
-    )
-    config.require_mem0_configuration()
 
 
 def test_selected_app_environment_uses_dotenv_and_process_override(tmp_path: Path):
@@ -359,7 +314,6 @@ def test_settings_with_dashscope_key():
         assert settings.DASHSCOPE_EMBEDDING_MODEL == "qwen3.7-text-embedding"
         assert settings.VOICE_LLM_ENABLE_THINKING is False
         assert settings.DEFAULT_MODEL == AlibabaModelName.QWEN_4_MAX
-        assert settings.MEM0_LLM_MODEL == "qwen4-max"
         assert settings.AVAILABLE_MODELS == set(AlibabaModelName)
 
 
@@ -382,10 +336,8 @@ def test_settings_keep_explicit_qwen38_model_selection():
         settings = Settings(
             _env_file=None,
             DEFAULT_MODEL=AlibabaModelName.QWEN_38_MAX,
-            MEM0_LLM_MODEL="qwen3.8-max",
         )
         assert settings.DEFAULT_MODEL == AlibabaModelName.QWEN_38_MAX
-        assert settings.MEM0_LLM_MODEL == "qwen3.8-max"
         assert AlibabaModelName.QWEN_4_MAX in settings.AVAILABLE_MODELS
 
 

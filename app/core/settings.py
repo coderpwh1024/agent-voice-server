@@ -42,7 +42,7 @@ from app.schemas.llm import (
     Provider,
     VertexAIModelName,
 )
-from app.schemas.prompts import Mem0PromptKeys, Mem0Prompts
+from app.schemas.prompts import ChatPromptKeys, ChatPrompts
 from app.schemas.voice import VoiceOption, normalize_wake_word
 
 
@@ -244,9 +244,6 @@ class Settings(BaseSettings):
 
     # Accept legacy Nacos configurations without re-enabling removed agents.
     OPENWEATHERMAP_API_KEY: SecretStr | None = None
-    MEM0_RESEARCH_ENABLED: bool = False
-    MEM0_RESEARCH_TIMEOUT_SECONDS: float = Field(default=90, ge=1, le=120)
-    MEM0_RESEARCH_FINAL_TIMEOUT_SECONDS: float = Field(default=15, ge=1, le=60)
     RESEARCH_SEARCH_TIMEOUT_SECONDS: float = Field(default=60, ge=1, le=60)
 
     # MCP Configuration
@@ -289,9 +286,9 @@ class Settings(BaseSettings):
     RAG_COLLECTION_NAME: str = "acmetech-employee-handbook"
     RAG_TOP_K: int = Field(default=5, ge=1, le=50)
 
-    _mem0_prompts: Mem0Prompts | None = PrivateAttr(default=None)
-    MEM0_PROMPT_KEYS: Mem0PromptKeys = Field(default_factory=Mem0PromptKeys)
-    MEM0_PROMPT_LABEL: str = Field(default="latest", min_length=1, pattern=r"\S")
+    _chat_prompts: ChatPrompts | None = PrivateAttr(default=None)
+    CHAT_PROMPT_KEYS: ChatPromptKeys = Field(default_factory=ChatPromptKeys)
+    CHAT_PROMPT_LABEL: str = Field(default="latest", min_length=1, pattern=r"\S")
 
     LOCAL_MEMORY_ENABLED: bool = True
     LOCAL_MEMORY_EXTRACTION_TIMEOUT_SECONDS: float = Field(default=20, ge=1, le=120)
@@ -308,28 +305,6 @@ class Settings(BaseSettings):
     LAYERED_MEMORY_REFLECTION_ENABLED: bool = True
     LAYERED_MEMORY_REFLECTION_DEBOUNCE_SECONDS: float = Field(default=8.0, ge=0.5, le=300.0)
     LAYERED_MEMORY_REFLECTION_TIMEOUT_SECONDS: float = Field(default=20.0, ge=1.0, le=120.0)
-
-    MEM0_ENABLED: bool = False
-    MEM0_COLLECTION_NAME: str = Field(default="mem0_chat", pattern=r"^mem0_[a-z][a-z0-9_]{0,39}$")
-    MEM0_LLM_MODEL: str = Field(default="qwen4-max", min_length=1)
-    MEM0_API_KEY: SecretStr | None = None
-    MEM0_BASE_URL: Annotated[str, BeforeValidator(check_str_is_http)] | None = None
-    MEM0_EMBEDDING_MODEL: str | None = Field(default=None, min_length=1)
-    MEM0_EMBEDDING_DIMS: int = Field(default=1024, ge=1, le=4096)
-    MEM0_TOP_K: int = Field(default=5, ge=1, le=50)
-    MEM0_THRESHOLD: float = Field(default=0.3, ge=0, le=1)
-    MEM0_RERANK_MODEL: str | None = Field(default=None, min_length=1)
-    MEM0_RERANK_URL: Annotated[str, BeforeValidator(check_str_is_http)] | None = None
-    MEM0_RERANK_CANDIDATES: int = Field(default=20, ge=1, le=100)
-    MEM0_RERANK_TIMEOUT_SECONDS: float = Field(default=5, ge=1, le=30)
-    MEM0_TIMEOUT_SECONDS: float = Field(default=20, ge=1, le=120)
-    MEM0_MAX_CONTEXT_CHARS: int = Field(default=6000, ge=100, le=50000)
-    MEM0_CHAT_CONTEXT_TOKENS: int = Field(
-        default=12000,
-        ge=2048,
-        le=131072,
-        description="Legacy compatibility setting; no longer limits chat context.",
-    )
 
     QINIU_ACCESS_KEY: SecretStr | None = None
     QINIU_SECRET_KEY: SecretStr | None = None
@@ -470,14 +445,14 @@ class Settings(BaseSettings):
     )
 
     @property
-    def mem0_prompts(self) -> Mem0Prompts:
-        if self._mem0_prompts is None:
-            raise RuntimeError("Mem0 prompts must be loaded from Nacos Prompt management")
-        return self._mem0_prompts
+    def chat_prompts(self) -> ChatPrompts:
+        if self._chat_prompts is None:
+            raise RuntimeError("Chat prompts must be loaded from Nacos Prompt management")
+        return self._chat_prompts
 
-    @mem0_prompts.setter
-    def mem0_prompts(self, value: Mem0Prompts) -> None:
-        self._mem0_prompts = value
+    @chat_prompts.setter
+    def chat_prompts(self, value: ChatPrompts) -> None:
+        self._chat_prompts = value
 
     def model_post_init(self, __context: Any) -> None:
         has_nacos_password = bool(self.NACOS_PASSWORD and self.NACOS_PASSWORD.get_secret_value())
@@ -603,13 +578,6 @@ class Settings(BaseSettings):
             raise ValueError("VOICE_REALTIME_VOICES must not be empty when voice is enabled")
         if self.VOICE_ENABLED:
             validate_speech_configuration(self)
-
-    def require_mem0_configuration(self) -> None:
-        key = self.MEM0_API_KEY or self.DASHSCOPE_API_KEY
-        if self.MEM0_ENABLED and (key is None or not key.get_secret_value().strip()):
-            raise ValueError("MEM0_API_KEY or DASHSCOPE_API_KEY is required when MEM0_ENABLED=true")
-        if self.MEM0_ENABLED and bool(self.MEM0_RERANK_MODEL) != bool(self.MEM0_RERANK_URL):
-            raise ValueError("MEM0_RERANK_MODEL and MEM0_RERANK_URL must be configured together")
 
     def require_amap_mcp_configuration(self) -> None:
         if self.AMAP_MCP_URL not in (None, "https://mcp.amap.com/mcp"):

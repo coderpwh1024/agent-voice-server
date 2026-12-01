@@ -25,7 +25,6 @@ from app.services.files import FileService, QiniuFileStorage
 from app.services.image.providers import QiniuImageStorage, QwenImageClient
 from app.services.image.runtime import set_image_service
 from app.services.image.service import ImageService
-from app.services.memory.mem0_service import mem0_lifespan
 from app.services.memory.reflection import reflection_lifespan
 from app.services.skills.email import EmailSkillService, set_email_skill_service
 from app.services.users import QiniuAvatarStorage, UserProfileService
@@ -67,7 +66,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             agent.store = store
             logger.info("Agent initialized: %s", DEFAULT_AGENT)
             async with (
-                mem0_lifespan(),
                 reflection_lifespan(),
                 email_auth_lifespan(app),
                 email_skill_lifespan(app),

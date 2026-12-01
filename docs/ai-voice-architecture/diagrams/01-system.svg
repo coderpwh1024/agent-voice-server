@@ -34,7 +34,7 @@
 <rect x="323.6666666666667" y="285" width="5" height="71" rx="2" fill="#126858" stroke="none"/>
 <text x="338.6666666666667" y="308" font-family="PingFang SC, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="21" font-weight="700" fill="#126858" text-anchor="start">执行与编排</text>
 <text x="338.6666666666667" y="335" font-family="PingFang SC, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="16" font-weight="400" fill="#465A75" text-anchor="start">VoiceConnection、LangGraph</text>
-<text x="338.6666666666667" y="358" font-family="PingFang SC, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="16" font-weight="400" fill="#465A75" text-anchor="start">mem0-chatbot 主 Agent</text>
+<text x="338.6666666666667" y="358" font-family="PingFang SC, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="16" font-weight="400" fill="#465A75" text-anchor="start">voice-chat 主 Agent</text>
 <line x1="440.0" y1="369" x2="440.0" y2="381" stroke="#126858" stroke-width="2"/>
 <polygon points="440.0,384 435.0,374 445.0,374" fill="#126858"/>
 <rect x="311.6666666666667" y="386" width="256.6666666666667" height="90" rx="11" fill="#FFFFFF" stroke="#CDD9E7"/>

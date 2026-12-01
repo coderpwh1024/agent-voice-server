@@ -31,9 +31,7 @@ class JsonFormatter(logging.Formatter):
 
 class ServiceLogFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        return not record.name.startswith(
-            ("mem0", "httpx", "httpcore", "openai", "ddgs", "primp", "mcp.")
-        )
+        return not record.name.startswith(("httpx", "httpcore", "openai", "ddgs", "primp", "mcp."))
 
 
 def server_logging_config(level: LogLevel, log_format: str) -> dict[str, Any]:

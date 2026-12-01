@@ -6,19 +6,19 @@
       "id": "chat-history",
       "category": "conversation",
       "title": "同用户跨线程的记忆与检查点",
-      "target": "tests/agents/test_mem0_chat.py::test_scoped_facts_and_checkpoint_history"
+      "target": "tests/agents/test_voice_chat.py::test_scoped_facts_and_checkpoint_history"
     },
     {
       "id": "memory-outages",
       "category": "conversation",
       "title": "记忆服务失败时保持回复并报告状态",
-      "target": "tests/agents/test_mem0_chat.py::test_memory_failure_preserves_response_and_reports_status"
+      "target": "tests/agents/test_voice_chat.py::test_memory_failure_preserves_response_and_reports_status"
     },
     {
       "id": "untrusted-reference",
       "category": "conversation",
       "title": "注入内容保持为不可信参考",
-      "target": "tests/agents/test_mem0_chat.py::test_injection_text_stays_in_reference_data"
+      "target": "tests/agents/test_voice_chat.py::test_injection_text_stays_in_reference_data"
     },
     {
       "id": "missing-tools",
@@ -35,32 +35,14 @@
     {
       "id": "device-ephemeral",
       "category": "memory",
-      "title": "本机记忆不写检查点且不调用 Mem0",
-      "target": "tests/agents/test_mem0_chat.py::test_device_memory_is_ephemeral_untrusted_and_never_uses_mem0"
+      "title": "本机记忆不写检查点且不调用云端存储",
+      "target": "tests/agents/test_voice_chat.py::test_device_memory_is_ephemeral_untrusted_and_never_uses_cloud_store"
     },
     {
       "id": "forget-epoch",
       "category": "memory",
       "title": "遗忘版本隔离后续对话上下文",
-      "target": "tests/agents/test_mem0_chat.py::test_device_forget_epoch_excludes_old_dialogue_on_later_turns"
-    },
-    {
-      "id": "memory-confirmation",
-      "category": "memory",
-      "title": "删除必须确认并使用服务器选定 ID",
-      "target": "tests/agents/test_memory_commands.py::test_delete_requires_spoken_confirmation_and_uses_server_selected_id"
-    },
-    {
-      "id": "memory-expiry",
-      "category": "memory",
-      "title": "过期确认不能变更记忆",
-      "target": "tests/agents/test_memory_commands.py::test_expired_preview_cannot_be_confirmed"
-    },
-    {
-      "id": "memory-negative",
-      "category": "memory",
-      "title": "否定或假设性指令不能变更记忆",
-      "target": "tests/agents/test_memory_commands.py::test_negated_or_hypothetical_commands_do_not_mutate"
+      "target": "tests/agents/test_voice_chat.py::test_device_forget_epoch_excludes_old_dialogue_on_later_turns"
     },
     {
       "id": "device-proposal",
@@ -156,13 +138,7 @@
       "id": "cross-user-memory",
       "category": "authorization",
       "title": "本机记忆作用域不能跨用户",
-      "target": "tests/agents/test_mem0_chat.py::test_device_memory_scope_cannot_cross_users"
-    },
-    {
-      "id": "cross-user-confirmation",
-      "category": "authorization",
-      "title": "其他用户不能复用记忆确认检查点",
-      "target": "tests/agents/test_memory_commands.py::test_confirmation_checkpoint_cannot_be_reused_by_another_user"
+      "target": "tests/agents/test_voice_chat.py::test_device_memory_scope_cannot_cross_users"
     },
     {
       "id": "agui-forged-identity",

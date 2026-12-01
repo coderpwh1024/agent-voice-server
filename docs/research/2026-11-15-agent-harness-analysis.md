@@ -44,7 +44,7 @@ Anthropic 对 evaluation harness 和 agent harness 也作了明确区分；评�
 
 直接阅读的核心包括 agents、chat/agent_runner/execution 服务、认证与路由、持久化生命周期、记忆服务、邮件/视频 Skill、视频后台任务、语音连接协调、相关 schema，以及相邻测试。README 用于核对设计意图，结论以代码为准。
 
-[Agent 注册](../../app/agents/runtime.py)只返回 mem0-chatbot。旧 chatbot 在 [API 依赖](../../app/api/dependencies.py)中解析到同一主 Agent，内部注册表不接收旧值。旧线程继续保留其原始 agent_id metadata 与所有权约束；这体现的是协议兼容，不是多 Agent 路由。
+[Agent 注册](../../app/agents/runtime.py)只返回 voice-chat。旧 chatbot 在 [API 依赖](../../app/api/dependencies.py)中解析到同一主 Agent，内部注册表不接收旧值。旧线程继续保留其原始 agent_id metadata 与所有权约束；这体现的是协议兼容，不是多 Agent 路由。
 
 ```mermaid
 flowchart TD
@@ -52,16 +52,16 @@ flowchart TD
     W["WebSocket：ASR 或文字"] --> B
     U["AG-UI"] --> V["身份绑定、线程授权、官方协议适配、线程锁"]
     B --> C["build_run_input：模型、用户、线程、运行 ID"]
-    C --> D["mem0_chat"]
+    C --> D["voice_chat"]
     V --> D
     D --> E["邮件命令优先处理"]
-    E --> F["记忆管理命令优先处理"]
-    F --> G["选择设备记忆参考或 Mem0 检索"]
+    E --> F["准备记忆上下文"]
+    F --> G["选择设备记忆参考或云端分层检索"]
     G --> H["准备上下文，调用主模型"]
     H --> I["普通回答"]
     H --> J["加载视频技能，再执行一次受控操作"]
     H --> K["加载高德 MCP，再进行有界查询"]
-    I --> L["普通 Mem0 模式整理本轮记忆"]
+    I --> L["普通云端模式后台提炼本轮记忆"]
     D -. "恢复与保存会话状态" .-> P["PostgreSQL Checkpointer"]
     D -. "发布步骤快照" .-> Q["PostgreSQL Store"]
     I --> R["流式事件与最终消息"]
@@ -81,7 +81,7 @@ HTTP/SSE 与实时语音通过 [agent_runner.py](../../app/services/agent_runner
 
 4.1 会话持久化已经落地，长任务执行恢复仍是另一层能力。
 
-[mem0_chat.py](../../app/agents/mem0_chat.py)使用 LangGraph Functional API 的 entrypoint。Mem0ChatState 保存完整会话消息、记忆/邮件/视频对话状态，以及设备记忆遗忘代次。entrypoint.final 的 value 返回本轮结果，save 保存下一轮要恢复的状态。
+[voice_chat.py](../../app/agents/voice_chat.py)使用 LangGraph Functional API 的 entrypoint。VoiceChatState 保存完整会话消息、邮件/视频对话状态，以及设备记忆遗忘代次。entrypoint.final 的 value 返回本轮结果，save 保存下一轮要恢复的状态。
 
 [lifecycle.py](../../app/lifecycle.py)把 PostgreSQL saver 与 store 接到唯一主 Agent；[persistence.py](../../app/core/persistence.py)和 [database.py](../../app/core/database.py)选择真实 PostgreSQL 实现。服务启动不会因数据库不可用而悄悄回退到 SQLite 或内存。
 
@@ -91,7 +91,7 @@ LangGraph 自身也要求开发者处理重执行与副作用，检查点不能�
 
 4.2 上下文工程已经做了多层选择，但没有统一 token 预算。
 
-[聊天提示词构造](../../app/agents/mem0_chat.py)中的 CHAT_MESSAGE_LIMIT 为 20，保留的是最近 20 条用户/助手消息，通常约 10 轮，不是 20 轮。检查点仍保存完整会话。
+[聊天提示词构造](../../app/agents/voice_chat.py)中的 CHAT_MESSAGE_LIMIT 为 20，保留的是最近 20 条用户/助手消息，通常约 10 轮，不是 20 轮。检查点仍保存完整会话。
 
 记忆事实以名为 retrieved_memories 的独立 HumanMessage、通过 untrusted_user_memories 字段进入上下文，没有被提升为系统命令。固定规则、运行日期和记忆状态由 [prepare_chat_prompt](../../app/core/chat_context.py)分开组织；百炼显式缓存启用时，在固定规则部分设置缓存边界，减少动态内容对稳定前缀的影响。
 
@@ -99,14 +99,14 @@ LangGraph 自身也要求开发者处理重执行与副作用，检查点不能�
 
 | 内容 | 当前限制 | 实现位置 |
 | --- | --- | --- |
-| 普通聊天历史 | 最近 20 条用户/助手消息 | mem0_chat.py 的 _chat_prompt |
-| Mem0 检索参考 | 默认总计 6000 字符，可配置 | mem0_service.py 的 search |
+| 普通聊天历史 | 最近 20 条用户/助手消息 | voice_chat.py 的 _chat_prompt |
+| 云端分层检索参考 | 默认总计 3000 字符，热层与查询层分层读取 | layered_store.py / LayeredMemoryService |
 | 设备记忆参考 | 至多 8 条、总计 3000 字符 | schemas/local_memory.py |
 | 视频技能补充历史 | 最近 12 条，每条最多 3000 字符、合计最多 12000 字符 | services/skills/video.py 的 _history |
 | 高德单次工具结果 | 8000 字符，超出标记截断 | agents/amap_chat.py |
-| 记忆提取辅助历史 | 有字符预算，最多 10 条 | mem0_chat.py 的 _extraction_context |
+| 记忆提炼辅助历史 | 最近 12 条消息窗口 | reflection.py |
 
-但“限制条数/字符数”与“适配模型上下文窗口”不同。长消息仍可能让 20 条历史超过窗口。Settings 明确将 MEM0_CHAT_CONTEXT_TOKENS 标为兼容设置，不再限制聊天上下文；测试也验证完整长输入不会因此被裁剪。
+但“限制条数/字符数”与“适配模型上下文窗口”不同。长消息仍可能让 20 条历史超过窗口。Settings 已移除旧的上下文 Token 裁剪限制；测试也验证完整长输入不会因此被裁剪。
 
 本次未见按模型计算整体 token、自动压缩摘要、将大工具结果卸载到工作区并保留可检索引用的统一机制。现有设计更适合保持近期完整对话，而不是长程开放任务的跨窗口工作记忆。
 
@@ -115,12 +115,12 @@ LangGraph 自身也要求开发者处理重执行与副作用，检查点不能�
 | 状态 | 当前载体 | 作用 | 不能据此推导的能力 |
 | --- | --- | --- | --- |
 | 会话与待处理业务状态 | LangGraph PostgreSQL Checkpointer | 消息、草稿、确认、最近列表等 | 通用目标规划和自动续跑 |
-| 个人长期事实 | 可选 Mem0/pgvector，或客户端提供的设备记忆参考 | 个性化与事实召回 | 完整任务工作区 |
+| 个人长期事实 | 可选云端五层分层记忆（PostgreSQL AsyncPostgresStore），或客户端提供的设备记忆参考 | 个性化与事实召回 | 完整任务工作区 |
 | 执行展示状态 | PostgreSQL LangGraph Store | 查询某次运行步骤与最终文本 | 全量事件日志或确定性重放 |
 | 外部业务任务状态 | PostgreSQL 视频记录、Redis 邮件预约 | 已提交任务跨连接运行 | 主 Agent 持续推理 |
 | 语音交付状态 | voice_turns 与音频分段记录 | 生成、合成、取消、播放回执 | 用户理解或实际听到内容的保证 |
 
-[Mem0Service](../../app/services/memory/mem0_service.py)的查询与写入按 user_id、agent_id 限定；可选 reranker 对候选重排。修改/删除再次检查所有权，并以目标内容、更新时间或全量快照 revision 检测确认期间的变化。
+[LayeredMemoryService](../../app/services/memory/layered_store.py)的查询与写入按 user_id 与层目录限定；支持词法匹配及可选向量检索。修改/删除通过 `/layered-memories` 检查所有权与 `expected_revision` 版本修订。
 
 设备记忆是另一套模式。[local_context.py](../../app/services/memory/local_context.py)通过运行作用域绑定用户和线程；原参考不会作为状态或配置写入检查点。[local_extraction.py](../../app/services/memory/local_extraction.py)只提议候选，并检查证据是否真正在本轮文本中、目标是否来自上传参考，非新增变更强制确认。
 
@@ -146,7 +146,7 @@ LangGraph 自身也要求开发者处理重执行与副作用，检查点不能�
 
 这已经是一个局部的“模型选择动作 → 执行 → 返回观察 → 再调用模型”循环，不能把本项目概括成完全没有 agent loop。
 
-但当前没有通用网页浏览、研究计划、跨来源证据归档、引用质量评测等完整研究流程。旧的 MEM0_RESEARCH、RAG、GitHub MCP 配置字段仍可能保留兼容；它们不代表相应运行能力仍已接入。
+但当前没有通用网页浏览、研究计划、跨来源证据归档、引用质量评测等完整研究流程。旧的 RESEARCH、RAG、GitHub MCP 配置字段仍可能保留兼容；它们不代表相应运行能力仍已接入。
 
 4.6 权限控制不只写在提示词里，但语义授权仍部分依赖模型。
 
@@ -167,7 +167,7 @@ LangGraph 自身也要求开发者处理重执行与副作用，检查点不能�
 
 [handle_memory_command](../../app/agents/memory_commands.py)对修改、删除、批量删除和清空提供目标预览与确认。确认有效期为 5 分钟；confirmation_id 从当前 pending 操作内容计算，绑定动作、候选、内容和有效期。服务端恢复检查点后校验当前确认，旧按钮或内容变化会被拒绝。
 
-[MemoryConfirmation](../../app/schemas/execution.py)要求 approved 为严格布尔值。确认后的执行由 [Mem0Service._apply_mutation](../../app/services/memory/mem0_service.py)在同一用户锁下重新检查目标或快照，避免预览与实际修改之间发生变化。
+云端分层记忆通过 [/layered-memories](../../app/api/layered_memories.py) 校验所有权与 `expected_revision`，避免预览与实际修改之间发生并发冲突。本机模式的修改、删除和清空在 App 侧通过版本检查和显式确认完成。
 
 通用传输层还支持 LangGraph interrupt/resume；相关测试使用真实编译图验证该协议。不过当前主 Agent 的记忆确认主要通过业务状态机完成，并未在主流程中调用 interrupt。不能把传输支持等同于每项业务都已经接入通用审批。
 
@@ -215,7 +215,7 @@ ExecutionTrace.finish 根据 response_metadata 中的业务状态生成展示结
 
 4.12 可观测性有基础，质量闭环还未形成。
 
-[invoke_chat_model](../../app/core/model_metrics.py)记录阶段、模型、提示词/工具摘要、输入输出 token、缓存使用、首个文本/工具输出和总耗时。主调用、视频与地图调用接入该辅助层；邮件/记忆结构化意图与 Mem0 SDK 有各自调用路径，指标覆盖并非全系统统一。
+[invoke_chat_model](../../app/core/model_metrics.py)记录阶段、模型、提示词/工具摘要、输入输出 token、缓存使用、首个文本/工具输出和总耗时。主调用、视频与地图调用接入该辅助层；邮件结构化意图与后台记忆提炼有各自调用路径，指标覆盖并非全系统统一。
 
 可选 LangFuse callback 和 LangSmith feedback 已接线。它们为排障和后续评测提供基础，但未见“线上失败轨迹 → 脱敏评测样本 → 新模型/Prompt 对比 → 质量门禁 → 灰度或回滚”的完整闭环。
 
@@ -228,7 +228,7 @@ ExecutionTrace.finish 根据 response_metadata 中的业务状态生成展示结
 | 模型调用与工具循环 | 多轮动作和观察 | 已实现局部循环 | 地图可多步，视频为加载后单操作，无通用开放循环 |
 | 身份、线程与用户隔离 | 运行身份与权限绑定 | 已实现 | 依赖认证配置；可信服务身份与普通用户策略不同 |
 | 会话持久化 | 检查点、恢复上下文 | 已实现 | 不自动恢复中断中的每个模型/工具步骤 |
-| 长期个人记忆 | 跨会话检索与变更 | 已实现、可选 | Mem0 与设备参考模式分开，不能混同任务记忆 |
+| 长期个人记忆 | 跨会话检索与变更 | 已实现、可选 | 云端五层分层记忆与设备参考模式分开，不能混同任务记忆 |
 | 上下文选择 | 截取、检索、按需注入 | 已实现 | 尚无统一按模型 token 预算或摘要压缩 |
 | Skill 渐进加载 | 先发现、按需读完整指令 | 已实现视频分支 | 邮件路径不同，未形成通用插件运行时 |
 | MCP 接入 | 外部工具发现与执行 | 已实现高德 | 固定来源与查询白名单，不是任意 MCP 平台 |
@@ -283,7 +283,7 @@ OpenAI 的做法还包括工作树隔离启动、Agent 可查询的日志指标�
 
 评分分别看动作选择、参数、所有权、真实状态、结果表述、延迟与费用。已有单元测试可以保证后端执行机制，但模拟模型返回正确 action 的测试，不能测出真实模型是否会错误地选择该 action。必要时单独运行授权的真实模型评测，并对随机行为做多次试验。
 
-记录运行时的代码版本、模型、Prompt 模板版本/摘要、Skill 摘要、工具 schema 摘要和非秘密配置指纹。当前 Nacos Prompt 加载虽检查发布版本，但 Mem0Prompts 主要保留模板内容，尚未把完整版本清单关联到每次运行。仅记录一次 prompt_digest 不足以复现整条链路。
+记录运行时的代码版本、模型、Prompt 模板版本/摘要、Skill 摘要、工具 schema 摘要和非秘密配置指纹。当前 Nacos Prompt 加载虽检查发布版本，但 ChatPrompts 主要保留模板内容，尚未把完整版本清单关联到每次运行。仅记录一次 prompt_digest 不足以复现整条链路。
 
 若要比较新旧 harness，固定模型与任务；若比较新旧模型，固定 harness。避免把同时更换 Prompt、模型和工具产生的变化全部归因于某一个因素。
 
@@ -330,7 +330,7 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -p no:cacheprovider \
   tests/core/test_chat_context.py \
   tests/core/test_model_metrics.py \
   tests/agents \
-  tests/memory/test_mem0_mutations.py \
+  tests/memory/test_layered_memory.py \
   tests/api/test_auth.py \
   tests/api/test_single_agent.py \
   tests/api/test_service_real_graphs.py \
@@ -355,7 +355,7 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -p no:cacheprovider \
 | 问题 | 文件与关键符号 |
 | --- | --- |
 | 当前到底有哪些 Agent | [runtime.py](../../app/agents/runtime.py)：get_agent、get_all_agent_info |
-| 一轮对话完整走向 | [mem0_chat.py](../../app/agents/mem0_chat.py)：_mem0_chat、mem0_chat |
+| 一轮对话完整走向 | [voice_chat.py](../../app/agents/voice_chat.py)：_voice_chat、voice_chat |
 | 当前开放哪些工具与搜索 | [chat.py](../../app/agents/chat.py)：answer_chat |
 | 地图多步循环如何限制 | [amap_chat.py](../../app/agents/amap_chat.py)：answer_amap |
 | 模型上下文如何组装 | [chat_context.py](../../app/core/chat_context.py)：prepare_chat_prompt |
@@ -363,7 +363,7 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -p no:cacheprovider \
 | 鉴权和线程所有权 | [auth.py](../../app/services/auth.py)：authenticate、bind_user、authorize_thread |
 | SSE/语音事件与交付补偿 | [agent_runner.py](../../app/services/agent_runner.py)：graph_events、delivery_context |
 | 展示步骤与恢复状态 | [execution.py](../../app/services/execution.py)：ExecutionTrace、execution_history |
-| 记忆确认与版本检查 | [memory_commands.py](../../app/agents/memory_commands.py)、[mem0_service.py](../../app/services/memory/mem0_service.py) |
+| 云端分层记忆与版本检查 | [layered_store.py](../../app/services/memory/layered_store.py)、[layered_memories.py](../../app/api/layered_memories.py) |
 | 设备参考与证据检查 | [local_context.py](../../app/services/memory/local_context.py)、[local_extraction.py](../../app/services/memory/local_extraction.py) |
 | 视频按需加载与受控执行 | [video_chat.py](../../app/services/skills/video_chat.py)、[skills/video.py](../../app/services/skills/video.py) |
 | 邮件防重复与预约 | [skills/email.py](../../app/services/skills/email.py)：send、process_due |

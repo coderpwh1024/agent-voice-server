@@ -652,15 +652,13 @@ async def test_authentication_failure_does_not_access_service(video_skill):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("agent_name", ["mem0_chat"])
+@pytest.mark.parametrize("agent_name", ["voice_chat"])
 async def test_agents_use_skill_for_counts_without_old_keywords(
     video_skill, monkeypatch, agent_name
 ):
     service, model = video_skill
     module = importlib.import_module(f"app.agents.{agent_name}")
     monkeypatch.setattr(module, "get_model", lambda *_, **kwargs: model)
-    if agent_name == "mem0_chat":
-        monkeypatch.setattr(module, "get_mem0_service", lambda: None)
     graph = getattr(module, agent_name).copy()
     graph.checkpointer = MemorySaver()
     model.bind_tools.return_value = model

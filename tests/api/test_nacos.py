@@ -82,7 +82,7 @@ def test_given_loop_limit_must_be_in_supported_range(max_edits: int) -> None:
     assert config.IMAGE_LOOP_MAX_EDITS == 5
 
 
-def test_device_memory_settings_map_independently_of_mem0() -> None:
+def test_device_memory_settings_map_independently_of_layered_memory() -> None:
     config = nacos.Settings(_env_file=None, USE_FAKE_MODEL=True)
     nacos.apply_remote_settings(
         config,
@@ -96,7 +96,7 @@ def test_device_memory_settings_map_independently_of_mem0() -> None:
     assert config.LOCAL_MEMORY_ENABLED is False
     assert config.LOCAL_MEMORY_EXTRACTION_TIMEOUT_SECONDS == 12
     assert config.LOCAL_MEMORY_CONTEXT_TIMEOUT_SECONDS == 2
-    assert config.MEM0_ENABLED is False
+    assert config.LAYERED_MEMORY_ENABLED is True
 
 
 def test_voice_location_timeout_is_loaded_from_nacos() -> None:
@@ -106,10 +106,10 @@ def test_voice_location_timeout_is_loaded_from_nacos() -> None:
 
 
 @pytest.fixture(autouse=True)
-def ai_client(monkeypatch, mem0_prompts):
+def ai_client(monkeypatch, chat_prompts):
     client = AsyncMock()
-    templates = mem0_prompts.model_dump()
-    keys = nacos.Settings(_env_file=None, USE_FAKE_MODEL=True).MEM0_PROMPT_KEYS.model_dump()
+    templates = chat_prompts.model_dump()
+    keys = nacos.Settings(_env_file=None, USE_FAKE_MODEL=True).CHAT_PROMPT_KEYS.model_dump()
     by_key = {key: templates[name] for name, key in keys.items()}
     client.get_prompt.side_effect = lambda param: Prompt(
         promptKey=param.prompt_key, version="1.0.0", template=by_key[param.prompt_key]
@@ -120,20 +120,6 @@ def ai_client(monkeypatch, mem0_prompts):
 
 def make_settings(**overrides) -> Settings:
     return Settings(USE_FAKE_MODEL=True, _env_file=None, **overrides)
-
-
-def test_mem0_research_settings_map_from_nacos():
-    config = make_settings()
-    nacos.apply_remote_settings(
-        config,
-        "memory:\n  mem0:\n    research:\n      enabled: false\n"
-        "      timeout_seconds: 12\n      final_timeout_seconds: 10\n"
-        "      search_timeout_seconds: 3\n",
-    )
-    assert not config.MEM0_RESEARCH_ENABLED
-    assert config.MEM0_RESEARCH_TIMEOUT_SECONDS == 12
-    assert config.MEM0_RESEARCH_FINAL_TIMEOUT_SECONDS == 10
-    assert config.RESEARCH_SEARCH_TIMEOUT_SECONDS == 3
 
 
 @pytest.mark.asyncio
@@ -256,7 +242,7 @@ async def test_image_skill_requires_nacos_and_image_service(ai_client) -> None:
 
 
 @pytest.mark.asyncio
-async def test_prompt_sdk_loads_all_published_templates(ai_client, mem0_prompts, tmp_path) -> None:
+async def test_prompt_sdk_loads_all_published_templates(ai_client, chat_prompts, tmp_path) -> None:
     config = make_settings(
         NACOS_ENABLED=True,
         NACOS_CACHE_DIR=str(tmp_path / "cache"),
@@ -265,10 +251,10 @@ async def test_prompt_sdk_loads_all_published_templates(ai_client, mem0_prompts,
     integration = nacos.NacosIntegration(config)
     try:
         await integration.load_remote_prompts()
-        assert config.mem0_prompts == mem0_prompts
+        assert config.chat_prompts == chat_prompts
         requests = [call.args[0] for call in ai_client.get_prompt.await_args_list]
         assert [request.prompt_key for request in requests] == list(
-            config.MEM0_PROMPT_KEYS.model_dump().values()
+            config.CHAT_PROMPT_KEYS.model_dump().values()
         )
         assert all(request.label == "latest" for request in requests)
     finally:
@@ -282,29 +268,29 @@ async def test_prompt_sdk_loads_all_published_templates(ai_client, mem0_prompts,
     [
         Prompt(),
         Prompt(promptKey="wrong", version="1.0.0", template="rules"),
-        Prompt(promptKey="mem0-fact-extraction-system", template="rules"),
-        Prompt(promptKey="mem0-fact-extraction-system", version="1.0.0", template=""),
-        Prompt(promptKey="mem0-fact-extraction-system", version="1.0.0", template=" \n "),
+        Prompt(promptKey="chat-memory-status", template="rules {status}"),
+        Prompt(promptKey="chat-memory-status", version="1.0.0", template=""),
+        Prompt(promptKey="chat-memory-status", version="1.0.0", template=" \n "),
     ],
 )
 async def test_invalid_prompt_never_installs_partial_templates(
-    ai_client, mem0_prompts, tmp_path, invalid
+    ai_client, chat_prompts, tmp_path, invalid
 ) -> None:
     config = make_settings(
         NACOS_ENABLED=True,
         NACOS_CACHE_DIR=str(tmp_path / "cache"),
         NACOS_LOG_DIR=str(tmp_path / "logs"),
     )
-    config.mem0_prompts = mem0_prompts
+    config.chat_prompts = chat_prompts
     original = ai_client.get_prompt.side_effect
     ai_client.get_prompt.side_effect = lambda param: (
-        invalid if param.prompt_key == "mem0-fact-extraction-system" else original(param)
+        invalid if param.prompt_key == "chat-memory-status" else original(param)
     )
     integration = nacos.NacosIntegration(config)
     try:
         with pytest.raises((RuntimeError, ValueError)):
             await integration.load_remote_prompts()
-        assert config.mem0_prompts is mem0_prompts
+        assert config.chat_prompts is chat_prompts
     finally:
         await integration.shutdown()
 
@@ -322,7 +308,7 @@ async def test_prompt_provider_failure_does_not_fall_back(ai_client, tmp_path) -
         with pytest.raises(ConnectionError):
             await integration.load_remote_prompts()
         with pytest.raises(RuntimeError, match="Nacos Prompt"):
-            _ = config.mem0_prompts
+            _ = config.chat_prompts
     finally:
         await integration.shutdown()
 
@@ -334,24 +320,23 @@ async def test_disabled_nacos_does_not_load_prompts(ai_client) -> None:
     await integration.load_remote_prompts()
     ai_client.get_prompt.assert_not_awaited()
     with pytest.raises(RuntimeError, match="Nacos Prompt"):
-        _ = config.mem0_prompts
+        _ = config.chat_prompts
 
 
 def test_prompt_references_are_configured_without_yaml_templates() -> None:
     config = make_settings()
     nacos.apply_remote_settings(
         config,
-        "memory:\n  mem0:\n    prompt_label: stable\n"
-        "    prompt_keys:\n      chat_system: custom-mem0-chat\n",
+        "prompts:\n  label: stable\n  keys:\n    chat_system: custom-chat-system\n",
     )
-    assert config.MEM0_PROMPT_LABEL == "stable"
-    assert config.MEM0_PROMPT_KEYS.chat_system == "custom-mem0-chat"
-    assert config.MEM0_PROMPT_KEYS.extraction_system == "mem0-fact-extraction-system"
+    assert config.CHAT_PROMPT_LABEL == "stable"
+    assert config.CHAT_PROMPT_KEYS.chat_system == "custom-chat-system"
+    assert config.CHAT_PROMPT_KEYS.memory_status_template == "chat-memory-status"
 
 
 def test_prompt_templates_cannot_be_supplied_as_main_yaml() -> None:
     with pytest.raises(ValueError, match="Unknown Nacos settings: prompt"):
-        nacos.apply_remote_settings(make_settings(), "prompt:\n  mem0:\n    chat_system: rules\n")
+        nacos.apply_remote_settings(make_settings(), "prompt:\n  chat_system: rules\n")
 
 
 def test_apply_remote_settings_validates_and_updates_shared_settings() -> None:
@@ -381,7 +366,7 @@ def test_nacos_bootstrap_loads_model_provider_from_remote_config() -> None:
     assert config.AVAILABLE_MODELS
 
 
-def test_nacos_loads_qwen4_chat_and_memory_models() -> None:
+def test_nacos_loads_qwen4_chat_model() -> None:
     with patch.dict(os.environ, {}, clear=True):
         config = Settings(
             _env_file=None,
@@ -390,12 +375,9 @@ def test_nacos_loads_qwen4_chat_and_memory_models() -> None:
         )
     nacos.apply_remote_settings(
         config,
-        "DEFAULT_MODEL: qwen4-max\n"
-        "models:\n  dashscope:\n    api_key: test-key\n"
-        "memory:\n  mem0:\n    llm_model: qwen4-max\n",
+        "DEFAULT_MODEL: qwen4-max\nmodels:\n  dashscope:\n    api_key: test-key\n",
     )
     assert config.DEFAULT_MODEL == AlibabaModelName.QWEN_4_MAX
-    assert config.MEM0_LLM_MODEL == "qwen4-max"
     assert config.AVAILABLE_MODELS == set(AlibabaModelName)
 
 
@@ -405,7 +387,6 @@ def test_dashscope_group_overrides_local_models_and_preserves_business_settings(
         {
             "DASHSCOPE_API_KEY": "local-key",
             "DEFAULT_MODEL": "qwen3.8-max",
-            "MEM0_LLM_MODEL": "qwen3.8-max",
         },
         clear=True,
     ):
@@ -418,14 +399,6 @@ def test_dashscope_group_overrides_local_models_and_preserves_business_settings(
     api_key: remote-key
     base_url: https://models.example.com/compatible-mode/v1
     embedding_model: shared-embedding
-    memory:
-      api_key: memory-key
-      base_url: https://memory.example.com/v1
-      llm_model: qwen4-max
-      embedding_model: memory-embedding
-      embedding_dims: 768
-      rerank_model: qwen3.7-text-rerank
-      rerank_url: https://models.example.com/rerank
     realtime:
       url: wss://models.example.com/realtime
       proxy: null
@@ -443,10 +416,9 @@ def test_dashscope_group_overrides_local_models_and_preserves_business_settings(
     video:
       api_base_url: https://models.example.com/api/v1
 memory:
-  mem0:
+  layered:
     enabled: true
-    collection_name: mem0_grouped
-    top_k: 3
+    max_context_chars: 4000
 voice:
   enabled: true
   session:
@@ -454,16 +426,9 @@ voice:
 """,
     )
     assert config.DEFAULT_MODEL == AlibabaModelName.QWEN_4_MAX
-    assert config.MEM0_LLM_MODEL == "qwen4-max"
     assert config.DASHSCOPE_API_KEY == SecretStr("remote-key")
     assert config.DASHSCOPE_BASE_URL == "https://models.example.com/compatible-mode/v1"
-    assert config.MEM0_API_KEY == SecretStr("memory-key")
-    assert config.MEM0_BASE_URL == "https://memory.example.com/v1"
     assert config.DASHSCOPE_EMBEDDING_MODEL == "shared-embedding"
-    assert config.MEM0_EMBEDDING_MODEL == "memory-embedding"
-    assert config.MEM0_EMBEDDING_DIMS == 768
-    assert config.MEM0_RERANK_MODEL == "qwen3.7-text-rerank"
-    assert config.MEM0_RERANK_URL == "https://models.example.com/rerank"
     assert config.VOICE_REALTIME_URL == "wss://models.example.com/realtime"
     assert config.VOICE_REALTIME_PROXY is None
     assert config.VOICE_REALTIME_TTS_MODEL == "custom-tts"
@@ -473,8 +438,8 @@ voice:
     assert voice_options(config)[0].id == "custom-voice"
     assert config.VOICE_UPSTREAM_TIMEOUT == 15
     assert config.VIDEO_API_BASE_URL == "https://models.example.com/api/v1"
-    assert config.MEM0_COLLECTION_NAME == "mem0_grouped"
-    assert config.MEM0_TOP_K == 3
+    assert config.LAYERED_MEMORY_ENABLED is True
+    assert config.LAYERED_MEMORY_MAX_CONTEXT_CHARS == 4000
     assert config.VOICE_MAX_SESSIONS == 12
 
 
@@ -485,11 +450,6 @@ voice:
             "default_model: qwen4-max",
             "DEFAULT_MODEL: qwen3.8-max",
             "DEFAULT_MODEL",
-        ),
-        (
-            "memory:\n      llm_model: qwen4-max",
-            "memory:\n  mem0:\n    llm_model: qwen3.8-max",
-            "MEM0_LLM_MODEL",
         ),
         (
             "realtime:\n      tts_model: new-tts",
@@ -524,21 +484,15 @@ def test_dashscope_group_accepts_matching_legacy_aliases() -> None:
         """models:
   dashscope:
     default_model: qwen4-max
-    memory:
-      llm_model: qwen4-max
     realtime:
       tts_model: qwen-audio-3.1-tts-flash
 DEFAULT_MODEL: qwen4-max
-memory:
-  mem0:
-    llm_model: qwen4-max
 voice:
   realtime:
     tts_model: qwen-audio-3.1-tts-flash
 """,
     )
     assert config.DEFAULT_MODEL == AlibabaModelName.QWEN_4_MAX
-    assert config.MEM0_LLM_MODEL == "qwen4-max"
     assert config.VOICE_REALTIME_TTS_MODEL == "qwen-audio-3.1-tts-flash"
 
 
@@ -750,8 +704,8 @@ voice:
     [
         ("voice:\n  unknown: true\n", "Unknown Nacos voice settings"),
         (
-            "models:\n  dashscope:\n    memory:\n      unknown: true\n",
-            "Unknown Nacos models.dashscope.memory settings",
+            "models:\n  dashscope:\n    realtime:\n      unknown: true\n",
+            "Unknown Nacos models.dashscope.realtime settings",
         ),
         (
             "models:\n  dashscope:\n    realtime: invalid\n",
@@ -825,7 +779,7 @@ async def test_load_remote_config(
     assert [(request.data_id, request.group) for request in requests] == [
         (data_id, "APP_GROUP") for data_id in data_ids
     ]
-    assert ai_client.get_prompt.await_count == len(config.MEM0_PROMPT_KEYS.model_dump())
+    assert ai_client.get_prompt.await_count == len(config.CHAT_PROMPT_KEYS.model_dump())
     client_config = create_config_service.await_args.args[0]
     assert client_config.server_list == ["127.0.0.1:8848"]
     assert client_config.username == "nacos"
@@ -850,8 +804,7 @@ async def test_nacos_bootstrap_loads_grouped_models_without_local_provider(
     assert config.DEFAULT_MODEL is None
     client = AsyncMock()
     client.get_config.return_value = (
-        "models:\n  dashscope:\n    default_model: qwen4-max\n"
-        "    api_key: remote-key\n    memory:\n      llm_model: qwen4-max\n"
+        "models:\n  dashscope:\n    default_model: qwen4-max\n    api_key: remote-key\n"
     )
     monkeypatch.setattr(
         nacos.NacosConfigService, "create_config_service", AsyncMock(return_value=client)
@@ -860,7 +813,6 @@ async def test_nacos_bootstrap_loads_grouped_models_without_local_provider(
     try:
         await integration.load_remote_config()
         assert config.DEFAULT_MODEL == AlibabaModelName.QWEN_4_MAX
-        assert config.MEM0_LLM_MODEL == "qwen4-max"
         assert config.AVAILABLE_MODELS == set(AlibabaModelName)
     finally:
         await integration.shutdown()
@@ -1142,49 +1094,36 @@ POSTGRES_DB: remote-db
     assert config.POSTGRES_DB == "remote-db"
 
 
-def test_mem0_nested_configuration_and_secret():
+def test_layered_memory_nested_configuration():
     config = make_settings()
     nacos.apply_remote_settings(
         config,
         """memory:
-  mem0:
+  layered:
     enabled: true
-    collection_name: mem0_chat_test
-    api_key: memory-test-key
-    base_url: https://models.example/v1
-    llm_model: extraction-model
-    embedding_model: embedding-model
+    search_timeout_seconds: 1.5
+    max_context_chars: 4500
+    hot_cache_ttl_seconds: 120.0
+    vector_enabled: true
     embedding_dims: 768
-    top_k: 3
-    threshold: 0.4
-    rerank_model: qwen3.7-text-rerank
-    rerank_url: https://example.test/api/v1/services/rerank/text-rerank/text-rerank
-    rerank_candidates: 12
-    rerank_timeout_seconds: 4
-    timeout_seconds: 10
-    max_context_chars: 3000
-    chat_context_tokens: 8000
+    archive_recall_enabled: false
+    archive_timeout_seconds: 5.0
+    reflection_enabled: false
+    reflection_debounce_seconds: 15.0
+    reflection_timeout_seconds: 30.0
 """,
     )
-    assert config.MEM0_ENABLED
-    assert config.MEM0_API_KEY == SecretStr("memory-test-key")
-    assert config.MEM0_COLLECTION_NAME == "mem0_chat_test"
-    assert config.MEM0_EMBEDDING_DIMS == 768
-    assert config.MEM0_LLM_MODEL == "extraction-model"
-    assert config.MEM0_TOP_K == 3
-    assert config.MEM0_RERANK_MODEL == "qwen3.7-text-rerank"
-    assert config.MEM0_RERANK_CANDIDATES == 12
-    assert config.MEM0_RERANK_TIMEOUT_SECONDS == 4
-    assert config.MEM0_CHAT_CONTEXT_TOKENS == 8000
-    assert "memory-test-key" not in repr(config)
-
-
-@pytest.mark.parametrize("value", ["rag_documents", "mem0_bad-name", "mem0_../../bad"])
-def test_mem0_collection_name_rejects_other_tables(value):
-    config = make_settings()
-    with pytest.raises(ValueError):
-        nacos.apply_remote_settings(config, f"MEM0_COLLECTION_NAME: {value}\n")
-    assert config.MEM0_COLLECTION_NAME == "mem0_chat"
+    assert config.LAYERED_MEMORY_ENABLED is True
+    assert config.LAYERED_MEMORY_SEARCH_TIMEOUT_SECONDS == 1.5
+    assert config.LAYERED_MEMORY_MAX_CONTEXT_CHARS == 4500
+    assert config.LAYERED_MEMORY_HOT_CACHE_TTL_SECONDS == 120.0
+    assert config.LAYERED_MEMORY_VECTOR_ENABLED is True
+    assert config.LAYERED_MEMORY_EMBEDDING_DIMS == 768
+    assert config.LAYERED_MEMORY_ARCHIVE_RECALL_ENABLED is False
+    assert config.LAYERED_MEMORY_ARCHIVE_TIMEOUT_SECONDS == 5.0
+    assert config.LAYERED_MEMORY_REFLECTION_ENABLED is False
+    assert config.LAYERED_MEMORY_REFLECTION_DEBOUNCE_SECONDS == 15.0
+    assert config.LAYERED_MEMORY_REFLECTION_TIMEOUT_SECONDS == 30.0
 
 
 def test_explicit_cache_setting_maps_from_nacos_and_defaults_off():

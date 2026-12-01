@@ -1865,21 +1865,38 @@ async def test_voice_lifespan_requires_both_backend_secrets(monkeypatch):
             pass
 
 
-@pytest.mark.parametrize("agent_id", ["mem0-chatbot", "chatbot"])
-def test_mem0_agent_shares_text_and_voice_memory(voice_env, monkeypatch, agent_id):
+@pytest.mark.parametrize("agent_id", ["voice-chat", "chatbot"])
+def test_voice_chat_shares_text_and_voice_memory(voice_env, monkeypatch, agent_id):
+    import asyncio
     import importlib
-    from unittest.mock import AsyncMock, Mock
+    from unittest.mock import Mock
+
+    from langgraph.store.memory import InMemoryStore
 
     import app.agents.runtime as runtime
     import app.api.agui as agui
     import app.api.chats as service
     import app.api.voice as voice_routes
     from app.api.dependencies import get_agent
+    from app.schemas.layered_memory import LayeredMemoryCreate
+    from app.services.memory.layered_store import LayeredMemoryService
 
-    module = importlib.import_module("app.agents.mem0_chat")
+    module = importlib.import_module("app.agents.voice_chat")
     client, repo, agents, headers = voice_env
-    memory = Mock(search=AsyncMock(return_value=["喜欢茶"]), remember=AsyncMock())
-    monkeypatch.setattr(module, "get_mem0_service", lambda: memory)
+    store = InMemoryStore()
+    asyncio.run(
+        LayeredMemoryService(store).upsert_item(
+            "alice",
+            LayeredMemoryCreate(
+                layer="core_profile",
+                category="profile",
+                fact_key="preference",
+                text="喜欢茶",
+            ),
+        )
+    )
+    reflection = Mock(schedule=Mock())
+    monkeypatch.setattr(module, "get_reflection_service", lambda: reflection)
     monkeypatch.setattr(
         module,
         "get_model",
@@ -1887,9 +1904,10 @@ def test_mem0_agent_shares_text_and_voice_memory(voice_env, monkeypatch, agent_i
             responses=["记得你喜欢茶。", "记得你喜欢茶。"], sleep=0.001
         ),
     )
-    graph = module.mem0_chat.copy()
+    graph = module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
-    monkeypatch.setattr(runtime, "mem0_chat", graph)
+    graph.store = store
+    monkeypatch.setattr(runtime, "voice_chat", graph)
     for route_module in (service, voice_routes, agui):
         monkeypatch.setattr(route_module, "get_agent", get_agent)
     auth = headers()
@@ -1905,15 +1923,18 @@ def test_mem0_agent_shares_text_and_voice_memory(voice_env, monkeypatch, agent_i
         assert any(e["type"] == "audio" for e in seen)
         event(ws, "session.close")
         read_until(ws, "session.closed")
-    assert [call.args[1] for call in memory.search.await_args_list] == ["alice", "alice"]
-    assert [call.args[0] for call in memory.remember.await_args_list] == [
-        [{"role": "user", "content": "我喜欢茶"}],
-        [{"role": "user", "content": "我喜欢什么？"}],
+    assert [call.kwargs["user_id"] for call in reflection.schedule.call_args_list] == [
+        "alice",
+        "alice",
+    ]
+    assert [call.kwargs["messages"][-2].content for call in reflection.schedule.call_args_list] == [
+        "我喜欢茶",
+        "我喜欢什么？",
     ]
     capabilities = client.get("/voice/capabilities", headers=auth).json()["data"]
-    agent = next(a for a in capabilities["agents"] if a["id"] == "mem0-chatbot")
+    agent = next(a for a in capabilities["agents"] if a["id"] == "voice-chat")
     assert agent["speech_mode"] == "streaming" and agent["cancel_execution"]
-    other_agent = "chatbot" if agent_id == "mem0-chatbot" else "mem0-chatbot"
+    other_agent = "chatbot" if agent_id == "voice-chat" else "voice-chat"
     assert (
         client.post(
             f"/{other_agent}/history", headers=auth, json={"thread_id": session["thread_id"]}
@@ -1922,8 +1943,8 @@ def test_mem0_agent_shares_text_and_voice_memory(voice_env, monkeypatch, agent_i
     )
 
 
-@pytest.mark.parametrize("agent_id", ["mem0-chatbot", "chatbot"])
-def test_mem0_cancel_invalidates_audio(voice_env, agent_id):
+@pytest.mark.parametrize("agent_id", ["voice-chat", "chatbot"])
+def test_voice_chat_cancel_invalidates_audio(voice_env, agent_id):
     client, repo, agents, headers = voice_env
     agents[agent_id] = build_chatbot(["第一句话。" + "后续内容" * 100, "新的回答。"], sleep=0.003)
     auth = headers()
@@ -1946,271 +1967,7 @@ def test_mem0_cancel_invalidates_audio(voice_env, agent_id):
     assert turns[0].interrupted and turns[0].execution_status == "cancelled"
 
 
-@pytest.mark.parametrize(
-    "action,confirmation,status",
-    [
-        ("update", "确认修改", "updated"),
-        ("delete", "确认删除", "deleted"),
-        ("delete", "取消", "cancelled"),
-        ("delete", "确认删除", "operation_failed"),
-    ],
-)
-def test_audio_transcripts_manage_memories_and_speak_results(
-    voice_env, monkeypatch, action, confirmation, status
-):
-    import importlib
-
-    import app.api.voice as voice_routes
-    from app.schemas.memory import MemoryList, MemoryRecord
-    from app.schemas.memory_commands import MemoryMutationResult
-    from app.services.memory.mem0_service import Mem0Service
-
-    module = importlib.import_module("app.agents.mem0_chat")
-    client, repo, agents, headers = voice_env
-    command = "把喜欢茶的记忆改成我喜欢咖啡" if action == "update" else "删除喜欢茶的记忆"
-
-    class CommandSpeech(FakeSpeech):
-        def __init__(self, config):
-            super().__init__(config)
-            self.utterances = 0
-
-        async def append_audio(self, ws, pcm):
-            self.utterances += 1
-            item_id = f"speech-{self.utterances}"
-            text = command if self.utterances == 1 else confirmation
-            await self.events.put({"type": "input_audio_buffer.speech_started", "item_id": item_id})
-            for _ in range(2):
-                await self.events.put(
-                    {
-                        "type": "conversation.item.input_audio_transcription.completed",
-                        "item_id": item_id,
-                        "transcript": text,
-                    }
-                )
-
-    class PlanningModel(FakeListChatModel):
-        def with_structured_output(self, schema, **kwargs):
-            return self | RunnableLambda(
-                lambda message: schema.model_validate_json(message.content)
-            )
-
-    record = MemoryRecord(id=uuid4(), memory="我喜欢茶", user_id="alice", agent_id="mem0-chatbot")
-    memory = AsyncMock(spec=Mem0Service)
-    memory.search_memory_records.return_value = MemoryList(memories=[record])
-    memory.apply_memory_mutation.return_value = MemoryMutationResult(
-        status="updated" if action == "update" else "deleted", deleted_count=int(action == "delete")
-    )
-    if status == "operation_failed":
-        memory.apply_memory_mutation.side_effect = TimeoutError("private-text")
-    model = PlanningModel(
-        responses=[
-            json.dumps(
-                {
-                    "action": action,
-                    "query": "喜欢茶",
-                    "text": "我喜欢咖啡" if action == "update" else None,
-                }
-            ),
-            '{"matching_indices":[1]}',
-        ]
-    )
-    monkeypatch.setattr(module, "get_mem0_service", lambda: memory)
-    monkeypatch.setattr(module, "get_model", lambda _, **kwargs: model)
-    monkeypatch.setattr(voice_routes, "AlibabaRealtime", CommandSpeech)
-    graph = module.mem0_chat.copy()
-    graph.checkpointer = MemorySaver()
-    agents["mem0-chatbot"] = graph
-    auth = headers()
-    session = create(client, auth, agent_id="mem0-chatbot")
-    with connect(client, session, auth) as ws:
-        ready = configure(ws)
-        ws.send_bytes(
-            encode_audio(b"\0\0" * 320, ready["connection_id"], str(ZERO_UUID), 0, 0, kind=1)
-        )
-        preview = read_until(ws, "response.done")
-        spoken = "".join(item["text"] for item in preview if item["type"] == "text.delta")
-        assert "我喜欢茶" in spoken and "请说确认" in spoken
-        assert "matching_indices" not in spoken and '"action"' not in spoken
-        assert any(item["type"] == "audio" for item in preview)
-        memory.apply_memory_mutation.assert_not_awaited()
-        event(ws, "playback.finished", response_id=preview[-1]["response_id"])
-        ws.send_bytes(
-            encode_audio(b"\0\0" * 320, ready["connection_id"], str(ZERO_UUID), 0, 1, kind=1)
-        )
-        result = read_until(ws, "response.done")
-        spoken = "".join(item["text"] for item in result if item["type"] == "text.delta")
-        assert any(item["type"] == "audio" for item in result)
-        if status == "updated":
-            assert "已更新" in spoken and "我喜欢咖啡" in spoken
-        elif status == "deleted":
-            assert "已删除" in spoken
-        elif status == "cancelled":
-            assert "已取消" in spoken
-        else:
-            assert "未能确认完成" in spoken and "已删除" not in spoken
-        event(ws, "session.close")
-        read_until(ws, "session.closed")
-    assert len(repo.records) == 2
-    if status == "cancelled":
-        memory.apply_memory_mutation.assert_not_awaited()
-    else:
-        memory.apply_memory_mutation.assert_awaited_once()
-        user_id, mutation = memory.apply_memory_mutation.await_args.args
-        assert user_id == "alice" and mutation.target.id == record.id
-    memory.remember.assert_not_awaited()
-
-
-def test_cancelled_memory_preview_does_not_mutate_or_stream_planning_json(voice_env, monkeypatch):
-    import importlib
-
-    from app.services.memory.mem0_service import Mem0Service
-
-    module = importlib.import_module("app.agents.mem0_chat")
-    client, _, agents, headers = voice_env
-
-    class SlowPlanningModel(FakeListChatModel):
-        def with_structured_output(self, schema, **kwargs):
-            return self | RunnableLambda(
-                lambda message: schema.model_validate_json(message.content)
-            )
-
-    model = SlowPlanningModel(responses=['{"action":"delete","query":"tea"}'], sleep=0.03)
-    memory = AsyncMock(spec=Mem0Service)
-    monkeypatch.setattr(module, "get_mem0_service", lambda: memory)
-    monkeypatch.setattr(module, "get_model", lambda _, **kwargs: model)
-    graph = module.mem0_chat.copy()
-    graph.checkpointer = MemorySaver()
-    agents["mem0-chatbot"] = graph
-    auth = headers()
-    session = create(client, auth, agent_id="mem0-chatbot")
-    with connect(client, session, auth) as ws:
-        configure(ws)
-        event(ws, "input.text", text="删除喜欢茶的记忆")
-        started = read_until(ws, "response.started")
-        old_id = started[-1]["response_id"]
-        event(ws, "response.cancel", response_id=old_id)
-        read_until(ws, "response.cancelled")
-        event(ws, "input.text", text="确认删除")
-        seen = read_until(ws, "response.done")
-        if seen[-1]["response_id"] == old_id:
-            seen += read_until(ws, "response.done")
-        text = "".join(item["text"] for item in seen if item["type"] == "text.delta")
-        assert "当前没有等待确认" in text
-        assert '"action"' not in text
-        assert all(item["frame"][2] != old_id for item in seen if item["type"] == "audio")
-        event(ws, "session.close")
-        read_until(ws, "session.closed")
-    memory.apply_memory_mutation.assert_not_awaited()
-
-
-@pytest.mark.parametrize("operation", ["count", "lookup", "delete_many", "delete_all"])
-def test_audio_memory_queries_and_bulk_deletion(voice_env, monkeypatch, operation):
-    import importlib
-
-    import app.api.voice as voice_routes
-    from app.schemas.memory import MemoryList, MemoryRecord
-    from app.schemas.memory_commands import MemoryMutationResult, MemorySnapshot
-    from app.services.memory.mem0_service import Mem0Service
-
-    module = importlib.import_module("app.agents.mem0_chat")
-    client, repo, agents, headers = voice_env
-    scenarios = {
-        "count": (["我的记忆总共有多少条"], [{"action": "count"}], ["103 条"]),
-        "lookup": (["查询关于茶的记忆"], [{"action": "list", "query": "茶"}], ["我喜欢茶"]),
-        "delete_many": (
-            ["列出我的记忆", "删除第一条和第二条记忆", "确认删除"],
-            [{"action": "list"}, {"action": "delete_many", "selections": [1, 2]}],
-            ["第2条", "将删除以下 2 条", "已删除选中的 2 条"],
-        ),
-        "delete_all": (
-            ["清空我的所有记忆", "确认清空"],
-            [{"action": "delete_all"}],
-            ["全部 103 条", "本次删除 103 条"],
-        ),
-    }
-    utterances, plans, expected = scenarios[operation]
-
-    class CommandSpeech(FakeSpeech):
-        def __init__(self, config):
-            super().__init__(config)
-            self.utterances = iter(enumerate(utterances))
-
-        async def append_audio(self, ws, pcm):
-            index, text = next(self.utterances)
-            item_id = f"memory-{index}"
-            await self.events.put({"type": "input_audio_buffer.speech_started", "item_id": item_id})
-            for _ in range(2):
-                await self.events.put(
-                    {
-                        "type": "conversation.item.input_audio_transcription.completed",
-                        "item_id": item_id,
-                        "transcript": text,
-                    }
-                )
-
-    class PlanningModel(FakeListChatModel):
-        def with_structured_output(self, schema, **kwargs):
-            return self | RunnableLambda(
-                lambda message: schema.model_validate_json(message.content)
-            )
-
-    records = [
-        MemoryRecord(id=uuid4(), memory=text, user_id="alice", agent_id="mem0-chatbot")
-        for text in ["我喜欢茶", "我住在上海"]
-    ]
-    memory = AsyncMock(spec=Mem0Service)
-    memory.list_memories.return_value = MemoryList(memories=records)
-    memory.search_memory_records.return_value = MemoryList(memories=records[:1])
-    memory.get_memory.side_effect = lambda memory_id, _: next(
-        record for record in records if str(record.id) == memory_id
-    )
-    memory.memory_snapshot.return_value = MemorySnapshot(count=103, revision="snapshot")
-    memory.apply_memory_mutation.return_value = MemoryMutationResult(
-        status="cleared" if operation == "delete_all" else "deleted",
-        deleted_count=103 if operation == "delete_all" else 2,
-    )
-    model = PlanningModel(responses=[json.dumps(plan) for plan in plans])
-    monkeypatch.setattr(module, "get_mem0_service", lambda: memory)
-    monkeypatch.setattr(module, "get_model", lambda _, **kwargs: model)
-    monkeypatch.setattr(voice_routes, "AlibabaRealtime", CommandSpeech)
-    graph = module.mem0_chat.copy()
-    graph.checkpointer = MemorySaver()
-    agents["mem0-chatbot"] = graph
-    auth = headers()
-    session = create(client, auth, agent_id="mem0-chatbot")
-    with connect(client, session, auth) as ws:
-        ready = configure(ws)
-        for index, expected_text in enumerate(expected):
-            ws.send_bytes(
-                encode_audio(
-                    b"\0\0" * 320, ready["connection_id"], str(ZERO_UUID), 0, index, kind=1
-                )
-            )
-            result = read_until(ws, "response.done")
-            spoken = "".join(item["text"] for item in result if item["type"] == "text.delta")
-            assert expected_text in spoken
-            assert '"action"' not in spoken and '"selections"' not in spoken
-            assert any(item["type"] == "audio" for item in result)
-            if utterances[index] not in {"确认删除", "确认清空"}:
-                memory.apply_memory_mutation.assert_not_awaited()
-            event(ws, "playback.finished", response_id=result[-1]["response_id"])
-        event(ws, "session.close")
-        read_until(ws, "session.closed")
-    assert len(repo.records) == len(utterances)
-    memory.remember.assert_not_awaited()
-    if operation in {"count", "lookup"}:
-        memory.apply_memory_mutation.assert_not_awaited()
-    else:
-        memory.apply_memory_mutation.assert_awaited_once()
-        user_id, mutation = memory.apply_memory_mutation.await_args.args
-        assert user_id == "alice" and mutation.action == operation
-        if operation == "delete_many":
-            assert {target.id for target in mutation.targets} == {record.id for record in records}
-        else:
-            assert mutation.revision == "snapshot"
-
-
-@pytest.mark.parametrize("agent_id", ["mem0-chatbot", "chatbot"])
+@pytest.mark.parametrize("agent_id", ["voice-chat", "chatbot"])
 @pytest.mark.parametrize("delivery_status", ["sent", "unknown", "scheduled"])
 def test_audio_transcript_sends_email_and_speaks_actual_result(
     voice_env, monkeypatch, agent_id, delivery_status
@@ -2222,7 +1979,7 @@ def test_audio_transcript_sends_email_and_speaks_actual_result(
     from app.schemas.email_skill import EmailSendResult
     from app.services.skills import email
 
-    module = importlib.import_module("app.agents.mem0_chat")
+    module = importlib.import_module("app.agents.voice_chat")
     client, repo, agents, headers = voice_env
 
     class EmailSpeech(FakeSpeech):
@@ -2262,8 +2019,7 @@ def test_audio_transcript_sends_email_and_speaks_actual_result(
         intent.update(timing="scheduled", send_at=target.isoformat())
     model = EmailModel(responses=[json.dumps(intent, ensure_ascii=False)])
     monkeypatch.setattr(module, "get_model", lambda _, **kwargs: model)
-    monkeypatch.setattr(module, "get_mem0_service", lambda: None)
-    graph = module.mem0_chat.copy()
+    graph = module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
     agents[agent_id] = graph
     auth = headers("7")
@@ -2343,14 +2099,14 @@ def test_wake_preroll_can_cover_a_slow_double_call(voice_env, monkeypatch):
     assert rejected.status_code == 422
 
 
-@pytest.mark.parametrize("agent_id", ["mem0-chatbot", "chatbot"])
+@pytest.mark.parametrize("agent_id", ["voice-chat", "chatbot"])
 def test_audio_video_requests_remain_ordinary_chat(voice_env, monkeypatch, agent_id):
     import importlib
 
     import app.api.voice as voice_routes
     from app.services.video import runtime
 
-    module = importlib.import_module("app.agents.mem0_chat")
+    module = importlib.import_module("app.agents.voice_chat")
     client, repo, agents, headers = voice_env
 
     class VideoSpeech(FakeSpeech):
@@ -2378,8 +2134,7 @@ def test_audio_video_requests_remain_ordinary_chat(voice_env, monkeypatch, agent
     monkeypatch.setattr(voice_routes, "AlibabaRealtime", VideoSpeech)
     model = FakeListChatModel(responses=["普通聊天回答。", "继续普通聊天。"])
     monkeypatch.setattr(module, "get_model", lambda *_, **kwargs: model)
-    monkeypatch.setattr(module, "get_mem0_service", lambda: None)
-    graph = module.mem0_chat.copy()
+    graph = module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
     agents[agent_id] = graph
     auth = headers("7")
@@ -2408,7 +2163,7 @@ def test_audio_video_requests_remain_ordinary_chat(voice_env, monkeypatch, agent
     assert len(repo.records) == 2
 
 
-@pytest.mark.parametrize("agent_id", ["mem0-chatbot", "chatbot"])
+@pytest.mark.parametrize("agent_id", ["voice-chat", "chatbot"])
 def test_audio_triggers_managed_video_skill_for_create_list_detail_and_edit(
     voice_env, monkeypatch, agent_id
 ):
@@ -2420,7 +2175,7 @@ def test_audio_triggers_managed_video_skill_for_create_list_detail_and_edit(
     from app.services.video import runtime
 
     client, repo, agents, headers = voice_env
-    module = importlib.import_module("app.agents.mem0_chat")
+    module = importlib.import_module("app.agents.voice_chat")
     transcripts = ["生成五秒海边视频", "找海边有海鸥的视频", "查询第二条", "把刚才视频改成水墨风格"]
 
     class VideoSpeech(FakeSpeech):
@@ -2506,8 +2261,7 @@ def test_audio_triggers_managed_video_skill_for_create_list_detail_and_edit(
         ]
     )
     monkeypatch.setattr(module, "get_model", lambda *_, **kwargs: model)
-    monkeypatch.setattr(module, "get_mem0_service", lambda: None)
-    graph = module.mem0_chat.copy()
+    graph = module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
     agents[agent_id] = graph
     auth = headers("7")
@@ -2580,10 +2334,10 @@ def test_voice_audio_streams_image_search_and_detail(voice_env, monkeypatch, det
             return self
 
     client, _, agents, headers = voice_env
-    module = importlib.import_module("app.agents.mem0_chat")
-    graph = module.mem0_chat.copy()
+    module = importlib.import_module("app.agents.voice_chat")
+    graph = module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
-    agents["mem0-chatbot"] = graph
+    agents["voice-chat"] = graph
     model = ImageModel(
         responses=[
             AIMessage(
@@ -2632,9 +2386,8 @@ def test_voice_audio_streams_image_search_and_detail(voice_env, monkeypatch, det
     )
     monkeypatch.setattr(voice_routes, "AlibabaRealtime", ImageSpeech)
     monkeypatch.setattr(module, "get_model", lambda *_, **kwargs: model)
-    monkeypatch.setattr(module, "get_mem0_service", lambda: None)
     auth = headers("7")
-    session = create(client, auth, agent_id="mem0-chatbot")
+    session = create(client, auth, agent_id="voice-chat")
     with connect(client, session, auth) as ws:
         connection = configure(ws)["connection_id"]
         for sequence, event_type in enumerate(["image.list", "image.task"]):
@@ -2669,17 +2422,16 @@ def test_execution_snapshots_recover_with_thread_authorization(voice_env, monkey
 
     from langgraph.store.memory import InMemoryStore
 
-    module = importlib.import_module("app.agents.mem0_chat")
+    module = importlib.import_module("app.agents.voice_chat")
     client, _, agents, headers = voice_env
     monkeypatch.setattr(
         module, "get_model", lambda *args, **kwargs: FakeListChatModel(responses=["你好。"])
     )
-    monkeypatch.setattr(module, "get_mem0_service", lambda: None)
-    graph = module.mem0_chat.copy()
+    graph = module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
     graph.store = InMemoryStore()
     agents["chatbot"] = graph
-    agents["mem0-chatbot"] = graph
+    agents["voice-chat"] = graph
     auth = headers("7")
     session = create(client, auth)
     with connect(client, session, auth) as ws:
@@ -2700,69 +2452,7 @@ def test_execution_snapshots_recover_with_thread_authorization(voice_env, monkey
     assert snapshots[-1]["text"] == "你好。"
     assert snapshots[-1]["response_id"] == progress_events[-1]["response_id"]
     assert client.get("/chatbot/executions", headers=headers("8"), params=query).status_code == 403
-    assert client.get("/mem0-chatbot/executions", headers=auth, params=query).status_code == 403
+    assert client.get("/voice-chat/executions", headers=auth, params=query).status_code == 403
     assert client.get("/chatbot/executions", params=query).status_code == 401
     history = client.post("/chatbot/history", headers=auth, json=query).json()["data"]["messages"]
     assert history[-1]["response_metadata"]["execution"]["run_id"] == snapshots[-1]["run_id"]
-
-
-def test_memory_confirmation_buttons_are_bound_to_current_operation(voice_env, monkeypatch):
-    import importlib
-
-    from langgraph.store.memory import InMemoryStore
-
-    from app.agents import memory_commands
-    from app.schemas.memory import MemoryList, MemoryRecord
-    from app.schemas.memory_commands import MemoryIntent, MemoryMutationResult
-
-    module = importlib.import_module("app.agents.mem0_chat")
-    client, _, agents, headers = voice_env
-    record = MemoryRecord(id=uuid4(), memory="喜欢茶", user_id="7", agent_id="mem0-chatbot")
-    memory = AsyncMock()
-    memory.search_memory_records.return_value = MemoryList(memories=[record])
-    memory.apply_memory_mutation.return_value = MemoryMutationResult(
-        status="deleted", deleted_count=1
-    )
-    monkeypatch.setattr(
-        memory_commands,
-        "parse_memory_intent",
-        AsyncMock(return_value=MemoryIntent(action="delete", query="茶")),
-    )
-    monkeypatch.setattr(
-        memory_commands, "match_memories", AsyncMock(return_value=[memory_commands._target(record)])
-    )
-    monkeypatch.setattr(
-        module, "get_model", lambda *args, **kwargs: FakeListChatModel(responses=["你好"])
-    )
-    monkeypatch.setattr(module, "get_mem0_service", lambda: memory)
-    graph = module.mem0_chat.copy()
-    graph.checkpointer = MemorySaver()
-    graph.store = InMemoryStore()
-    agents["chatbot"] = graph
-    agents["mem0-chatbot"] = graph
-    auth = headers("7")
-    session = create(client, auth)
-    with connect(client, session, auth) as ws:
-        configure(ws)
-        event(ws, "input.text", text="删除我喜欢茶的记忆")
-        seen = read_until(ws, "response.done")
-        final = [item["data"] for item in seen if item["type"] == "agent.custom"][-1]
-        assert final["status"] == "waiting_confirmation"
-        confirmation = final["confirmation"]["confirmation_id"]
-        event(ws, "memory.confirm", confirmation_id="0" * 64, approved=True)
-        read_until(ws, "response.done")
-        memory.apply_memory_mutation.assert_not_awaited()
-        event(ws, "memory.confirm", confirmation_id=confirmation, approved=True)
-        read_until(ws, "response.done")
-        memory.apply_memory_mutation.assert_awaited_once()
-        assert memory.apply_memory_mutation.await_args.args[0] == "7"
-        event(ws, "memory.confirm", confirmation_id=confirmation, approved=True)
-        read_until(ws, "response.done")
-        memory.apply_memory_mutation.assert_awaited_once()
-        event(ws, "session.close")
-        read_until(ws, "session.closed")
-    restored = client.get(
-        "/chatbot/executions", headers=auth, params={"thread_id": session["thread_id"]}
-    ).json()["data"]["executions"]
-    assert not any(item["confirmation"] for item in restored)
-    assert restored[0]["status"] == "cancelled"

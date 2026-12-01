@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="586" viewBox="0 0 1000 586">
+<rect x="0" y="0" width="1000" height="586" rx="18" fill="#F4F7FB" stroke="none" stroke-width="1.5"/>
+<rect x="0" y="0" width="1000" height="99" rx="17" fill="#142744" stroke="none" stroke-width="1.5"/>
+<rect x="0" y="79" width="1000" height="20" rx="0" fill="#142744" stroke="none" stroke-width="1.5"/>
+<rect x="34" y="23" width="5" height="53" rx="2" fill="#6EB7FF" stroke="none" stroke-width="1.5"/>
+<text x="54" y="49" fill="#FFFFFF" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="30" font-weight="700">云端分层记忆如何召回</text>
+<text x="55" y="77" fill="#C9D9EF" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" font-weight="400">回答前读取分层 Store，历史追问可发起第二次回查</text>
+<rect x="35" y="120" width="930" height="52" rx="14" fill="#FFFFFF" stroke="#D5E0EF" stroke-width="1.5"/>
+<rect x="48" y="136" width="4" height="24" rx="2" fill="#225DC6" stroke="none" stroke-width="1.5"/>
+<text x="61" y="155" fill="#20344E" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="23" font-weight="650">最新用户文本与经过绑定的用户身份</text>
+<polyline points="255,172 255,203" fill="none" stroke="#225DC6" stroke-width="2.5" stroke-linejoin="round"/>
+<polygon points="255,203 260,193 250,193" fill="#225DC6"/>
+<polyline points="743,172 743,203" fill="none" stroke="#225DC6" stroke-width="2.5" stroke-linejoin="round"/>
+<polygon points="743,203 748,193 738,193" fill="#225DC6"/>
+<rect x="35" y="203" width="444" height="116" rx="14" fill="#EDF9F6" stroke="#D5E0EF" stroke-width="1.5"/>
+<rect x="48" y="219" width="4" height="24" rx="2" fill="#08786F" stroke="none" stroke-width="1.5"/>
+<text x="61" y="238" fill="#20344E" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="23" font-weight="650">热层直读</text>
+<text x="61" y="268" fill="#4E6480" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" font-weight="400">核心画像 · 活跃流程</text>
+<text x="61" y="293" fill="#4E6480" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" font-weight="400">用户级进程缓存，默认 60 秒</text>
+<rect x="501" y="203" width="464" height="116" rx="14" fill="#FFFFFF" stroke="#D5E0EF" stroke-width="1.5"/>
+<rect x="514" y="219" width="4" height="24" rx="2" fill="#225DC6" stroke="none" stroke-width="1.5"/>
+<text x="527" y="238" fill="#20344E" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="23" font-weight="650">检索实体、情景、摘要</text>
+<text x="527" y="268" fill="#4E6480" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" font-weight="400">默认词法打分，向量可选</text>
+<text x="527" y="293" fill="#4E6480" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" font-weight="400">按相关性与更新顺序选取</text>
+<polyline points="255,319 255,354" fill="none" stroke="#225DC6" stroke-width="2.5" stroke-linejoin="round"/>
+<polygon points="255,354 260,344 250,344" fill="#225DC6"/>
+<polyline points="743,319 743,354" fill="none" stroke="#225DC6" stroke-width="2.5" stroke-linejoin="round"/>
+<polygon points="743,354 748,344 738,344" fill="#225DC6"/>
+<rect x="35" y="354" width="930" height="87" rx="14" fill="#EBF3FF" stroke="#D5E0EF" stroke-width="1.5"/>
+<rect x="48" y="370" width="4" height="24" rx="2" fill="#225DC6" stroke="none" stroke-width="1.5"/>
+<text x="61" y="389" fill="#20344E" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="23" font-weight="650">组装本轮参考</text>
+<text x="61" y="419" fill="#4E6480" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" font-weight="400">画像、事实、历史与常用流程，连同近期线程消息交给模型</text>
+<polyline points="500,441 500,472" fill="none" stroke="#A35911" stroke-width="2.5" stroke-linejoin="round"/>
+<polygon points="500,472 505,462 495,462" fill="#A35911"/>
+<rect x="35" y="472" width="930" height="88" rx="14" fill="#FFF7EC" stroke="#D5E0EF" stroke-width="1.5"/>
+<rect x="48" y="488" width="4" height="24" rx="2" fill="#A35911" stroke="none" stroke-width="1.5"/>
+<text x="61" y="507" fill="#20344E" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="23" font-weight="650">历史追问且证据不足时，可调用档案工具</text>
+<text x="61" y="537" fill="#4E6480" font-family="PingFang SC, Noto Sans SC, sans-serif" font-size="17" font-weight="400">情景 + 摘要 → 可扩旧事实 / 受限聊天原文 → 最多 8 条证据 → 再生成</text>
+</svg>

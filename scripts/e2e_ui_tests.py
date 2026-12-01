@@ -58,9 +58,9 @@ CLOUD_CHROMIUM = "/opt/pw-browsers/chromium"
 # A simple, no-tool agent keeps the message thread deterministic (exactly one
 # assistant message per turn) so count-based waits are reliable regardless of the
 # model behind it. Scenarios that specifically test agent selection override this.
-CHAT_AGENT = "mem0-chatbot"
+CHAT_AGENT = "voice-chat"
 
-HISTORY_AGENT = "mem0-chatbot"
+HISTORY_AGENT = "voice-chat"
 
 WAKE_TIMEOUT_S = 180
 RESPONSE_TIMEOUT_S = 120

@@ -28,7 +28,7 @@ from app.core.skills import (
     read_email_skill,
     read_skill,
 )
-from app.schemas.prompts import Mem0Prompts
+from app.schemas.prompts import ChatPrompts
 
 logger = logging.getLogger(__name__)
 
@@ -65,17 +65,6 @@ _MAIL_FIELDS = {
     "password": "SMTP_PASSWORD",
     "port": "SMTP_PORT",
     "username": "SMTP_USERNAME",
-}
-
-
-_MEM0_MODEL_SETTINGS = {
-    "llm_model": "MEM0_LLM_MODEL",
-    "api_key": "MEM0_API_KEY",
-    "base_url": "MEM0_BASE_URL",
-    "embedding_model": "MEM0_EMBEDDING_MODEL",
-    "embedding_dims": "MEM0_EMBEDDING_DIMS",
-    "rerank_model": "MEM0_RERANK_MODEL",
-    "rerank_url": "MEM0_RERANK_URL",
 }
 
 
@@ -154,26 +143,10 @@ _NESTED_SETTINGS: dict[str, Any] = {
             "reflection_debounce_seconds": "LAYERED_MEMORY_REFLECTION_DEBOUNCE_SECONDS",
             "reflection_timeout_seconds": "LAYERED_MEMORY_REFLECTION_TIMEOUT_SECONDS",
         },
-        "mem0": {
-            **_MEM0_MODEL_SETTINGS,
-            "prompt_keys": "MEM0_PROMPT_KEYS",
-            "prompt_label": "MEM0_PROMPT_LABEL",
-            "enabled": "MEM0_ENABLED",
-            "collection_name": "MEM0_COLLECTION_NAME",
-            "top_k": "MEM0_TOP_K",
-            "threshold": "MEM0_THRESHOLD",
-            "rerank_candidates": "MEM0_RERANK_CANDIDATES",
-            "rerank_timeout_seconds": "MEM0_RERANK_TIMEOUT_SECONDS",
-            "timeout_seconds": "MEM0_TIMEOUT_SECONDS",
-            "max_context_chars": "MEM0_MAX_CONTEXT_CHARS",
-            "chat_context_tokens": "MEM0_CHAT_CONTEXT_TOKENS",
-            "research": {
-                "enabled": "MEM0_RESEARCH_ENABLED",
-                "timeout_seconds": "MEM0_RESEARCH_TIMEOUT_SECONDS",
-                "final_timeout_seconds": "MEM0_RESEARCH_FINAL_TIMEOUT_SECONDS",
-                "search_timeout_seconds": "RESEARCH_SEARCH_TIMEOUT_SECONDS",
-            },
-        },
+    },
+    "prompts": {
+        "keys": "CHAT_PROMPT_KEYS",
+        "label": "CHAT_PROMPT_LABEL",
     },
     "models": {
         "chat": {"enable_thinking": "CHAT_LLM_ENABLE_THINKING"},
@@ -184,7 +157,6 @@ _NESTED_SETTINGS: dict[str, Any] = {
             "enable_search": "DASHSCOPE_ENABLE_SEARCH",
             "embedding_model": "DASHSCOPE_EMBEDDING_MODEL",
             "explicit_cache_enabled": "DASHSCOPE_EXPLICIT_CACHE_ENABLED",
-            "memory": _MEM0_MODEL_SETTINGS,
             "realtime": _REALTIME_MODEL_SETTINGS,
             "video": {"api_base_url": "VIDEO_API_BASE_URL"},
             "image": {
@@ -512,7 +484,6 @@ def apply_remote_settings(
     validated.require_model_provider()
     validated.require_voice_configuration()
     validated.require_amap_mcp_configuration()
-    validated.require_mem0_configuration()
     for name in type(config).model_fields:
         setattr(config, name, getattr(validated, name))
     return sorted(payload)
@@ -656,15 +627,15 @@ class NacosIntegration:
         if self.ai_client is None:
             self.ai_client = await NacosAIService.create_ai_service(self._client_config())
         templates: dict[str, str] = {}
-        for name, key in self.config.MEM0_PROMPT_KEYS.model_dump().items():
+        for name, key in self.config.CHAT_PROMPT_KEYS.model_dump().items():
             prompt = await self.ai_client.get_prompt(
-                GetPromptParam(prompt_key=key, label=self.config.MEM0_PROMPT_LABEL)
+                GetPromptParam(prompt_key=key, label=self.config.CHAT_PROMPT_LABEL)
             )
             if prompt.promptKey != key or not prompt.version or not prompt.template:
                 raise RuntimeError(f"Nacos Prompt {key} is missing or has no published template")
             templates[name] = prompt.template
-        self.config.mem0_prompts = Mem0Prompts.model_validate(templates)
-        logger.info("Loaded %d Mem0 templates from Nacos Prompt management", len(templates))
+        self.config.chat_prompts = ChatPrompts.model_validate(templates)
+        logger.info("Loaded %d chat templates from Nacos Prompt management", len(templates))
 
     async def register_service(self) -> None:
         if not self.config.NACOS_ENABLED:
