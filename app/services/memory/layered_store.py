@@ -17,12 +17,15 @@ from pydantic import ValidationError
 
 from app.core import settings
 from app.schemas.layered_memory import (
+    LayeredCategory,
     LayeredMemoryCreate,
     LayeredMemoryDeleteResult,
     LayeredMemoryItem,
+    LayeredMemoryLayerStat,
     LayeredMemoryLineage,
     LayeredMemoryList,
     LayeredMemoryRecallContext,
+    LayeredMemorySummary,
     LayeredMemoryUpdate,
     MemoryLayer,
     ProcedureDomain,
@@ -82,6 +85,21 @@ def _term_matches_entity(label: str, query_terms: set[str]) -> bool:
     if lowered in query_terms:
         return True
     return any(len(term) >= 2 and term in lowered for term in query_terms)
+
+
+def _matches_query(item: LayeredMemoryItem, lowered_q: str, query_terms: set[str]) -> bool:
+    fields: list[str] = [item.text, item.scope, *item.aliases]
+    for optional in (item.subject, item.fact_key, item.topic, item.procedure_key, item.evidence):
+        if optional:
+            fields.append(optional)
+    if any(lowered_q in field.lower() for field in fields):
+        return True
+    if not query_terms:
+        return False
+    item_terms: set[str] = set()
+    for field in fields:
+        item_terms |= _lexical_terms(field)
+    return bool(query_terms & item_terms)
 
 
 def _score_components(
@@ -577,10 +595,20 @@ class LayeredMemoryService:
             updates["text"] = patch.text
         if patch.scope is not None:
             updates["scope"] = patch.scope
+        if patch.subject is not None:
+            updates["subject"] = patch.subject
         if patch.aliases is not None:
             updates["aliases"] = patch.aliases
+        if patch.fact_key is not None:
+            updates["fact_key"] = patch.fact_key
+        if patch.topic is not None:
+            updates["topic"] = patch.topic
         if patch.enabled is not None:
             updates["enabled"] = patch.enabled
+        if patch.requires_confirmation is not None:
+            updates["requires_confirmation"] = patch.requires_confirmation
+        elif existing.layer == "procedural" and patch.enabled is True:
+            updates["requires_confirmation"] = False
         if patch.intent_status is not None:
             updates["intent_status"] = patch.intent_status
         updated = existing.model_copy(update=updates)
@@ -643,27 +671,101 @@ class LayeredMemoryService:
         logger.info("Layered memories cleared count=%d", deleted)
         return LayeredMemoryDeleteResult(deleted_count=deleted)
 
+    async def get_summary(self, user_id: str) -> LayeredMemorySummary:
+        batches = await asyncio.gather(
+            *(self._load_layer_items(user_id, layer, limit=500) for layer in _ALL_LAYERS)
+        )
+        layer_stats: list[LayeredMemoryLayerStat] = []
+        scope_set: set[str] = set()
+        total_active = 0
+        total_inactive = 0
+        pending_procedures = 0
+        for layer, batch in zip(_ALL_LAYERS, batches, strict=True):
+            active_count = 0
+            inactive_count = 0
+            pending_confirmation_count = 0
+            latest_updated_at: datetime | None = None
+            for item in batch:
+                if item.is_deleted:
+                    continue
+                scope_set.add(item.scope)
+                if latest_updated_at is None or item.updated_at > latest_updated_at:
+                    latest_updated_at = item.updated_at
+                if item.valid_to is None:
+                    active_count += 1
+                    if item.requires_confirmation or (layer == "procedural" and not item.enabled):
+                        pending_confirmation_count += 1
+                else:
+                    inactive_count += 1
+            total_active += active_count
+            total_inactive += inactive_count
+            if layer == "procedural":
+                pending_procedures = pending_confirmation_count
+            layer_stats.append(
+                LayeredMemoryLayerStat(
+                    layer=layer,
+                    active_count=active_count,
+                    inactive_count=inactive_count,
+                    pending_confirmation_count=pending_confirmation_count,
+                    latest_updated_at=latest_updated_at,
+                )
+            )
+        scopes = sorted(scope_set, key=lambda scope: (scope != "global", scope))
+        return LayeredMemorySummary(
+            total_active=total_active,
+            total_inactive=total_inactive,
+            pending_procedures=pending_procedures,
+            layers=layer_stats,
+            scopes=scopes,
+            reflection_enabled=settings.LAYERED_MEMORY_REFLECTION_ENABLED,
+            archive_recall_enabled=settings.LAYERED_MEMORY_ARCHIVE_RECALL_ENABLED,
+            vector_enabled=settings.LAYERED_MEMORY_VECTOR_ENABLED,
+        )
+
     async def list_items(
         self,
         user_id: str,
         *,
         layer: MemoryLayer | None = None,
         scope: str | None = None,
+        category: LayeredCategory | None = None,
+        enabled: bool | None = None,
+        q: str | None = None,
         include_inactive: bool = False,
         limit: int = 100,
     ) -> LayeredMemoryList:
         layers = (layer,) if layer is not None else _ALL_LAYERS
         batches = await asyncio.gather(
-            *(self._load_layer_items(user_id, target_layer, limit=200) for target_layer in layers)
+            *(self._load_layer_items(user_id, target_layer, limit=500) for target_layer in layers)
         )
-        items = [
-            item
-            for batch in batches
-            for item in batch
-            if (include_inactive or item.is_active) and (scope is None or item.scope == scope)
-        ]
+        query = q.strip() if q is not None else ""
+        lowered_q = query.lower()
+        query_terms = _lexical_terms(query) if query else set()
+        items: list[LayeredMemoryItem] = []
+        counts: dict[MemoryLayer, int] = {}
+        for batch in batches:
+            for item in batch:
+                if item.is_deleted:
+                    continue
+                if not include_inactive and item.valid_to is not None:
+                    continue
+                if scope is not None and item.scope != scope:
+                    continue
+                if category is not None and item.category != category:
+                    continue
+                if enabled is not None and item.enabled != enabled:
+                    continue
+                if query and not _matches_query(item, lowered_q, query_terms):
+                    continue
+                items.append(item)
+                counts[item.layer] = counts.get(item.layer, 0) + 1
         items.sort(key=lambda item: item.updated_at, reverse=True)
-        return LayeredMemoryList(items=items[:limit], total=len(items))
+        layer_counts: dict[MemoryLayer, int] = {
+            target_layer: counts[target_layer]
+            for target_layer in _ALL_LAYERS
+            if target_layer in counts
+        }
+        return LayeredMemoryList(items=items[:limit], total=len(items), layer_counts=layer_counts)
 
     async def get_lineage(self, user_id: str, memory_id: UUID) -> LayeredMemoryLineage | None:
         target = await self.get_item(user_id, memory_id)

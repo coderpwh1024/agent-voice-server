@@ -16,7 +16,6 @@ def main() -> None:
     settings.AUTH_SECRET = None
     settings.APP_TOKEN_SECRET = None
     settings.LAYERED_MEMORY_ENABLED = False
-    settings.LOCAL_MEMORY_ENABLED = False
     settings.EMAIL_AUTH_ENABLED = False
     settings.EMAIL_SKILL_ENABLED = False
     settings.VIDEO_ENABLED = False

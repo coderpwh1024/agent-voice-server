@@ -22,15 +22,12 @@ from pydantic import ValidationError
 
 from app.agents import DEFAULT_AGENT, AgentGraph
 from app.api.dependencies import get_agent, repository
-from app.core import settings
 from app.core.observability import langfuse_callbacks
 from app.repositories.voice import VoiceRepository
-from app.schemas.local_memory import LocalMemoryContext
 from app.schemas.location import DeviceLocation
 from app.services.agent_runner import thread_guard
 from app.services.auth import authorize_thread, bind_user
 from app.services.location import device_location_events, needs_device_location
-from app.services.memory.local_context import DeviceMemory, device_memory_events
 from app.services.messages import ensure_model_available
 
 logger = logging.getLogger(__name__)
@@ -91,16 +88,10 @@ async def _event_stream(
     config: RunnableConfig,
     encoder: EventEncoder,
     repo: VoiceRepository | None = None,
-    local_memory: LocalMemoryContext | None = None,
     location: DeviceLocation | None = None,
 ) -> AsyncGenerator[str, None]:
-    value = (
-        DeviceMemory(config["configurable"]["user_id"], input_data.thread_id, local_memory)
-        if local_memory is not None
-        else None
-    )
     events = _scoped_event_stream(agent_id, graph, input_data, config, encoder, repo)
-    async for event in device_location_events(device_memory_events(events, value), location):
+    async for event in device_location_events(events, location):
         yield event
 
 
@@ -138,15 +129,7 @@ async def agui_run(
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
 
     props = dict(input_data.forwarded_props or {})
-    local_memory = None
     location = None
-    if props.get("local_memory") is not None:
-        if not settings.LOCAL_MEMORY_ENABLED:
-            raise HTTPException(503, "Device memory is disabled")
-        try:
-            local_memory = LocalMemoryContext.model_validate(props.pop("local_memory"))
-        except ValidationError:
-            raise HTTPException(422, "Invalid device memory context") from None
     if props.get("device_location") is not None:
         try:
             location = DeviceLocation.model_validate(props.pop("device_location"))
@@ -185,6 +168,6 @@ async def agui_run(
     config["configurable"]["authenticated_user_id"] = request.state.principal.user_id
     encoder = EventEncoder(accept=request.headers.get("accept", ""))
     return StreamingResponse(
-        _event_stream(agent_id, graph, input_data, config, encoder, repo, local_memory, location),
+        _event_stream(agent_id, graph, input_data, config, encoder, repo, location),
         media_type=encoder.get_content_type(),
     )

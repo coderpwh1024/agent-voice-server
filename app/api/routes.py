@@ -10,7 +10,6 @@ from app.api import (
     health,
     image,
     layered_memories,
-    local_memories,
     users,
     video,
     voice,
@@ -42,9 +41,6 @@ protected.include_router(agui.router)
 
 
 protected.include_router(layered_memories.router)
-
-
-protected.include_router(local_memories.router)
 
 
 protected.include_router(email_skill.router)

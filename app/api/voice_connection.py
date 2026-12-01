@@ -19,7 +19,6 @@ from app.core.agent_ids import uses_streaming_chat
 from app.core.settings import Settings
 from app.repositories.voice import VoiceRepository
 from app.schemas import StreamInput
-from app.schemas.local_memory import LocalMemoryContext
 from app.schemas.location import DeviceLocation
 from app.schemas.voice import (
     ZERO_UUID,
@@ -30,7 +29,6 @@ from app.schemas.voice import (
     CloseSession,
     CommitInput,
     Configure,
-    LocalMemoryContextInput,
     LocationResult,
     LocationUpdate,
     MemoryConfirmationInput,
@@ -110,7 +108,6 @@ class VoiceConnection:
         self.wake_prefix_pending = ""
         self.wake_greeting_response_id: str | None = None
         self.wake_confirmation_started = self.started
-        self.memory_requests: dict[str, asyncio.Future[LocalMemoryContext]] = {}
         self.location_requests: dict[str, asyncio.Future[DeviceLocation | None]] = {}
         self.turn_locations: dict[str, DeviceLocation] = {}
         self.latest_location: DeviceLocation | None = None
@@ -291,18 +288,12 @@ class VoiceConnection:
             (turn, {"memory_confirmation": confirmation} if confirmation else resume)
         )
         self.activity = time.monotonic()
-        memory_fields: dict[str, Any] = (
-            {"text": turn.input_text, "memory_eligible": resume is None and confirmation is None}
-            if self.session.memory_mode == "local"
-            else {}
-        )
         await self.emit(
             "input.accepted",
             input_id=input_id,
             turn_id=turn.turn_id,
             response_id=turn.response_id,
             duplicate=False,
-            **memory_fields,
         )
         if turn.response_id in self.location_requests:
             await self.emit("location.request", request_id=turn.response_id, input_id=turn.input_id)
@@ -357,12 +348,6 @@ class VoiceConnection:
                 await self.emit("event.ack", client_event_id=event.event_id, duplicate=True)
                 continue
             match event:
-                case LocalMemoryContextInput():
-                    pending = self.memory_requests.get(str(event.response_id))
-                    if pending is None or pending.done():
-                        await self.emit("error", code="stale_memory_context", recoverable=True)
-                    else:
-                        pending.set_result(event.context)
                 case LocationResult():
                     pending_location = self.location_requests.get(event.request_id)
                     if pending_location is None or pending_location.done():
@@ -795,21 +780,13 @@ class VoiceConnection:
                     finally:
                         self.location_requests.pop(turn.response_id, None)
 
-                async def _resolve_memory() -> LocalMemoryContext | None:
-                    if self.session.memory_mode != "local":
-                        return None
-                    return await self.request_memory_context(turn)
-
-                location, local_memory = await asyncio.gather(
-                    _resolve_location(), _resolve_memory()
-                )
+                location = await _resolve_location()
                 data = StreamInput(
                     message=turn.input_text,
                     model=self.session.model,
                     thread_id=self.session.thread_id,
                     user_id=self.session.user_id,
                     device_location=location,
-                    local_memory=local_memory,
                 )
                 kwargs, run_id = await build_run_input(
                     data,
@@ -924,46 +901,6 @@ class VoiceConnection:
             self.turn_locations.pop(turn.response_id, None)
             self.location_requests.pop(turn.response_id, None)
             await self.repo.save_turn(turn)
-
-    async def request_memory_context(self, turn: VoiceTurn) -> LocalMemoryContext:
-        started = time.monotonic()
-        future: asyncio.Future[LocalMemoryContext] = asyncio.get_running_loop().create_future()
-        self.memory_requests[turn.response_id] = future
-        await self.emit(
-            "memory.context.request",
-            response_id=turn.response_id,
-            source_id=turn.turn_id,
-            thread_id=turn.thread_id,
-            text=turn.input_text,
-        )
-        try:
-            async with asyncio.timeout(self.settings.LOCAL_MEMORY_CONTEXT_TIMEOUT_SECONDS):
-                context = await future
-            self.mark_timing(turn.response_id, "memory_context_ready")
-            logger.info(
-                "Local memory context received response_id=%s revision=%d epoch=%d "
-                "epoch_known=%s references=%d core=%d procedures=%d duration_ms=%d",
-                turn.response_id,
-                context.revision,
-                context.epoch,
-                context.epoch_known,
-                len(context.memories),
-                len(context.core_memories),
-                len(context.active_procedures),
-                int((time.monotonic() - started) * 1000),
-            )
-            return context
-        except TimeoutError:
-            self.mark_timing(turn.response_id, "memory_context_ready")
-            logger.warning(
-                "Local memory context timed out response_id=%s duration_ms=%d",
-                turn.response_id,
-                int((time.monotonic() - started) * 1000),
-            )
-            await self.emit("memory.context.unavailable", response_id=turn.response_id)
-            return LocalMemoryContext(context_status="timeout", epoch_known=False)
-        finally:
-            self.memory_requests.pop(turn.response_id, None)
 
     async def execute(self, turn: VoiceTurn, resume: dict | None) -> None:
         self.current = turn

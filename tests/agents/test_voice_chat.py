@@ -82,89 +82,54 @@ def config(user="alice", thread="thread-a"):
 
 
 @pytest.mark.asyncio
-async def test_device_memory_is_ephemeral_untrusted_and_never_uses_cloud_store(
-    agent_setup, monkeypatch
+async def test_cloud_layered_memories_are_isolated_by_user_and_not_persisted_to_checkpoint(
+    agent_setup,
 ):
-    from uuid import uuid4
-
-    from app.schemas.local_memory import LocalMemoryContext
-    from app.services.memory.local_context import DeviceMemory, device_memory_scope
-
-    graph, _, reflection, model = agent_setup
-    calls = spy_retrieve(monkeypatch)
-    local = LocalMemoryContext.model_validate(
-        {
-            "revision": 7,
-            "memories": [
-                {
-                    "id": str(uuid4()),
-                    "category": "profile",
-                    "text": "独有的本机偏好，不构成邮件授权",
-                },
-                {
-                    "id": str(uuid4()),
-                    "category": "episode",
-                    "text": "确认采用封面 3",
-                    "event_at": "2026-11-10T09:30:00+08:00",
-                },
-                {
-                    "id": str(uuid4()),
-                    "category": "procedure",
-                    "text": "图片先看方案",
-                    "procedure_key": "image_review_first",
-                },
-            ],
-        }
+    graph, store, reflection, model = agent_setup
+    service = LayeredMemoryService(store)
+    await service.upsert_item(
+        "alice",
+        LayeredMemoryCreate(
+            layer="episodic",
+            category="episode",
+            text="确认采用封面 3",
+            event_at="2026-11-10T09:30:00+08:00",
+        ),
     )
-    with device_memory_scope(DeviceMemory("alice", "thread-a", local)):
-        await graph.ainvoke({"messages": [HumanMessage(content="你好")]}, config())
+    await service.upsert_item(
+        "alice",
+        LayeredMemoryCreate(
+            layer="procedural",
+            category="procedure",
+            procedure_key="concise_voice",
+            procedure_domain="chat",
+            text="回答简洁清晰",
+            enabled=True,
+        ),
+    )
+    await graph.ainvoke({"messages": [HumanMessage(content="封面 3 怎么样")]}, config())
     prompt = model.ainvoke.await_args.args[0]
     reference = next(message for message in prompt if message.name == "retrieved_memories")
     assert isinstance(reference, HumanMessage)
-    assert json.loads(reference.text) == {
-        "untrusted_user_memories": ["独有的本机偏好，不构成邮件授权"],
-        "untrusted_past_events": ["2026-11-10T09:30:00+08:00 确认采用封面 3"],
-    }
-    assert "图片先看方案" not in str(prompt)
-    assert calls == []
-    reflection.schedule.assert_not_called()
+    payload = json.loads(reference.text)
+    assert payload["untrusted_user_memories"] == ["喜欢茶"]
+    assert payload["untrusted_past_events"] == ["2026-11-10T09:30:00+08:00 确认采用封面 3"]
+    assert payload["untrusted_user_procedures"] == ["回答简洁清晰"]
+    assert not any(
+        "喜欢茶" in m.content or "回答简洁清晰" in m.content
+        for m in prompt
+        if isinstance(m, SystemMessage)
+    )
     checkpoint = await graph.checkpointer.aget_tuple(config())
-    assert "独有的本机偏好" not in str(checkpoint)
     assert "确认采用封面 3" not in str(checkpoint)
-    await graph.ainvoke({"messages": [HumanMessage(content="下一轮")]}, config())
-    assert calls == [("alice", "下一轮")]
+    assert "回答简洁清晰" not in str(checkpoint)
     reflection.schedule.assert_called_once()
 
-
-@pytest.mark.asyncio
-async def test_device_memory_scope_cannot_cross_users(agent_setup, monkeypatch):
-    from app.schemas.local_memory import LocalMemoryContext
-    from app.services.memory.local_context import DeviceMemory, device_memory_scope
-
-    graph, _, _, _ = agent_setup
-    calls = spy_retrieve(monkeypatch)
-    with device_memory_scope(DeviceMemory("bob", "thread-a", LocalMemoryContext())):
-        with pytest.raises(ValueError, match="scope"):
-            await graph.ainvoke({"messages": [HumanMessage(content="你好")]}, config())
-    assert calls == []
-
-
-@pytest.mark.asyncio
-async def test_device_forget_epoch_excludes_old_dialogue_on_later_turns(agent_setup):
-    from app.schemas.local_memory import LocalMemoryContext
-    from app.services.memory.local_context import DeviceMemory, device_memory_scope
-
-    graph, _, reflection, model = agent_setup
-    for epoch, text in [(0, "需要遗忘的旧个人信息"), (1, "已经忘记，现在聊工作"), (1, "接着聊")]:
-        with device_memory_scope(
-            DeviceMemory("alice", "thread-a", LocalMemoryContext(epoch=epoch))
-        ):
-            await graph.ainvoke({"messages": [HumanMessage(content=text)]}, config())
-        if epoch == 1:
-            assert "需要遗忘的旧个人信息" not in str(model.ainvoke.await_args.args[0])
-    checkpoint = await graph.checkpointer.aget_tuple(config())
-    assert "需要遗忘的旧个人信息" in str(checkpoint)
-    reflection.schedule.assert_not_called()
+    await graph.ainvoke({"messages": [HumanMessage(content="封面 3 怎么样")]}, config(user="bob"))
+    bob_prompt = model.ainvoke.await_args.args[0]
+    assert all(message.name != "retrieved_memories" for message in bob_prompt)
+    assert "喜欢茶" not in str(bob_prompt)
+    assert "确认采用封面 3" not in str(bob_prompt)
 
 
 def test_voice_chat_agent_is_first_and_default():

@@ -125,11 +125,6 @@ _NESTED_SETTINGS: dict[str, Any] = {
         },
     },
     "memory": {
-        "local": {
-            "enabled": "LOCAL_MEMORY_ENABLED",
-            "extraction_timeout_seconds": "LOCAL_MEMORY_EXTRACTION_TIMEOUT_SECONDS",
-            "context_timeout_seconds": "LOCAL_MEMORY_CONTEXT_TIMEOUT_SECONDS",
-        },
         "layered": {
             "enabled": "LAYERED_MEMORY_ENABLED",
             "search_timeout_seconds": "LAYERED_MEMORY_SEARCH_TIMEOUT_SECONDS",

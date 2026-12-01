@@ -544,86 +544,76 @@ def configure(ws):
     return read_until(ws, "session.ready")[-1]
 
 
-def test_device_memory_roundtrip_is_bound_to_response_and_not_saved(voice_env):
-    from app.services.memory.local_context import device_memory
+def test_voice_session_rejects_local_memory_mode_and_exposes_cloud_capabilities(voice_env):
+    from pydantic import ValidationError
+
+    from app.schemas.voice import VoiceSessionInput
+
+    client, _, _, headers = voice_env
+    auth = headers()
+    with pytest.raises(ValidationError):
+        VoiceSessionInput.model_validate({"memory_mode": "local"})
+    rejected = client.post(
+        "/voice/sessions", headers=auth, json={"input_mode": "text", "memory_mode": "local"}
+    )
+    assert rejected.status_code == 422
+    session = create(client, auth, input_mode="text")
+    assert session["memory_mode"] == "cloud"
+    caps = client.get("/voice/capabilities", headers=auth).json()["data"]
+    assert "local_memory" not in caps
+    assert caps["layered_memory"]["layers"] == [
+        "core_profile",
+        "semantic_entity",
+        "episodic",
+        "procedural",
+        "digest",
+    ]
+
+
+def test_legacy_local_session_normalizes_to_cloud_and_rejects_memory_context_event(voice_env):
+    from app.schemas.voice import VoiceSession
 
     client, repo, agents, headers = voice_env
 
     @entrypoint(checkpointer=MemorySaver())
-    async def local_agent(inputs, *, previous, config):
-        value = device_memory(
-            config["configurable"]["user_id"], config["configurable"]["thread_id"]
-        )
-        answer = AIMessage(content=f"已收到 {len(value.context.memories)} 条参考")
+    async def cloud_agent(inputs, *, previous, config):
+        answer = AIMessage(content="云端路径回复。")
         return entrypoint.final(
             value={"messages": [answer]}, save={"messages": inputs["messages"] + [answer]}
         )
 
-    agents["chatbot"] = local_agent
+    agents["chatbot"] = cloud_agent
     auth = headers()
-    session = create(client, auth, input_mode="text", memory_mode="local")
-    with connect(client, session, auth) as ws:
+    legacy = VoiceSession.model_validate(
+        {
+            "agent_id": "chatbot",
+            "memory_mode": "local",
+            "voice": "Cherry",
+            "input_mode": "text",
+            "user_id": "alice",
+            "expires_at": datetime.now(UTC) + timedelta(minutes=30),
+        }
+    )
+    assert legacy.memory_mode == "cloud"
+    repo.sessions[legacy.session_id] = legacy
+    repo.owners[legacy.thread_id] = ("alice", "chatbot")
+    with connect(client, legacy.model_dump(mode="json"), auth) as ws:
         configure(ws)
         event(ws, "input.text", text="按我的习惯回答")
-        events = read_until(ws, "memory.context.request")
-        request = events[-1]
-        assert request["text"] == "按我的习惯回答"
-        accepted = next(item for item in events if item["type"] == "input.accepted")
-        assert accepted["memory_eligible"] is True
-        assert accepted["turn_id"] == request["source_id"]
-        event(
-            ws,
-            "memory.context",
-            response_id=request["response_id"],
-            context={
-                "revision": 4,
-                "memories": [{"id": str(uuid4()), "category": "profile", "text": "本机独有参考"}],
-            },
-        )
         done = read_until(ws, "response.done")
+        assert all(
+            item["type"] not in {"memory.context.request", "memory.context.unavailable"}
+            for item in done
+        )
         assert done[-1]["execution_status"] == "completed"
+        event(ws, "memory.context", response_id=done[-1]["response_id"], context={})
+        assert read_until(ws, "error")[-1]["code"] == "invalid_event"
         event(ws, "session.close")
         read_until(ws, "session.closed")
     history = client.post(
-        "/chatbot/history", headers=auth, json={"thread_id": session["thread_id"]}
+        "/chatbot/history", headers=auth, json={"thread_id": legacy.thread_id}
     ).json()
-    assert "已收到 1 条参考" in str(history)
-    assert "本机独有参考" not in str(history)
-
-
-def test_device_memory_timeout_finishes_without_server_memory_fallback(voice_env, monkeypatch):
-    client, repo, agents, headers = voice_env
-    monkeypatch.setattr(settings, "LOCAL_MEMORY_CONTEXT_TIMEOUT_SECONDS", 0.1)
-    captured = []
-
-    @entrypoint(checkpointer=MemorySaver())
-    async def inspect_agent(inputs, *, previous, config):
-        from app.services.memory.local_context import device_memory
-
-        value = device_memory(
-            config["configurable"]["user_id"], config["configurable"]["thread_id"]
-        )
-        captured.append((value.context.context_status, value.context.epoch_known))
-        answer = AIMessage(content="超时降级回复。")
-        return entrypoint.final(
-            value={"messages": [answer]}, save={"messages": inputs["messages"] + [answer]}
-        )
-
-    agents["chatbot"] = inspect_agent
-    auth = headers()
-    session = create(client, auth, input_mode="text", memory_mode="local")
-    with connect(client, session, auth) as ws:
-        configure(ws)
-        event(ws, "input.text", text="你好")
-        events = read_until(ws, "response.done")
-        assert any(item["type"] == "memory.context.unavailable" for item in events)
-        assert events[-1]["execution_status"] == "completed"
-        assert "memory_context_ready_ms" in events[-1]["latency_ms"]
-        event(ws, "memory.context", response_id=events[-1]["response_id"], context={})
-        assert read_until(ws, "error")[-1]["code"] == "stale_memory_context"
-        event(ws, "session.close")
-        read_until(ws, "session.closed")
-    assert captured == [("timeout", False)]
+    assert "云端路径回复。" in str(history)
 
 
 def test_text_mode_skips_asr_and_keeps_agent_tts_and_history(voice_env, monkeypatch):

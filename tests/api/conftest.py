@@ -54,7 +54,6 @@ def mock_settings(mock_env):
         patch("app.api.chats.settings") as mock_settings,
         patch("app.api.dependencies.settings", mock_settings),
         patch("app.api.health.settings", mock_settings),
-        patch("app.services.chat.settings", mock_settings),
     ):
         yield mock_settings
 

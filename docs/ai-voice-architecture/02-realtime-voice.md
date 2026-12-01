@@ -37,7 +37,7 @@
 
 ![合成完成、设备播放确认与主动取消](diagrams/05-playback.svg)
 
-**并行回答。** `submit` 保存 VoiceTurn，发送 `input.accepted`，再经线程锁组装执行上下文。本机记忆和定位按轮次有独立等待预算。LangGraph 增量经 `text.delta` 即时发给 App，另送入 `SpeechText`。该组件按标点、长度和计时切段，跳过代码块、URL 和 Emoji，保留可读的链接标题；首段目标上限 24 字符，首段等待窗口 180 ms，之后 400 ms、单段上限 160 字符，完整 Markdown 或 URL 可能需要继续缓冲。这些是分段参数，不是端到端时延承诺。
+**并行回答。** `submit` 保存 VoiceTurn，发送 `input.accepted`，再经线程锁组装执行上下文。定位按轮次有独立等待预算。LangGraph 增量经 `text.delta` 即时发给 App，另送入 `SpeechText`。该组件按标点、长度和计时切段，跳过代码块、URL 和 Emoji，保留可读的链接标题；首段目标上限 24 字符，首段等待窗口 180 ms，之后 400 ms、单段上限 160 字符，完整 Markdown 或 URL 可能需要继续缓冲。这些是分段参数，不是端到端时延承诺。
 
 **两条完成线。** 合成按回答建立 TTS 通道，发送 `audio.segment.started`、二进制帧和 `audio.segment.done`。仅当该段尚无音频且错误可重试时，最多尝试三次；已送出部分音频后失败则记录 `tts_failed`，流式文字仍可正常显示。Agent 与 TTS 都收尾后发送 `response.done`，它还携带执行和音频各自状态。原生播放器在段/回答真正播放结束时回调 Flutter，随后发 `playback.progress` 和 `playback.finished`。Android 依据 `AudioTrack.playbackHeadPosition` 计算已播放帧，iOS 依据 `.dataPlayedBack` 回调。PostgreSQL 记录已确认的播放样本。
 

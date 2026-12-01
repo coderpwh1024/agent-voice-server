@@ -290,10 +290,6 @@ class Settings(BaseSettings):
     CHAT_PROMPT_KEYS: ChatPromptKeys = Field(default_factory=ChatPromptKeys)
     CHAT_PROMPT_LABEL: str = Field(default="latest", min_length=1, pattern=r"\S")
 
-    LOCAL_MEMORY_ENABLED: bool = True
-    LOCAL_MEMORY_EXTRACTION_TIMEOUT_SECONDS: float = Field(default=20, ge=1, le=120)
-    LOCAL_MEMORY_CONTEXT_TIMEOUT_SECONDS: float = Field(default=3, ge=0.1, le=10)
-
     LAYERED_MEMORY_ENABLED: bool = True
     LAYERED_MEMORY_SEARCH_TIMEOUT_SECONDS: float = Field(default=0.8, ge=0.1, le=10)
     LAYERED_MEMORY_MAX_CONTEXT_CHARS: int = Field(default=3000, ge=200, le=20000)

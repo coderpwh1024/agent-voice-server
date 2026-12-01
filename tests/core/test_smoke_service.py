@@ -32,7 +32,6 @@ def test_smoke_server_requires_fake_mode_and_isolates_external_services(fake: bo
         for name in (
             "NACOS_ENABLED",
             "LAYERED_MEMORY_ENABLED",
-            "LOCAL_MEMORY_ENABLED",
             "EMAIL_AUTH_ENABLED",
             "EMAIL_SKILL_ENABLED",
             "VIDEO_ENABLED",

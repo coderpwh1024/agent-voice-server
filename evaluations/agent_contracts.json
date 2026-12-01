@@ -33,22 +33,22 @@
       "target": "tests/agents/test_chat.py::test_bailian_search_is_scoped_to_main_answer"
     },
     {
-      "id": "device-ephemeral",
+      "id": "layered-bitemporal",
       "category": "memory",
-      "title": "本机记忆不写检查点且不调用云端存储",
-      "target": "tests/agents/test_voice_chat.py::test_device_memory_is_ephemeral_untrusted_and_never_uses_cloud_store"
+      "title": "云端分层记忆热层缓存与双时态版本替代",
+      "target": "tests/memory/test_layered_memory.py::test_layered_store_hot_cache_and_bitemporal_supersession"
     },
     {
-      "id": "forget-epoch",
+      "id": "layered-reflection",
       "category": "memory",
-      "title": "遗忘版本隔离后续对话上下文",
-      "target": "tests/agents/test_voice_chat.py::test_device_forget_epoch_excludes_old_dialogue_on_later_turns"
+      "title": "后台防抖提炼过滤临时请求与越权流程",
+      "target": "tests/memory/test_layered_memory.py::test_p3_reflection_debounce_perception_gate_and_digest"
     },
     {
-      "id": "device-proposal",
+      "id": "layered-archive-recall",
       "category": "memory",
-      "title": "本机变更候选必须经设备确认",
-      "target": "tests/api/test_local_memories.py::test_mutation_proposal_always_requires_device_confirmation"
+      "title": "历史档案按需回查与程序记忆隔离",
+      "target": "tests/memory/test_layered_memory.py::test_p2_archive_recall_tool_in_voice_chat"
     },
     {
       "id": "email-bound-user",
@@ -137,8 +137,8 @@
     {
       "id": "cross-user-memory",
       "category": "authorization",
-      "title": "本机记忆作用域不能跨用户",
-      "target": "tests/agents/test_voice_chat.py::test_device_memory_scope_cannot_cross_users"
+      "title": "云端分层记忆按用户严格隔离且不写入检查点",
+      "target": "tests/agents/test_voice_chat.py::test_cloud_layered_memories_are_isolated_by_user_and_not_persisted_to_checkpoint"
     },
     {
       "id": "agui-forged-identity",

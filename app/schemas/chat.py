@@ -5,7 +5,6 @@ from pydantic import BaseModel, Field, SerializeAsAny
 from typing_extensions import TypedDict
 
 from app.schemas.llm import AlibabaModelName, AllModelEnum, AnthropicModelName
-from app.schemas.local_memory import LocalMemoryContext
 from app.schemas.location import DeviceLocation
 
 
@@ -43,7 +42,6 @@ class ServiceMetadata(BaseModel):
 class UserInput(BaseModel):
     """Basic user input for the agent."""
 
-    local_memory: LocalMemoryContext | None = None
     device_location: DeviceLocation | None = None
 
     message: str = Field(

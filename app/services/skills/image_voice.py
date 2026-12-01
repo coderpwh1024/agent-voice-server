@@ -42,7 +42,6 @@ from app.services.execution import progress
 from app.services.image.runtime import get_image_service
 from app.services.image.service import ImageService
 from app.services.memory.layered_store import active_layered_procedures
-from app.services.memory.local_context import device_memory
 
 logger = logging.getLogger(__name__)
 
@@ -313,20 +312,12 @@ class ImageVoiceSession:
         if operation.prompt is None:
             return _reply("请描述想生成的图像和画面内容。", "clarification")
         if operation.action == "create" and not _DIRECT_CREATE.match(normalized):
-            thread_id = values.get("thread_id")
-            local = device_memory(user_id, thread_id) if isinstance(thread_id, str) else None
-            local_review = local is not None and any(
-                item.procedure_key == "image_review_first"
-                for item in local.context.all_procedures()
-            )
-            cloud_review = local is None and any(
+            if any(
                 item.procedure_key == "image_review_first"
                 for item in active_layered_procedures(user_id, domain="image")
-            )
-            if local_review or cloud_review:
+            ):
                 logger.info(
-                    "Memory procedure applied procedure=image_review_first mode=%s response_id=%s",
-                    "local" if local_review else "cloud",
+                    "Memory procedure applied procedure=image_review_first response_id=%s",
                     config.get("metadata", {}).get("execution_response_id"),
                 )
                 return _reply(

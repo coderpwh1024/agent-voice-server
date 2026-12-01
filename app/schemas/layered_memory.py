@@ -135,15 +135,39 @@ class LayeredMemoryUpdate(BaseModel):
 
     text: NonEmptyMemoryText | None = None
     scope: ScopeName | None = None
+    subject: str | None = Field(default=None, min_length=1, max_length=80)
     aliases: list[str] | None = Field(default=None, max_length=8)
+    fact_key: MemoryFactKey | None = None
+    topic: MemoryTopic | None = None
     enabled: bool | None = None
+    requires_confirmation: bool | None = None
     intent_status: IntentStatus | None = None
     expected_revision: int | None = Field(default=None, ge=1)
+
+
+class LayeredMemoryLayerStat(BaseModel):
+    layer: MemoryLayer
+    active_count: int = Field(ge=0)
+    inactive_count: int = Field(ge=0)
+    pending_confirmation_count: int = Field(ge=0)
+    latest_updated_at: AwareDatetime | None = None
+
+
+class LayeredMemorySummary(BaseModel):
+    total_active: int = Field(ge=0)
+    total_inactive: int = Field(ge=0)
+    pending_procedures: int = Field(ge=0)
+    layers: list[LayeredMemoryLayerStat]
+    scopes: list[str]
+    reflection_enabled: bool
+    archive_recall_enabled: bool
+    vector_enabled: bool
 
 
 class LayeredMemoryList(BaseModel):
     items: list[LayeredMemoryItem]
     total: int = Field(ge=0)
+    layer_counts: dict[MemoryLayer, int] = Field(default_factory=dict)
 
 
 class LayeredMemoryLineage(BaseModel):
@@ -179,7 +203,7 @@ class LayeredMemoryRecallContext(BaseModel):
 
 
 class ArchiveRecallHit(BaseModel):
-    source_kind: Literal["episode", "digest", "superseded_fact", "chat_record", "local_reference"]
+    source_kind: Literal["episode", "digest", "superseded_fact", "chat_record"]
     source_id: str
     content: str
     scope: str | None = None

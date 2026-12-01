@@ -4,7 +4,6 @@ import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
-from uuid import uuid4
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
@@ -13,14 +12,12 @@ from langgraph.store.memory import InMemoryStore
 
 from app.core import settings
 from app.schemas.layered_memory import LayeredMemoryCreate, LayeredMemoryUpdate
-from app.schemas.local_memory import LocalMemoryContext, LocalMemoryReference
 from app.services.memory.archive_recall import (
     ArchiveRecallScope,
     archive_recall_scope,
     execute_archive_recall,
 )
 from app.services.memory.layered_store import LayeredMemoryService, reset_hot_cache
-from app.services.memory.local_context import DeviceMemory, device_memory_scope
 from app.services.memory.reflection import MemoryReflectionService
 
 agent_module = importlib.import_module("app.agents.voice_chat")
@@ -137,36 +134,41 @@ async def test_layered_store_optimistic_revision_and_logical_forget():
 
 
 @pytest.mark.asyncio
-async def test_p0_timeout_unknown_epoch_prevents_deleted_dialogue_resurrection(monkeypatch):
-    model = Mock(ainvoke=AsyncMock(return_value=AIMessage(content="收到")))
-    model.bind_tools.return_value = model
-    monkeypatch.setattr(agent_module, "get_model", lambda _, **kwargs: model)
-    graph = agent_module.voice_chat.copy()
-    graph.checkpointer = MemorySaver()
-    cfg = {"configurable": {"user_id": "alice", "thread_id": "thread-timeout"}}
-
-    # Turn 1 (epoch=0): user shares sensitive info.
-    with device_memory_scope(DeviceMemory("alice", "thread-timeout", LocalMemoryContext(epoch=0))):
-        await graph.ainvoke({"messages": [HumanMessage(content="需要遗忘的旧秘密")]}, cfg)
-
-    # Turn 2: device memory timed out after user deleted memory (epoch unknown!).
-    timeout_ctx = LocalMemoryContext(context_status="timeout", epoch_known=False)
-    with device_memory_scope(DeviceMemory("alice", "thread-timeout", timeout_ctx)):
-        await graph.ainvoke({"messages": [HumanMessage(content="我刚才说了啥")]}, cfg)
-    timeout_prompt = model.ainvoke.await_args.args[0]
-    assert "需要遗忘的旧秘密" not in str(timeout_prompt)
-
-    # Turn 3: device memory recovers with epoch=1; turn 1 secret remains excluded!
-    with device_memory_scope(DeviceMemory("alice", "thread-timeout", LocalMemoryContext(epoch=1))):
-        await graph.ainvoke({"messages": [HumanMessage(content="继续聊工作")]}, cfg)
-    recovered_prompt = model.ainvoke.await_args.args[0]
-    assert "需要遗忘的旧秘密" not in str(recovered_prompt)
-
-
-@pytest.mark.asyncio
-async def test_p0_core_and_procedure_slots_preserve_image_review_procedure(monkeypatch):
+async def test_hot_tier_procedures_survive_crowded_episodes_for_image_skill(monkeypatch):
     from app.schemas.image import ImageStatus
     from app.services.skills import image_voice
+
+    store = InMemoryStore()
+    layered = LayeredMemoryService(store)
+    for i in range(8):
+        await layered.upsert_item(
+            "7",
+            LayeredMemoryCreate(
+                layer="episodic",
+                category="episode",
+                text=f"历史事件 {i}",
+            ),
+        )
+    await layered.upsert_item(
+        "7",
+        LayeredMemoryCreate(
+            layer="core_profile",
+            category="profile",
+            fact_key="preferred_name",
+            text="称呼我小陈",
+        ),
+    )
+    await layered.upsert_item(
+        "7",
+        LayeredMemoryCreate(
+            layer="procedural",
+            category="procedure",
+            procedure_key="image_review_first",
+            procedure_domain="image",
+            text="生成图片前先看方案",
+            enabled=True,
+        ),
+    )
 
     service = Mock(create=AsyncMock())
     model = Mock(
@@ -185,6 +187,7 @@ async def test_p0_core_and_procedure_slots_preserve_image_review_procedure(monke
     )
     model.bind_tools.return_value = model
     monkeypatch.setattr(agent_module, "get_model", lambda _, **kwargs: model)
+    monkeypatch.setattr(agent_module, "get_reflection_service", lambda: None)
     monkeypatch.setattr(image_voice, "get_image_service", lambda: service)
     monkeypatch.setattr(settings, "IMAGE_SKILL_ENABLED", True)
     monkeypatch.setattr(
@@ -194,38 +197,21 @@ async def test_p0_core_and_procedure_slots_preserve_image_review_procedure(monke
     )
     graph = agent_module.voice_chat.copy()
     graph.checkpointer = MemorySaver()
+    graph.store = store
 
-    # Fill all 8 recall slots with unrelated episodes while keeping image_review_first in active_procedures!
-    full_recall = [
-        LocalMemoryReference(id=uuid4(), category="episode", text=f"历史事件 {i}") for i in range(8)
-    ]
-    ctx = LocalMemoryContext(
-        memories=full_recall,
-        core_memories=[LocalMemoryReference(id=uuid4(), category="profile", text="称呼我小陈")],
-        active_procedures=[
-            LocalMemoryReference(
-                id=uuid4(),
-                category="procedure",
-                text="生成图片前先看方案",
-                procedure_key="image_review_first",
-                procedure_domain="image",
-            )
-        ],
-    )
     cfg = {"configurable": {"user_id": "7", "authenticated_user_id": "7", "thread_id": "t-proc"}}
     msg = HumanMessage(content="帮我画一张雪山木屋的图片", id="voice-input-t1")
-    with device_memory_scope(DeviceMemory("7", "t-proc", ctx)):
-        result = await graph.ainvoke(
-            {"messages": [msg]},
-            {**cfg, "metadata": {"execution_response_id": "resp-1"}},
-        )
+    result = await graph.ainvoke(
+        {"messages": [msg]},
+        {**cfg, "metadata": {"execution_response_id": "resp-1"}},
+    )
     assert result["messages"][0].response_metadata["image_status"] == "plan_ready"
     service.create.assert_not_awaited()
     assert ImageStatus.QUEUED
 
 
 @pytest.mark.asyncio
-async def test_p2_archive_recall_enforces_local_epoch_and_searches_cloud_archive():
+async def test_p2_archive_recall_searches_cloud_archive_and_handles_missing_scope():
     store = InMemoryStore()
     service = LayeredMemoryService(store)
     await service.upsert_item(
@@ -245,9 +231,6 @@ async def test_p2_archive_recall_enforces_local_epoch_and_searches_cloud_archive
         ArchiveRecallScope(
             user_id="alice",
             thread_id="thread-now",
-            local_mode=False,
-            epoch_known=True,
-            context_start=0,
             store=store,
         )
     ):
@@ -255,20 +238,8 @@ async def test_p2_archive_recall_enforces_local_epoch_and_searches_cloud_archive
     assert found.status == "found"
     assert any("方案 B" in hit.content for hit in found.hits)
 
-    # Local mode with unknown epoch must refuse chat record lookup.
-    with archive_recall_scope(
-        ArchiveRecallScope(
-            user_id="alice",
-            thread_id="thread-local",
-            local_mode=True,
-            epoch_known=False,
-            context_start=0,
-            checkpointer=MemorySaver(),
-            local_context=LocalMemoryContext(context_status="timeout", epoch_known=False),
-        )
-    ):
-        restricted = await execute_archive_recall("旧密码", include_chat_records=True)
-    assert restricted.note and "禁止回查" in restricted.note
+    restricted = await execute_archive_recall("评审会方案", include_chat_records=True)
+    assert restricted.status == "restricted"
 
 
 @pytest.mark.asyncio

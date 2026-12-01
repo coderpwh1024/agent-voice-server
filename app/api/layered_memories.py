@@ -13,11 +13,13 @@ from app.api.dependencies import get_agent, repository
 from app.core import settings
 from app.schemas.api import ApiResponse, api_success
 from app.schemas.layered_memory import (
+    LayeredCategory,
     LayeredMemoryCreate,
     LayeredMemoryDeleteResult,
     LayeredMemoryItem,
     LayeredMemoryLineage,
     LayeredMemoryList,
+    LayeredMemorySummary,
     LayeredMemoryUpdate,
     MemoryLayer,
     MemoryUserId,
@@ -63,6 +65,9 @@ async def list_layered_memories(
     access: LayeredAccess,
     layer: MemoryLayer | None = None,
     scope: str | None = None,
+    category: LayeredCategory | None = None,
+    enabled: bool | None = None,
+    q: Annotated[str | None, Query(max_length=200)] = None,
     include_inactive: bool = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
 ) -> ApiResponse[LayeredMemoryList]:
@@ -72,10 +77,33 @@ async def list_layered_memories(
             user_id,
             layer=layer,
             scope=scope,
+            category=category,
+            enabled=enabled,
+            q=q,
             include_inactive=include_inactive,
             limit=limit,
         )
     )
+
+
+@router.get("/summary", response_model=ApiResponse[LayeredMemorySummary])
+async def layered_memory_summary(
+    access: LayeredAccess,
+) -> ApiResponse[LayeredMemorySummary]:
+    service, user_id = access
+    return api_success(await service.get_summary(user_id))
+
+
+@router.get("/{memory_id}", response_model=ApiResponse[LayeredMemoryItem])
+async def get_layered_memory(
+    memory_id: UUID,
+    access: LayeredAccess,
+) -> ApiResponse[LayeredMemoryItem]:
+    service, user_id = access
+    item = await service.get_item(user_id, memory_id)
+    if item is None or item.is_deleted:
+        raise HTTPException(404, "Layered memory not found")
+    return api_success(item)
 
 
 @router.post("", response_model=ApiResponse[LayeredMemoryItem])

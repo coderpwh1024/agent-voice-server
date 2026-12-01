@@ -82,21 +82,26 @@ def test_given_loop_limit_must_be_in_supported_range(max_edits: int) -> None:
     assert config.IMAGE_LOOP_MAX_EDITS == 5
 
 
-def test_device_memory_settings_map_independently_of_layered_memory() -> None:
+def test_nacos_rejects_removed_local_memory_section_and_maps_layered_memory() -> None:
     config = nacos.Settings(_env_file=None, USE_FAKE_MODEL=True)
+    with pytest.raises(ValueError, match="Unknown Nacos memory settings: local"):
+        nacos.apply_remote_settings(
+            config,
+            """memory:
+  local:
+    enabled: false
+""",
+        )
     nacos.apply_remote_settings(
         config,
         """memory:
-  local:
+  layered:
     enabled: false
-    extraction_timeout_seconds: 12
-    context_timeout_seconds: 2
+    search_timeout_seconds: 1.2
 """,
     )
-    assert config.LOCAL_MEMORY_ENABLED is False
-    assert config.LOCAL_MEMORY_EXTRACTION_TIMEOUT_SECONDS == 12
-    assert config.LOCAL_MEMORY_CONTEXT_TIMEOUT_SECONDS == 2
-    assert config.LAYERED_MEMORY_ENABLED is True
+    assert config.LAYERED_MEMORY_ENABLED is False
+    assert config.LAYERED_MEMORY_SEARCH_TIMEOUT_SECONDS == 1.2
 
 
 def test_voice_location_timeout_is_loaded_from_nacos() -> None:

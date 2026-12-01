@@ -15,7 +15,7 @@ cd agent-voice-server
 
 项目只运行一个主 Agent，内部实现为 `voice_chat`，对外标识为 `voice-chat`。它负责日常对话、用户长期记忆、邮件 Skill、视频 Skill、语音图像生成与编辑，以及按需加载的高德地图 MCP 查询；研究、RAG、Supervisor、GitHub MCP 及 `chatbot` 的独立实现和注册均已移除。旧 `chatbot` 请求值只在 API 边界解析到主 Agent，已有 App 无需修改 URL 或参数。
 
-支持本机记忆的 Flutter 会话使用手机端 `MEMORY.md`。App 负责筛选与落盘，服务端按需生成候选。没有本机上下文的请求走后端自建分层 Store。两端的存储、读取和遗忘边界见[会话与长期记忆](docs/ai-voice-architecture/05-memory.md)。
+所有客户端（Flutter 实时语音、HTTP、AG-UI 与 Streamlit）统一使用后端云端五层分层记忆 Store（PostgreSQL `layered_memory` 命名空间）。五层的存储、召回、后台提炼与管理边界见[会话与长期记忆](docs/ai-voice-architecture/05-memory.md)。
 
 Agent 回归评测使用固定的业务场景清单，覆盖记忆、邮件、视频、地图、权限、流式与语音交付：
 
@@ -35,8 +35,7 @@ flowchart TD
     WS --> ASR[百炼 ASR]
     ASR --> Main[voice-chat]
     HTTP --> Main
-    Main --> CloudMemory[云端分层 Store]
-    Main <-->|本机模式下交换本轮参考| AppMemory[手机 MEMORY.md]
+    Main --> CloudMemory[云端五层分层 Store]
     Main --> Search[百炼内置联网搜索]
     Main --> Email[当前用户邮件 Skill]
     Main --> Video[视频 Skill / 视频服务]
@@ -59,7 +58,7 @@ flowchart TD
 3. 召回当前用户的长期事实，将其作为不可信参考传给主模型。
 4. 主模型直接回答，按需使用百炼内置联网搜索，或加载视频 Skill / 高德地图 MCP 后执行受控操作或查询。
 5. 根回答流式发送到 UI；实时语音同时断句、合成 PCM 并下发播放。
-6. 普通云端聊天回复后调度后台分层提炼。手机本机模式由 App 接收有效输入后发起整理，独立于回答流程。
+6. 普通聊天回复后调度后台云端分层提炼，独立于回答流程。
 
 视频生成、SMTP 接受、TTS 合成与手机播放分别确认。取消语音不会撤回已提交的邮件或视频任务。
 
@@ -99,7 +98,7 @@ streamlit_app.py         开发聊天界面
 | `app/services/amap_mcp.py` | 高德官方 MCP 的鉴权、连接与资源释放 |
 | `app/services/skills/` | 邮件、视频与语音图像 Skill 的受控执行 |
 | `app/api/voice_connection.py`、`app/services/voice/` | WebSocket 会话、ASR/TTS 供应商、断句与播放协调 |
-| `app/services/memory/`、`app/core/database.py` | 自建长期记忆、手机候选提炼、PostgreSQL 检查点与 Store |
+| `app/services/memory/`、`app/core/database.py` | 云端五层长期记忆、后台提炼、档案回查、PostgreSQL 检查点与 Store |
 | `app/services/video/` | 视频生成、编辑、异步状态同步与七牛归档 |
 | `app/services/image/` | 千问图像生成与编辑、异步队列和七牛归档 |
 | `app/core/` | Settings、模型工厂、日志、模型调用指标与 Skill 定义 |
@@ -120,7 +119,7 @@ streamlit_app.py         开发聊天界面
 | 视频制作与管理 | `/videos` 现有创建、列表、详情、修改、删除接口与视频 Skill |
 | 图像工作室 | `/images` 创建、编辑、列表、详情、改名、逻辑删除与语音入口，见[图像服务](docs/image-generation.md)和[语音编辑 LOOP](docs/image-loop.md) |
 | 文件 | `/files` |
-| 长期记忆 | `/layered-memories` 管理云端分层条目；`POST /local-memories/extract` 提炼手机候选 |
+| 长期记忆 | `/layered-memories`（含 `summary`、`{memory_id}`、`lineage`、`reflect`）管理云端五层分层记忆 |
 | AG-UI | `POST /agui/run`、`POST /agui/{agent_id}/run` |
 
 保留这些接口的路径、方法、参数、默认值、响应 schema 和 operation ID。SSE、WebSocket、音频帧、输入去重、回压、插话取消、播放确认和所有权校验沿用原实现。
@@ -149,8 +148,7 @@ streamlit_app.py         开发聊天界面
 恢复查询不重放音频、不重新发送邮件、不重新生成视频，也不会自动续跑中断的模型请求。
 超过五分钟未更新的运行快照显示“结果待核实”，不能据此推断外部操作失败。
 
-云端分层记忆通过 `/layered-memories` 编辑和遗忘条目，编辑可携带 `expected_revision`。
-手机记忆在本机记忆页处理确认和写入。当前记忆管理流程见[会话与长期记忆](docs/ai-voice-architecture/05-memory.md)。
+云端五层分层记忆通过 `/layered-memories` 汇总、检索、查看详情、编辑、启用流程和遗忘条目，编辑可携带 `expected_revision`。当前记忆管理流程见[会话与长期记忆](docs/ai-voice-architecture/05-memory.md)。
 
 Flutter 客户端在助手消息中展示可折叠步骤，历史详情复用同一组件。重新连接或打开历史时
 合并持久快照，按运行 ID 和序号去重；实时文字仍由文字流更新，恢复数据不插入正在输出的
@@ -212,8 +210,8 @@ models:
 ```
 
 音色、协议、WebSocket 地址和供应商超时同样放在 `models.dashscope.realtime`；视频 API
-地址可放在 `models.dashscope.video.api_base_url`。分层记忆与本机记忆分别通过
-`memory.layered` 和 `memory.local` 配置。语音启停、会话、VAD 和唤醒规则放在 `voice`。聊天与语音的思考开关
+地址可放在 `models.dashscope.video.api_base_url`。云端五层分层记忆通过
+`memory.layered` 配置。语音启停、会话、VAD 和唤醒规则放在 `voice`。聊天与语音的思考开关
 继续使用 `models.chat.enable_thinking` 和 `voice.llm.enable_thinking`。
 
 `local` 和 `test` 的标准启动配置默认启用 Nacos。启动时先读取上述文档，再初始化模型、

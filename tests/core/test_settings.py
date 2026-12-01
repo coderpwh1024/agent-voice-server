@@ -39,14 +39,28 @@ def test_check_str_is_http():
         check_str_is_http("ftp://invalid.com")
 
 
-def test_local_memory_defaults_and_timeout_bounds():
+def test_layered_memory_defaults_and_bounds():
     settings = Settings(_env_file=None)
-    assert settings.LOCAL_MEMORY_ENABLED is True
-    assert settings.LOCAL_MEMORY_CONTEXT_TIMEOUT_SECONDS == 3
-    assert settings.LOCAL_MEMORY_EXTRACTION_TIMEOUT_SECONDS == 20
+    assert not hasattr(settings, "LOCAL_MEMORY_ENABLED")
+    assert settings.LAYERED_MEMORY_ENABLED is True
+    assert settings.LAYERED_MEMORY_SEARCH_TIMEOUT_SECONDS == 0.8
+    assert settings.LAYERED_MEMORY_MAX_CONTEXT_CHARS == 3000
+    assert settings.LAYERED_MEMORY_HOT_CACHE_TTL_SECONDS == 60.0
+    assert settings.LAYERED_MEMORY_VECTOR_ENABLED is False
+    assert settings.LAYERED_MEMORY_EMBEDDING_DIMS == 1024
+    assert settings.LAYERED_MEMORY_ARCHIVE_RECALL_ENABLED is True
+    assert settings.LAYERED_MEMORY_ARCHIVE_TIMEOUT_SECONDS == 3.0
+    assert settings.LAYERED_MEMORY_REFLECTION_ENABLED is True
+    assert settings.LAYERED_MEMORY_REFLECTION_DEBOUNCE_SECONDS == 8.0
+    assert settings.LAYERED_MEMORY_REFLECTION_TIMEOUT_SECONDS == 20.0
     for fields in [
-        {"LOCAL_MEMORY_CONTEXT_TIMEOUT_SECONDS": 0},
-        {"LOCAL_MEMORY_EXTRACTION_TIMEOUT_SECONDS": 0},
+        {"LAYERED_MEMORY_SEARCH_TIMEOUT_SECONDS": 0},
+        {"LAYERED_MEMORY_MAX_CONTEXT_CHARS": 100},
+        {"LAYERED_MEMORY_HOT_CACHE_TTL_SECONDS": 0.5},
+        {"LAYERED_MEMORY_EMBEDDING_DIMS": 0},
+        {"LAYERED_MEMORY_ARCHIVE_TIMEOUT_SECONDS": 0.1},
+        {"LAYERED_MEMORY_REFLECTION_DEBOUNCE_SECONDS": 0.1},
+        {"LAYERED_MEMORY_REFLECTION_TIMEOUT_SECONDS": 0.5},
     ]:
         with pytest.raises(ValidationError):
             Settings(_env_file=None, **fields)
