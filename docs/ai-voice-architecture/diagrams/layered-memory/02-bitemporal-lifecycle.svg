@@ -1,0 +1,307 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720">
+  <defs>
+    <filter id="shadow">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#0F172A" flood-opacity="0.08"/>
+    </filter>
+    <linearGradient id="headerBlue" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#EFF6FF"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <linearGradient id="headerTeal" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F0FDFA"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <linearGradient id="headerPurple" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#F5F3FF"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <linearGradient id="headerIndigo" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#EEF2FF"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <linearGradient id="titleBadge" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E3A8A"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#0D9488"/>
+    </marker>
+    <marker id="arrowRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#DC2626"/>
+    </marker>
+    <marker id="arrowIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#2563EB"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect x="0" y="0" width="1200" height="720" rx="16" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.5"/>
+
+  <!-- Top Header -->
+  <g transform="translate(24, 18)">
+    <rect x="0" y="4" width="44" height="44" rx="10" fill="url(#titleBadge)"/>
+    <!-- Database + Clock Icon -->
+    <path d="M12 17c0-2.2 4.5-4 10-4s10 1.8 10 4v14c0 2.2-4.5 4-10 4s-10-1.8-10-4V17zm0 0c0 2.2 4.5 4 10 4s10-1.8 10-4m-20 7c0 2.2 4.5 4 10 4s10-1.8 10-4" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/>
+    <text x="58" y="24" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="21" font-weight="700" fill="#0F172A">物理存储模型、双时态版本链与跨层沉淀机制</text>
+    <text x="58" y="46" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="12.5" font-weight="400" fill="#64748B">PostgreSQL store JSONB 28字段契约 · 强化 / 替代 / 逻辑遗忘 / 情景聚合摘要</text>
+
+    <!-- Top-right Legend Pills -->
+    <rect x="852" y="10" width="96" height="28" rx="14" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1"/>
+    <circle cx="868" cy="24" r="4" fill="#6D28D9"/>
+    <text x="878" y="28" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" font-weight="600" fill="#475569">历史替代链</text>
+
+    <rect x="956" y="10" width="96" height="28" rx="14" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
+    <circle cx="972" cy="24" r="4" fill="#0D9488"/>
+    <text x="982" y="28" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" font-weight="600" fill="#0F766E">当前活跃态</text>
+
+    <rect x="1060" y="10" width="92" height="28" rx="14" fill="#FEF2F2" stroke="#FECACA" stroke-width="1"/>
+    <circle cx="1076" cy="24" r="4" fill="#DC2626"/>
+    <text x="1086" y="28" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" font-weight="600" fill="#B91C1C">逻辑遗忘态</text>
+  </g>
+
+  <!-- ===================================================================== -->
+  <!-- TOP-LEFT AREA (x=24, y=88, w=420, h=380): PostgreSQL Physical Storage  -->
+  <!-- ===================================================================== -->
+  <g>
+    <rect x="24" y="88" width="420" height="380" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" filter="url(#shadow)"/>
+    <rect x="25" y="89" width="418" height="40" rx="11" fill="url(#headerBlue)"/>
+    <line x1="24" y1="129" x2="444" y2="129" stroke="#E2E8F0" stroke-width="1"/>
+
+    <!-- DB Cylinder Icon -->
+    <path d="M40 103c0-1.9 3.6-3.5 8-3.5s8 1.6 8 3.5v11c0 1.9-3.6 3.5-8 3.5s-8-1.6-8-3.5v-11zm0 0c0 1.9 3.6 3.5 8 3.5s8-1.6 8-3.5m-16 5.5c0 1.9 3.6 3.5 8 3.5s8-1.6 8-3.5" fill="none" stroke="#1E3A8A" stroke-width="1.6"/>
+    <text x="64" y="114" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="14.5" font-weight="700" fill="#1E3A8A">PostgreSQL 物理落库</text>
+    <rect x="330" y="98" width="100" height="22" rx="11" fill="#DBEAFE"/>
+    <text x="380" y="113" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" font-weight="600" fill="#1E40AF">JSONB 28字段</text>
+
+    <!-- store Table PK Box -->
+    <rect x="36" y="136" width="396" height="44" rx="8" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
+    <text x="48" y="154" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" font-weight="700" fill="#1E3A8A">store 表 · PK(prefix, key)</text>
+    <text x="48" y="172" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#334155">prefix="layered_memory.alice.entities" · key=UUID</text>
+
+    <!-- JSONB 5 Field Groups Container -->
+    <rect x="36" y="186" width="396" height="214" rx="8" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="48" y="203" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="700" fill="#0F172A">value (JSONB · LayeredMemoryItem 28字段)</text>
+
+    <!-- Group 1: 身份正文 -->
+    <rect x="44" y="210" width="380" height="33" rx="6" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
+    <rect x="50" y="216" width="74" height="21" rx="4" fill="#0D9488"/>
+    <text x="87" y="230" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" font-weight="600" fill="#FFFFFF">① 身份正文</text>
+    <text x="132" y="230" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#0F172A">user_id / layer / category / scope / text</text>
+
+    <!-- Group 2: 检索标签 -->
+    <rect x="44" y="247" width="380" height="33" rx="6" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
+    <rect x="50" y="253" width="74" height="21" rx="4" fill="#2563EB"/>
+    <text x="87" y="267" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" font-weight="600" fill="#FFFFFF">② 检索标签</text>
+    <text x="132" y="267" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#0F172A">subject / aliases(≤8) / fact_key / topic</text>
+
+    <!-- Group 3: 流程控制 -->
+    <rect x="44" y="284" width="380" height="35" rx="6" fill="#FFFBEB" stroke="#FDE68A" stroke-width="1"/>
+    <rect x="50" y="291" width="74" height="21" rx="4" fill="#D97706"/>
+    <text x="87" y="305" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" font-weight="600" fill="#FFFFFF">③ 流程控制</text>
+    <text x="132" y="299" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" fill="#0F172A">procedure_key / domain / enabled /</text>
+    <text x="132" y="313" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" fill="#0F172A">requires_confirmation</text>
+
+    <!-- Group 4: 来源双时态 -->
+    <rect x="44" y="323" width="380" height="35" rx="6" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
+    <rect x="50" y="330" width="84" height="21" rx="4" fill="#7C3AED"/>
+    <text x="92" y="344" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" font-weight="600" fill="#FFFFFF">④ 来源双时态</text>
+    <text x="142" y="338" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" fill="#0F172A">evidence / attribution / event_at /</text>
+    <text x="142" y="352" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" fill="#0F172A">valid_from / valid_to</text>
+
+    <!-- Group 5: 信任版本 -->
+    <rect x="44" y="362" width="380" height="34" rx="6" fill="#FEF2F2" stroke="#FECACA" stroke-width="1"/>
+    <rect x="50" y="368" width="74" height="21" rx="4" fill="#DC2626"/>
+    <text x="87" y="382" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" font-weight="600" fill="#FFFFFF">⑤ 信任版本</text>
+    <text x="132" y="376" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10" fill="#0F172A">confidence / reinforcement_count / revision /</text>
+    <text x="132" y="389" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10" fill="#0F172A">superseded_by / is_deleted</text>
+
+    <!-- Bottom Dashed Box: store_vectors -->
+    <rect x="36" y="406" width="396" height="52" rx="8" fill="#F8FAFC" stroke="#64748B" stroke-width="1.3" stroke-dasharray="5 3"/>
+    <!-- Magnifier Vector Icon -->
+    <path d="M55 424a6 6 0 1 0 0 12 6 6 0 0 0 0-12zm4.5 10.5l4 4" fill="none" stroke="#475569" stroke-width="1.6" stroke-linecap="round"/>
+    <text x="72" y="427" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" font-weight="700" fill="#1E293B">store_vectors (可选 pgvector 1024d)</text>
+    <text x="72" y="446" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#475569">余弦距离 · 索引 text / subject / aliases</text>
+  </g>
+
+  <!-- ===================================================================== -->
+  <!-- TOP-RIGHT AREA (x=476, y=88, w=700, h=380): Bitemporal Evolution Case -->
+  <!-- ===================================================================== -->
+  <g>
+    <rect x="476" y="88" width="700" height="380" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" filter="url(#shadow)"/>
+    <rect x="477" y="89" width="698" height="40" rx="11" fill="url(#headerTeal)"/>
+    <line x1="476" y1="129" x2="1176" y2="129" stroke="#E2E8F0" stroke-width="1"/>
+
+    <!-- Clock Icon -->
+    <path d="M498 100a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 4v5l3.5 2" fill="none" stroke="#0F766E" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="515" y="114" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="14.5" font-weight="700" fill="#0F172A">双时态演进实景案例</text>
+
+    <!-- Code Tag Pill -->
+    <rect x="664" y="98" width="236" height="22" rx="6" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1"/>
+    <text x="782" y="113" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" font-weight="600" fill="#334155">fact_key="home_city", scope="personal"</text>
+
+    <!-- Reinforce Self-Loop Arrow Above Node 2 (centered at x=829) -->
+    <path d="M 793 224 C 779 184, 879 184, 865 224" fill="none" stroke="#0D9488" stroke-width="2" marker-end="url(#arrowTeal)"/>
+    <rect x="719" y="146" width="220" height="38" rx="8" fill="#F0FDFA" stroke="#5EEAD4" stroke-width="1.2"/>
+    <text x="829" y="162" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" font-weight="700" fill="#0F766E">同内容复现 → Reinforce 强化</text>
+    <text x="829" y="177" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" fill="#0D9488">(count + 1, max 置信度)</text>
+
+    <!-- Node 1 (x=492, y=224, w=162, h=164): SUPERSEDED -->
+    <rect x="492" y="224" width="162" height="164" rx="10" fill="#F8FAFC" stroke="#C4B5FD" stroke-width="1.5"/>
+    <rect x="504" y="236" width="94" height="20" rx="10" fill="#EDE9FE"/>
+    <text x="551" y="250" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10" font-weight="700" fill="#6D28D9">SUPERSEDED</text>
+    <text x="573" y="280" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="14" font-weight="700" fill="#334155">v1 · 住在杭州</text>
+    <line x1="504" y1="292" x2="642" y2="292" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="506" y="312" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#475569">valid_from: T1</text>
+    <text x="506" y="331" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#475569">valid_to: T2</text>
+    <text x="506" y="352" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" font-weight="600" fill="#6D28D9">superseded_by → v2</text>
+    <text x="506" y="370" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" fill="#64748B">revision = 2</text>
+
+    <!-- Node 1 Bottom Note Box -->
+    <rect x="492" y="398" width="162" height="50" rx="8" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
+    <text x="573" y="418" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" font-weight="600" fill="#5B21B6">默认召回跳过</text>
+    <text x="573" y="436" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" fill="#6D28D9">/lineage 与档案可见</text>
+
+    <!-- Arrow 1: Node 1 -> Node 2 (gap 654..746, w=92) -->
+    <line x1="654" y1="318" x2="742" y2="318" stroke="#2563EB" stroke-width="2" marker-end="url(#arrowIndigo)"/>
+    <rect x="657" y="268" width="86" height="36" rx="6" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
+    <text x="700" y="283" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10" font-weight="700" fill="#1E40AF">同身份变更</text>
+    <text x="700" y="297" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="9.5" font-weight="600" fill="#2563EB">→ Supersede</text>
+
+    <!-- Node 2 (x=746, y=224, w=166, h=164): ACTIVE -->
+    <rect x="746" y="224" width="166" height="164" rx="10" fill="#F0FDFA" stroke="#0D9488" stroke-width="2"/>
+    <rect x="758" y="236" width="64" height="20" rx="10" fill="#0D9488"/>
+    <text x="790" y="250" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10" font-weight="700" fill="#FFFFFF">ACTIVE</text>
+    <text x="829" y="280" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="14" font-weight="700" fill="#0F172A">v2 · 已搬到上海</text>
+    <line x1="758" y1="292" x2="900" y2="292" stroke="#99F6E4" stroke-width="1"/>
+    <text x="760" y="312" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#0F766E">valid_from: T2</text>
+    <text x="760" y="331" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#0F766E">valid_to: NULL</text>
+    <text x="760" y="352" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" font-weight="600" fill="#0F172A">count: 1→2 · rev: 1→2</text>
+    <text x="760" y="370" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" fill="#0D9488">热缓存与默认检索命中</text>
+
+    <!-- Arrow 2: Node 2 -> Node 3 (gap 912..1016, w=104) -->
+    <line x1="912" y1="318" x2="1012" y2="318" stroke="#DC2626" stroke-width="2" marker-end="url(#arrowRed)"/>
+    <rect x="915" y="268" width="98" height="36" rx="6" fill="#FEF2F2" stroke="#FECACA" stroke-width="1"/>
+    <text x="964" y="283" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10" font-weight="700" fill="#B91C1C">DELETE →</text>
+    <text x="964" y="297" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="9.5" font-weight="600" fill="#DC2626">Logical Forget</text>
+
+    <!-- Node 3 (x=1016, y=224, w=144, h=164): DELETED -->
+    <rect x="1016" y="224" width="144" height="164" rx="10" fill="#FEF2F2" stroke="#F87171" stroke-width="1.6" stroke-dasharray="5 3"/>
+    <rect x="1028" y="236" width="70" height="20" rx="10" fill="#FEE2E2"/>
+    <text x="1063" y="250" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10" font-weight="700" fill="#B91C1C">DELETED</text>
+    <text x="1088" y="280" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="14" font-weight="700" fill="#991B1B">已遗忘态</text>
+    <line x1="1028" y1="292" x2="1148" y2="292" stroke="#FECACA" stroke-width="1"/>
+    <text x="1028" y="312" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" font-weight="600" fill="#991B1B">is_deleted = True</text>
+    <text x="1028" y="331" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" fill="#B91C1C">valid_to = T3</text>
+    <text x="1028" y="352" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" font-weight="600" fill="#DC2626">立即失效热缓存</text>
+    <text x="1028" y="370" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" font-weight="600" fill="#DC2626">API 返回 404</text>
+
+    <!-- Timeline Footnote Bar under Node 2 & Node 3 -->
+    <rect x="746" y="398" width="414" height="50" rx="8" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="762" y="418" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" font-weight="700" fill="#334155">双时态闭环 (valid_from / valid_to + revision)：</text>
+    <text x="762" y="436" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" fill="#64748B">T1 创建 v1  ──▶  T2 替代闭环 v1→v2  ──▶  T3 逻辑遗忘并清理热层</text>
+  </g>
+
+  <!-- ===================================================================== -->
+  <!-- BOTTOM-LEFT MODULE (x=24, y=486, w=564, h=210): Identity Rules        -->
+  <!-- ===================================================================== -->
+  <g>
+    <rect x="24" y="486" width="564" height="210" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" filter="url(#shadow)"/>
+    <rect x="25" y="487" width="562" height="38" rx="11" fill="url(#headerIndigo)"/>
+    <line x1="24" y1="525" x2="588" y2="525" stroke="#E2E8F0" stroke-width="1"/>
+
+    <!-- Shield Vector Icon -->
+    <path d="M46 497l7 3v5c0 4.2-3 7.8-7 9-4-1.2-7-4.8-7-9v-5l7-3z" fill="none" stroke="#1E3A8A" stroke-width="1.6" stroke-linejoin="round"/>
+    <text x="62" y="511" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="14" font-weight="700" fill="#1E3A8A">4 条同身份判定规则 (upsert_item)</text>
+    <rect x="444" y="495" width="130" height="22" rx="11" fill="#DBEAFE"/>
+    <text x="509" y="510" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" font-weight="600" fill="#1E40AF">匹配则强化或替代</text>
+
+    <!-- Rule 1 -->
+    <rect x="40" y="535" width="532" height="33" rx="6" fill="#FFFBEB" stroke="#FDE68A" stroke-width="1"/>
+    <rect x="48" y="541" width="224" height="21" rx="4" fill="#D97706"/>
+    <text x="160" y="555" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" font-weight="600" fill="#FFFFFF">procedural</text>
+    <line x1="280" y1="551" x2="314" y2="551" stroke="#D97706" stroke-width="1.6" marker-end="url(#arrowSlate)"/>
+    <text x="328" y="556" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" font-weight="600" fill="#0F172A">相同 procedure_key</text>
+
+    <!-- Rule 2 -->
+    <rect x="40" y="574" width="532" height="33" rx="6" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1"/>
+    <rect x="48" y="580" width="224" height="21" rx="4" fill="#2563EB"/>
+    <text x="160" y="594" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" font-weight="600" fill="#FFFFFF">core_profile / semantic_entity</text>
+    <line x1="280" y1="590" x2="314" y2="590" stroke="#2563EB" stroke-width="1.6" marker-end="url(#arrowSlate)"/>
+    <text x="328" y="595" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" font-weight="600" fill="#0F172A">fact_key + scope + subject</text>
+
+    <!-- Rule 3 -->
+    <rect x="40" y="613" width="532" height="33" rx="6" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
+    <rect x="48" y="619" width="224" height="21" rx="4" fill="#7C3AED"/>
+    <text x="160" y="633" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" font-weight="600" fill="#FFFFFF">digest</text>
+    <line x1="280" y1="629" x2="314" y2="629" stroke="#7C3AED" stroke-width="1.6" marker-end="url(#arrowSlate)"/>
+    <text x="328" y="634" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" font-weight="600" fill="#0F172A">scope + subject + topic</text>
+
+    <!-- Rule 4 -->
+    <rect x="40" y="652" width="532" height="33" rx="6" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
+    <rect x="48" y="658" width="224" height="21" rx="4" fill="#0D9488"/>
+    <text x="160" y="672" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" font-weight="600" fill="#FFFFFF">兜底 (含 episodic)</text>
+    <line x1="280" y1="668" x2="314" y2="668" stroke="#0D9488" stroke-width="1.6" marker-end="url(#arrowSlate)"/>
+    <text x="328" y="673" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="12" font-weight="600" fill="#0F172A">相同 text + scope</text>
+  </g>
+
+  <!-- ===================================================================== -->
+  <!-- BOTTOM-RIGHT MODULE (x=612, y=486, w=564, h=210): Digest Consolidation -->
+  <!-- ===================================================================== -->
+  <g>
+    <rect x="612" y="486" width="564" height="210" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" filter="url(#shadow)"/>
+    <rect x="613" y="487" width="562" height="38" rx="11" fill="url(#headerPurple)"/>
+    <line x1="612" y1="525" x2="1176" y2="525" stroke="#E2E8F0" stroke-width="1"/>
+
+    <!-- Layers/Funnel Vector Icon -->
+    <path d="M628 498l9-4 9 4-9 4-9-4zm0 5l9 4 9-4m-18 5l9 4 9-4" fill="none" stroke="#5B21B6" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="654" y="511" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="14" font-weight="700" fill="#5B21B6">情景 → 摘要跨层沉淀 (_consolidate_digests)</text>
+    <rect x="1062" y="495" width="100" height="22" rx="11" fill="#EDE9FE"/>
+    <text x="1112" y="510" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" font-weight="600" fill="#6D28D9">跨层自动聚合</text>
+
+    <!-- Step 1 (x=628, w=124) -->
+    <rect x="628" y="544" width="124" height="98" rx="8" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1.2"/>
+    <rect x="640" y="553" width="54" height="18" rx="9" fill="#0D9488"/>
+    <text x="667" y="566" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="9.5" font-weight="700" fill="#FFFFFF">STEP 1</text>
+    <text x="690" y="590" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" font-weight="600" fill="#0F172A">同 (scope, topic)</text>
+    <text x="690" y="610" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#0F766E">活跃 episodic</text>
+    <text x="690" y="628" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="700" fill="#0F766E">≥ 5 条</text>
+
+    <!-- Arrow 1->2 -->
+    <line x1="752" y1="593" x2="766" y2="593" stroke="#475569" stroke-width="1.8" marker-end="url(#arrowSlate)"/>
+
+    <!-- Step 2 (x=768, w=96) -->
+    <rect x="768" y="544" width="96" height="98" rx="8" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.2"/>
+    <rect x="780" y="553" width="54" height="18" rx="9" fill="#2563EB"/>
+    <text x="807" y="566" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="9.5" font-weight="700" fill="#FFFFFF">STEP 2</text>
+    <text x="816" y="594" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="700" fill="#1E3A8A">取最近</text>
+    <text x="816" y="614" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="700" fill="#2563EB">≤ 12 条</text>
+
+    <!-- Arrow 2->3 -->
+    <line x1="864" y1="593" x2="878" y2="593" stroke="#475569" stroke-width="1.8" marker-end="url(#arrowSlate)"/>
+
+    <!-- Step 3 (x=880, w=152) -->
+    <rect x="880" y="544" width="152" height="98" rx="8" fill="#FFFBEB" stroke="#FDE68A" stroke-width="1.2"/>
+    <rect x="892" y="553" width="54" height="18" rx="9" fill="#D97706"/>
+    <text x="919" y="566" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="9.5" font-weight="700" fill="#FFFFFF">STEP 3</text>
+    <text x="956" y="590" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="700" fill="#92400E">LLM 压缩</text>
+    <text x="956" y="610" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" fill="#B45309">≤ 300字</text>
+    <text x="956" y="628" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="10.5" font-weight="600" fill="#0F172A">分 planned / completed</text>
+
+    <!-- Arrow 3->4 -->
+    <line x1="1032" y1="593" x2="1046" y2="593" stroke="#475569" stroke-width="1.8" marker-end="url(#arrowSlate)"/>
+
+    <!-- Step 4 (x=1048, w=112) -->
+    <rect x="1048" y="544" width="112" height="98" rx="8" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1.2"/>
+    <rect x="1060" y="553" width="54" height="18" rx="9" fill="#7C3AED"/>
+    <text x="1087" y="566" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="9.5" font-weight="700" fill="#FFFFFF">STEP 4</text>
+    <text x="1104" y="594" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11.5" font-weight="700" fill="#5B21B6">upsert digest</text>
+    <text x="1104" y="614" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#6D28D9">(替代旧摘要)</text>
+
+    <!-- Bottom Summary Bar -->
+    <rect x="628" y="654" width="532" height="28" rx="6" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="894" y="672" text-anchor="middle" font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif" font-size="11" fill="#475569">沉淀效果：保留原始情景明细，同时以 (scope, subject, topic) 唯一键持续演进阶段摘要</text>
+  </g>
+</svg>
