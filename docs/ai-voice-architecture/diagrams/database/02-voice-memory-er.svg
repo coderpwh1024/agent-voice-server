@@ -1,0 +1,386 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1535" viewBox="0 0 1800 1535" role="img" aria-labelledby="title desc">
+<title id="title">语音、会话与长短期记忆字段关系图</title>
+<desc id="desc">展示四张语音及权限表、四张短期检查点表和四张 Store 表的字段。实线指向数据库外键目标，虚线指向应用或框架关联字段。</desc>
+<style>.sans{font-family:PingFang SC,Noto Sans SC,Microsoft YaHei,Arial,sans-serif}.mono{font-family:Menlo,Consolas,monospace}.mixed{font-family:Menlo,PingFang SC,Noto Sans SC,monospace}</style>
+<defs>
+<pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M24 0H0V24" fill="none" stroke="#E5EDF7" stroke-width="1"/></pattern>
+<marker id="arrow_logical" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L9,5 L0,10 Z" fill="#647B9B"/></marker>
+<marker id="arrow_checkpoint" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L9,5 L0,10 Z" fill="#7C3AB8"/></marker>
+<marker id="arrow_store" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L9,5 L0,10 Z" fill="#13796D"/></marker>
+<marker id="arrow_fk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L9,5 L0,10 Z" fill="#B83D23"/></marker>
+</defs>
+<rect x="0" y="0" width="1800" height="1535" rx="0" fill="#F5F8FC" stroke="none" stroke-width="0"/>
+<rect x="0" y="0" width="1800" height="1535" rx="0" fill="url(#grid)" stroke="none" stroke-width="0"/>
+<text x="60" y="53" fill="#142B4B" font-size="30" font-weight="700" class="sans" text-anchor="start">语音、会话与长短期记忆</text>
+<text x="61" y="85" fill="#516684" font-size="16" font-weight="500" class="sans" text-anchor="start">PostgreSQL 字段关系图 · LangGraph PostgreSQL 3.1.1</text>
+<text x="1721" y="53" fill="#516684" font-size="16" font-weight="600" class="sans" text-anchor="end">12 张表 · 2 个外键关系</text>
+<rect x="118" y="111" width="360" height="43" rx="8" fill="#ECF3FF" stroke="#DCE9FF" stroke-width="1"/>
+<text x="132" y="138" fill="#1E40AF" font-size="17" font-weight="700" class="sans" text-anchor="start">语音与线程权限</text>
+<rect x="690" y="111" width="410" height="43" rx="8" fill="#F5F0FF" stroke="#EDE3FF" stroke-width="1"/>
+<text x="704" y="138" fill="#5B21B6" font-size="17" font-weight="700" class="sans" text-anchor="start">短期检查点</text>
+<rect x="1295" y="111" width="423" height="43" rx="8" fill="#ECF9F5" stroke="#D5F3EC" stroke-width="1"/>
+<text x="1309" y="138" fill="#08665D" font-size="17" font-weight="700" class="sans" text-anchor="start">长期记忆与执行快照</text>
+<g id="entity_app_users">
+<rect x="118" y="175" width="360" height="91" rx="12" fill="#DCE6F0" stroke="none" stroke-width="0"/>
+<rect x="118" y="172" width="360" height="91" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.8"/>
+<rect x="118" y="172" width="360" height="56" rx="11" fill="#475569" stroke="none" stroke-width="0"/>
+<rect x="119" y="214" width="358" height="14" rx="0" fill="#475569" stroke="none" stroke-width="0"/>
+<text x="132" y="196" fill="#FFFFFF" font-size="16" font-weight="700" class="mono" text-anchor="start">app_users</text>
+<text x="132" y="216" fill="#FFFFFF" font-size="13" font-weight="500" class="sans" text-anchor="start">账户表 · 这里只显示身份关联字段</text>
+<rect x="128" y="233" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="153" y="245" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK</text>
+<text x="187" y="246" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">id</text>
+<text x="466" y="246" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">BIGINT</text>
+</g>
+<g id="entity_app_thread_owners">
+<rect x="118" y="333" width="360" height="143" rx="12" fill="#DCE6F0" stroke="none" stroke-width="0"/>
+<rect x="118" y="330" width="360" height="143" rx="12" fill="#FFFFFF" stroke="#DCE9FF" stroke-width="1.8"/>
+<rect x="118" y="330" width="360" height="56" rx="11" fill="#1E40AF" stroke="none" stroke-width="0"/>
+<rect x="119" y="372" width="358" height="14" rx="0" fill="#1E40AF" stroke="none" stroke-width="0"/>
+<text x="132" y="354" fill="#FFFFFF" font-size="16" font-weight="700" class="mono" text-anchor="start">app_thread_owners</text>
+<text x="132" y="374" fill="#FFFFFF" font-size="13" font-weight="500" class="sans" text-anchor="start">线程归属</text>
+<rect x="128" y="391" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="153" y="403" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK</text>
+<text x="187" y="404" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">thread_id</text>
+<text x="466" y="404" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="119" y="412" width="358" height="26" rx="0" fill="#ECF3FF" stroke="none" stroke-width="0"/>
+<text x="187" y="430" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">user_id</text>
+<text x="466" y="430" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<text x="187" y="456" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">agent_id</text>
+<text x="466" y="456" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+</g>
+<g id="entity_app_runs">
+<rect x="118" y="551" width="360" height="169" rx="12" fill="#DCE6F0" stroke="none" stroke-width="0"/>
+<rect x="118" y="548" width="360" height="169" rx="12" fill="#FFFFFF" stroke="#DCE9FF" stroke-width="1.8"/>
+<rect x="118" y="548" width="360" height="56" rx="11" fill="#1E40AF" stroke="none" stroke-width="0"/>
+<rect x="119" y="590" width="358" height="14" rx="0" fill="#1E40AF" stroke="none" stroke-width="0"/>
+<text x="132" y="572" fill="#FFFFFF" font-size="16" font-weight="700" class="mono" text-anchor="start">app_runs</text>
+<text x="132" y="592" fill="#FFFFFF" font-size="13" font-weight="500" class="sans" text-anchor="start">运行归属</text>
+<rect x="128" y="609" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="153" y="621" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK</text>
+<text x="187" y="622" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">run_id</text>
+<text x="466" y="622" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="119" y="630" width="358" height="26" rx="0" fill="#ECF3FF" stroke="none" stroke-width="0"/>
+<text x="187" y="648" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">user_id</text>
+<text x="466" y="648" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<text x="187" y="674" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">thread_id</text>
+<text x="466" y="674" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="119" y="682" width="358" height="26" rx="0" fill="#ECF3FF" stroke="none" stroke-width="0"/>
+<text x="187" y="700" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">created_at</text>
+<text x="466" y="700" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TIMESTAMPTZ</text>
+</g>
+<g id="entity_voice_sessions">
+<rect x="118" y="751" width="360" height="195" rx="12" fill="#DCE6F0" stroke="none" stroke-width="0"/>
+<rect x="118" y="748" width="360" height="195" rx="12" fill="#FFFFFF" stroke="#DCE9FF" stroke-width="1.8"/>
+<rect x="118" y="748" width="360" height="56" rx="11" fill="#1E40AF" stroke="none" stroke-width="0"/>
+<rect x="119" y="790" width="358" height="14" rx="0" fill="#1E40AF" stroke="none" stroke-width="0"/>
+<text x="132" y="772" fill="#FFFFFF" font-size="16" font-weight="700" class="mono" text-anchor="start">voice_sessions</text>
+<text x="132" y="792" fill="#FFFFFF" font-size="13" font-weight="500" class="sans" text-anchor="start">WebSocket 语音会话</text>
+<rect x="128" y="809" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="153" y="821" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK</text>
+<text x="187" y="822" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">session_id</text>
+<text x="466" y="822" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">UUID</text>
+<rect x="119" y="830" width="358" height="26" rx="0" fill="#ECF3FF" stroke="none" stroke-width="0"/>
+<text x="187" y="848" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">user_id</text>
+<text x="466" y="848" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<text x="187" y="874" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">thread_id</text>
+<text x="466" y="874" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="119" y="882" width="358" height="26" rx="0" fill="#ECF3FF" stroke="none" stroke-width="0"/>
+<text x="187" y="900" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">expires_at</text>
+<text x="466" y="900" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TIMESTAMPTZ</text>
+<text x="187" y="926" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">data</text>
+<text x="466" y="926" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">JSONB</text>
+</g>
+<g id="entity_voice_turns">
+<rect x="118" y="967" width="360" height="247" rx="12" fill="#DCE6F0" stroke="none" stroke-width="0"/>
+<rect x="118" y="964" width="360" height="247" rx="12" fill="#FFFFFF" stroke="#DCE9FF" stroke-width="1.8"/>
+<rect x="118" y="964" width="360" height="56" rx="11" fill="#1E40AF" stroke="none" stroke-width="0"/>
+<rect x="119" y="1006" width="358" height="14" rx="0" fill="#1E40AF" stroke="none" stroke-width="0"/>
+<text x="132" y="988" fill="#FFFFFF" font-size="16" font-weight="700" class="mono" text-anchor="start">voice_turns</text>
+<text x="132" y="1008" fill="#FFFFFF" font-size="13" font-weight="500" class="sans" text-anchor="start">语音输入、回应与播放状态</text>
+<rect x="128" y="1025" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="153" y="1037" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK</text>
+<text x="187" y="1038" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">turn_id</text>
+<text x="466" y="1038" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">UUID</text>
+<rect x="119" y="1046" width="358" height="26" rx="0" fill="#ECF3FF" stroke="none" stroke-width="0"/>
+<rect x="128" y="1051" width="50" height="16" rx="4" fill="#DCFCE7" stroke="none" stroke-width="0"/>
+<text x="153" y="1063" fill="#166534" font-size="10" font-weight="700" class="mono" text-anchor="middle">FK</text>
+<text x="187" y="1064" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">session_id</text>
+<text x="466" y="1064" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">UUID</text>
+<text x="187" y="1090" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">thread_id</text>
+<text x="466" y="1090" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="119" y="1098" width="358" height="26" rx="0" fill="#ECF3FF" stroke="none" stroke-width="0"/>
+<rect x="128" y="1103" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="153" y="1115" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">UK</text>
+<text x="187" y="1116" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">input_id</text>
+<text x="466" y="1116" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<text x="187" y="1142" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">created_at</text>
+<text x="466" y="1142" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TIMESTAMPTZ</text>
+<rect x="119" y="1150" width="358" height="26" rx="0" fill="#ECF3FF" stroke="none" stroke-width="0"/>
+<text x="187" y="1168" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">data</text>
+<text x="466" y="1168" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">JSONB</text>
+<rect x="119" y="1176" width="358" height="26" rx="0" fill="#ECF3FF" stroke="none" stroke-width="0"/>
+<rect x="128" y="1181" width="50" height="16" rx="4" fill="#E2E8F0" stroke="none" stroke-width="0"/>
+<text x="153" y="1193" fill="#475569" font-size="10" font-weight="700" class="mono" text-anchor="middle">JSON</text>
+<text x="187" y="1194" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">data.run_id</text>
+<text x="466" y="1194" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+</g>
+<g id="entity_checkpoints">
+<rect x="690" y="333" width="410" height="351" rx="12" fill="#DCE6F0" stroke="none" stroke-width="0"/>
+<rect x="690" y="330" width="410" height="351" rx="12" fill="#FFFFFF" stroke="#EDE3FF" stroke-width="1.8"/>
+<rect x="690" y="330" width="410" height="56" rx="11" fill="#5B21B6" stroke="none" stroke-width="0"/>
+<rect x="691" y="372" width="408" height="14" rx="0" fill="#5B21B6" stroke="none" stroke-width="0"/>
+<text x="704" y="354" fill="#FFFFFF" font-size="16" font-weight="700" class="mono" text-anchor="start">checkpoints</text>
+<text x="704" y="374" fill="#FFFFFF" font-size="13" font-weight="500" class="sans" text-anchor="start">线程状态、父快照与运行元数据</text>
+<rect x="700" y="391" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="725" y="403" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK1</text>
+<text x="759" y="404" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">thread_id</text>
+<text x="1088" y="404" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="691" y="412" width="408" height="26" rx="0" fill="#F5F0FF" stroke="none" stroke-width="0"/>
+<rect x="700" y="417" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="725" y="429" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK2</text>
+<text x="759" y="430" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">checkpoint_ns</text>
+<text x="1088" y="430" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="700" y="443" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="725" y="455" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK3</text>
+<text x="759" y="456" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">checkpoint_id</text>
+<text x="1088" y="456" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="691" y="464" width="408" height="26" rx="0" fill="#F5F0FF" stroke="none" stroke-width="0"/>
+<text x="759" y="482" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">parent_checkpoint_id</text>
+<text x="1088" y="482" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<text x="759" y="508" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">type</text>
+<text x="1088" y="508" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="691" y="516" width="408" height="26" rx="0" fill="#F5F0FF" stroke="none" stroke-width="0"/>
+<text x="759" y="534" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">checkpoint</text>
+<text x="1088" y="534" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">JSONB</text>
+<rect x="691" y="542" width="408" height="26" rx="0" fill="#F5F0FF" stroke="none" stroke-width="0"/>
+<rect x="700" y="547" width="50" height="16" rx="4" fill="#E2E8F0" stroke="none" stroke-width="0"/>
+<text x="725" y="559" fill="#475569" font-size="10" font-weight="700" class="mono" text-anchor="middle">JSON</text>
+<text x="759" y="560" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">checkpoint.channel_versions 的键</text>
+<text x="1088" y="560" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="691" y="568" width="408" height="26" rx="0" fill="#F5F0FF" stroke="none" stroke-width="0"/>
+<rect x="700" y="573" width="50" height="16" rx="4" fill="#E2E8F0" stroke="none" stroke-width="0"/>
+<text x="725" y="585" fill="#475569" font-size="10" font-weight="700" class="mono" text-anchor="middle">JSON</text>
+<text x="759" y="586" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">checkpoint.channel_versions 的值</text>
+<text x="1088" y="586" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<text x="759" y="612" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">metadata</text>
+<text x="1088" y="612" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">JSONB</text>
+<rect x="691" y="620" width="408" height="26" rx="0" fill="#F5F0FF" stroke="none" stroke-width="0"/>
+<rect x="700" y="625" width="50" height="16" rx="4" fill="#E2E8F0" stroke="none" stroke-width="0"/>
+<text x="725" y="637" fill="#475569" font-size="10" font-weight="700" class="mono" text-anchor="middle">JSON</text>
+<text x="759" y="638" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">metadata.user_id</text>
+<text x="1088" y="638" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="691" y="646" width="408" height="26" rx="0" fill="#F5F0FF" stroke="none" stroke-width="0"/>
+<rect x="700" y="651" width="50" height="16" rx="4" fill="#E2E8F0" stroke="none" stroke-width="0"/>
+<text x="725" y="663" fill="#475569" font-size="10" font-weight="700" class="mono" text-anchor="middle">JSON</text>
+<text x="759" y="664" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">metadata.agent_id</text>
+<text x="1088" y="664" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+</g>
+<g id="entity_checkpoint_writes">
+<rect x="690" y="730" width="410" height="299" rx="12" fill="#DCE6F0" stroke="none" stroke-width="0"/>
+<rect x="690" y="727" width="410" height="299" rx="12" fill="#FFFFFF" stroke="#EDE3FF" stroke-width="1.8"/>
+<rect x="690" y="727" width="410" height="56" rx="11" fill="#5B21B6" stroke="none" stroke-width="0"/>
+<rect x="691" y="769" width="408" height="14" rx="0" fill="#5B21B6" stroke="none" stroke-width="0"/>
+<text x="704" y="751" fill="#FFFFFF" font-size="16" font-weight="700" class="mono" text-anchor="start">checkpoint_writes</text>
+<text x="704" y="771" fill="#FFFFFF" font-size="13" font-weight="500" class="sans" text-anchor="start">图任务待处理写入</text>
+<rect x="700" y="788" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="725" y="800" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK1</text>
+<text x="759" y="801" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">thread_id</text>
+<text x="1088" y="801" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="691" y="809" width="408" height="26" rx="0" fill="#F5F0FF" stroke="none" stroke-width="0"/>
+<rect x="700" y="814" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="725" y="826" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK2</text>
+<text x="759" y="827" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">checkpoint_ns</text>
+<text x="1088" y="827" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="700" y="840" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="725" y="852" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK3</text>
+<text x="759" y="853" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">checkpoint_id</text>
+<text x="1088" y="853" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="691" y="861" width="408" height="26" rx="0" fill="#F5F0FF" stroke="none" stroke-width="0"/>
+<rect x="700" y="866" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="725" y="878" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK4</text>
+<text x="759" y="879" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">task_id</text>
+<text x="1088" y="879" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="700" y="892" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="725" y="904" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK5</text>
+<text x="759" y="905" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">idx</text>
+<text x="1088" y="905" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">INTEGER</text>
+<rect x="691" y="913" width="408" height="26" rx="0" fill="#F5F0FF" stroke="none" stroke-width="0"/>
+<text x="759" y="931" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">channel</text>
+<text x="1088" y="931" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<text x="759" y="957" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">type</text>
+<text x="1088" y="957" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="691" y="965" width="408" height="26" rx="0" fill="#F5F0FF" stroke="none" stroke-width="0"/>
+<text x="759" y="983" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">blob</text>
+<text x="1088" y="983" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">BYTEA</text>
+<text x="759" y="1009" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">task_path</text>
+<text x="1088" y="1009" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+</g>
+<g id="entity_checkpoint_blobs">
+<rect x="690" y="1085" width="410" height="221" rx="12" fill="#DCE6F0" stroke="none" stroke-width="0"/>
+<rect x="690" y="1082" width="410" height="221" rx="12" fill="#FFFFFF" stroke="#EDE3FF" stroke-width="1.8"/>
+<rect x="690" y="1082" width="410" height="56" rx="11" fill="#5B21B6" stroke="none" stroke-width="0"/>
+<rect x="691" y="1124" width="408" height="14" rx="0" fill="#5B21B6" stroke="none" stroke-width="0"/>
+<text x="704" y="1106" fill="#FFFFFF" font-size="16" font-weight="700" class="mono" text-anchor="start">checkpoint_blobs</text>
+<text x="704" y="1126" fill="#FFFFFF" font-size="13" font-weight="500" class="sans" text-anchor="start">版本化通道状态 · 复杂对象序列化</text>
+<rect x="700" y="1143" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="725" y="1155" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK1</text>
+<text x="759" y="1156" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">thread_id</text>
+<text x="1088" y="1156" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="691" y="1164" width="408" height="26" rx="0" fill="#F5F0FF" stroke="none" stroke-width="0"/>
+<rect x="700" y="1169" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="725" y="1181" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK2</text>
+<text x="759" y="1182" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">checkpoint_ns</text>
+<text x="1088" y="1182" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="700" y="1195" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="725" y="1207" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK3</text>
+<text x="759" y="1208" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">channel</text>
+<text x="1088" y="1208" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="691" y="1216" width="408" height="26" rx="0" fill="#F5F0FF" stroke="none" stroke-width="0"/>
+<rect x="700" y="1221" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="725" y="1233" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK4</text>
+<text x="759" y="1234" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">version</text>
+<text x="1088" y="1234" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<text x="759" y="1260" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">type</text>
+<text x="1088" y="1260" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="691" y="1268" width="408" height="26" rx="0" fill="#F5F0FF" stroke="none" stroke-width="0"/>
+<text x="759" y="1286" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">blob</text>
+<text x="1088" y="1286" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">BYTEA</text>
+</g>
+<g id="entity_store">
+<rect x="1295" y="333" width="423" height="299" rx="12" fill="#DCE6F0" stroke="none" stroke-width="0"/>
+<rect x="1295" y="330" width="423" height="299" rx="12" fill="#FFFFFF" stroke="#D5F3EC" stroke-width="1.8"/>
+<rect x="1295" y="330" width="423" height="56" rx="11" fill="#08665D" stroke="none" stroke-width="0"/>
+<rect x="1296" y="372" width="421" height="14" rx="0" fill="#08665D" stroke="none" stroke-width="0"/>
+<text x="1309" y="354" fill="#FFFFFF" font-size="16" font-weight="700" class="mono" text-anchor="start">store</text>
+<text x="1309" y="374" fill="#FFFFFF" font-size="13" font-weight="500" class="sans" text-anchor="start">五层长期记忆和运行快照共用</text>
+<rect x="1305" y="391" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="1330" y="403" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK1</text>
+<text x="1364" y="404" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">prefix</text>
+<text x="1706" y="404" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="1296" y="412" width="421" height="26" rx="0" fill="#ECF9F5" stroke="none" stroke-width="0"/>
+<rect x="1305" y="417" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="1330" y="429" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK2</text>
+<text x="1364" y="430" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">key</text>
+<text x="1706" y="430" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<text x="1364" y="456" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">value</text>
+<text x="1706" y="456" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">JSONB</text>
+<rect x="1296" y="464" width="421" height="26" rx="0" fill="#ECF9F5" stroke="none" stroke-width="0"/>
+<rect x="1305" y="469" width="50" height="16" rx="4" fill="#E2E8F0" stroke="none" stroke-width="0"/>
+<text x="1330" y="481" fill="#475569" font-size="10" font-weight="700" class="mono" text-anchor="middle">JSON</text>
+<text x="1364" y="482" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">value.source_thread_id</text>
+<text x="1706" y="482" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="1296" y="490" width="421" height="26" rx="0" fill="#ECF9F5" stroke="none" stroke-width="0"/>
+<rect x="1305" y="495" width="50" height="16" rx="4" fill="#E2E8F0" stroke="none" stroke-width="0"/>
+<text x="1330" y="507" fill="#475569" font-size="10" font-weight="700" class="mono" text-anchor="middle">JSON</text>
+<text x="1364" y="508" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">value.superseded_by</text>
+<text x="1706" y="508" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">UUID</text>
+<rect x="1296" y="516" width="421" height="26" rx="0" fill="#ECF9F5" stroke="none" stroke-width="0"/>
+<text x="1364" y="534" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">created_at</text>
+<text x="1706" y="534" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TIMESTAMPTZ</text>
+<text x="1364" y="560" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">updated_at</text>
+<text x="1706" y="560" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TIMESTAMPTZ</text>
+<rect x="1296" y="568" width="421" height="26" rx="0" fill="#ECF9F5" stroke="none" stroke-width="0"/>
+<text x="1364" y="586" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">expires_at</text>
+<text x="1706" y="586" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TIMESTAMPTZ</text>
+<text x="1364" y="612" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">ttl_minutes</text>
+<text x="1706" y="612" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">INTEGER</text>
+</g>
+<g id="entity_store_vectors">
+<rect x="1295" y="759" width="423" height="221" rx="12" fill="#DCE6F0" stroke="none" stroke-width="0"/>
+<rect x="1295" y="756" width="423" height="221" rx="12" fill="#FFFFFF" stroke="#D5F3EC" stroke-width="1.8"/>
+<rect x="1295" y="756" width="423" height="56" rx="11" fill="#08665D" stroke="none" stroke-width="0"/>
+<rect x="1296" y="798" width="421" height="14" rx="0" fill="#08665D" stroke="none" stroke-width="0"/>
+<text x="1309" y="780" fill="#FFFFFF" font-size="16" font-weight="700" class="mono" text-anchor="start">store_vectors</text>
+<text x="1309" y="800" fill="#FFFFFF" font-size="13" font-weight="500" class="sans" text-anchor="start">可选 · pgvector 索引</text>
+<rect x="1305" y="817" width="50" height="16" rx="4" fill="#DCFCE7" stroke="none" stroke-width="0"/>
+<text x="1330" y="829" fill="#166534" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK1+FK</text>
+<text x="1364" y="830" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">prefix</text>
+<text x="1706" y="830" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="1296" y="838" width="421" height="26" rx="0" fill="#ECF9F5" stroke="none" stroke-width="0"/>
+<rect x="1305" y="843" width="50" height="16" rx="4" fill="#DCFCE7" stroke="none" stroke-width="0"/>
+<text x="1330" y="855" fill="#166534" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK2+FK</text>
+<text x="1364" y="856" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">key</text>
+<text x="1706" y="856" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="1305" y="869" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="1330" y="881" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK3</text>
+<text x="1364" y="882" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">field_name</text>
+<text x="1706" y="882" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TEXT</text>
+<rect x="1296" y="890" width="421" height="26" rx="0" fill="#ECF9F5" stroke="none" stroke-width="0"/>
+<text x="1364" y="908" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">embedding</text>
+<text x="1706" y="908" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">vector(dims)</text>
+<text x="1364" y="934" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">created_at</text>
+<text x="1706" y="934" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TIMESTAMPTZ</text>
+<rect x="1296" y="942" width="421" height="26" rx="0" fill="#ECF9F5" stroke="none" stroke-width="0"/>
+<text x="1364" y="960" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">updated_at</text>
+<text x="1706" y="960" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">TIMESTAMPTZ</text>
+</g>
+<g id="entity_checkpoint_migrations">
+<rect x="1295" y="1047" width="423" height="91" rx="12" fill="#DCE6F0" stroke="none" stroke-width="0"/>
+<rect x="1295" y="1044" width="423" height="91" rx="12" fill="#FFFFFF" stroke="#EDE3FF" stroke-width="1.8"/>
+<rect x="1295" y="1044" width="423" height="56" rx="11" fill="#5B21B6" stroke="none" stroke-width="0"/>
+<rect x="1296" y="1086" width="421" height="14" rx="0" fill="#5B21B6" stroke="none" stroke-width="0"/>
+<text x="1309" y="1068" fill="#FFFFFF" font-size="16" font-weight="700" class="mono" text-anchor="start">checkpoint_migrations</text>
+<text x="1309" y="1088" fill="#FFFFFF" font-size="13" font-weight="500" class="sans" text-anchor="start">独立记录 Saver 迁移序号</text>
+<rect x="1305" y="1105" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="1330" y="1117" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK</text>
+<text x="1364" y="1118" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">v</text>
+<text x="1706" y="1118" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">INTEGER</text>
+</g>
+<g id="entity_store_migrations">
+<rect x="1295" y="1158" width="423" height="91" rx="12" fill="#DCE6F0" stroke="none" stroke-width="0"/>
+<rect x="1295" y="1155" width="423" height="91" rx="12" fill="#FFFFFF" stroke="#D5F3EC" stroke-width="1.8"/>
+<rect x="1295" y="1155" width="423" height="56" rx="11" fill="#08665D" stroke="none" stroke-width="0"/>
+<rect x="1296" y="1197" width="421" height="14" rx="0" fill="#08665D" stroke="none" stroke-width="0"/>
+<text x="1309" y="1179" fill="#FFFFFF" font-size="16" font-weight="700" class="mono" text-anchor="start">store_migrations</text>
+<text x="1309" y="1199" fill="#FFFFFF" font-size="13" font-weight="500" class="sans" text-anchor="start">独立记录基础 Store 迁移序号</text>
+<rect x="1305" y="1216" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="1330" y="1228" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK</text>
+<text x="1364" y="1229" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">v</text>
+<text x="1706" y="1229" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">INTEGER</text>
+</g>
+<g id="entity_vector_migrations">
+<rect x="1295" y="1269" width="423" height="91" rx="12" fill="#DCE6F0" stroke="none" stroke-width="0"/>
+<rect x="1295" y="1266" width="423" height="91" rx="12" fill="#FFFFFF" stroke="#D5F3EC" stroke-width="1.8"/>
+<rect x="1295" y="1266" width="423" height="56" rx="11" fill="#08665D" stroke="none" stroke-width="0"/>
+<rect x="1296" y="1308" width="421" height="14" rx="0" fill="#08665D" stroke="none" stroke-width="0"/>
+<text x="1309" y="1290" fill="#FFFFFF" font-size="16" font-weight="700" class="mono" text-anchor="start">vector_migrations</text>
+<text x="1309" y="1310" fill="#FFFFFF" font-size="13" font-weight="500" class="sans" text-anchor="start">可选 · 独立记录向量迁移序号</text>
+<rect x="1305" y="1327" width="50" height="16" rx="4" fill="#FEF3C7" stroke="none" stroke-width="0"/>
+<text x="1330" y="1339" fill="#92400E" font-size="10" font-weight="700" class="mono" text-anchor="middle">PK</text>
+<text x="1364" y="1340" fill="#172B4D" font-size="12" font-weight="600" class="mixed" text-anchor="start">v</text>
+<text x="1706" y="1340" fill="#475569" font-size="11" font-weight="500" class="mono" text-anchor="end">INTEGER</text>
+</g>
+<g id="owner_user"><polyline points="118,425 110,425 79,425 79,241 110,241 118,241" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="118,425 110,425 79,425 79,241 110,241 118,241" fill="none" stroke="#647B9B" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_logical)"/><circle cx="118" cy="425" r="3.2" fill="#FFFFFF" stroke="#647B9B" stroke-width="1.5"/></g>
+<g id="run_owner_thread"><polyline points="118,669 110,669 94,669 94,392 110,392 118,392" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="118,669 110,669 94,669 94,392 110,392 118,392" fill="none" stroke="#647B9B" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_logical)"/><circle cx="118" cy="669" r="3.2" fill="#FFFFFF" stroke="#647B9B" stroke-width="1.5"/></g>
+<g id="session_owner_thread"><polyline points="118,869 110,869 73,869 73,399 110,399 118,399" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="118,869 110,869 73,869 73,399 110,399 118,399" fill="none" stroke="#647B9B" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_logical)"/><circle cx="118" cy="869" r="3.2" fill="#FFFFFF" stroke="#647B9B" stroke-width="1.5"/></g>
+<g id="turn_owner_thread"><polyline points="118,1085 110,1085 52,1085 52,406 110,406 118,406" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="118,1085 110,1085 52,1085 52,406 110,406 118,406" fill="none" stroke="#647B9B" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_logical)"/><circle cx="118" cy="1085" r="3.2" fill="#FFFFFF" stroke="#647B9B" stroke-width="1.5"/></g>
+<g id="turn_session_fk"><polyline points="478,1059 486,1059 521,1059 521,817 486,817 478,817" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="478,1059 486,1059 521,1059 521,817 486,817 478,817" fill="none" stroke="#B83D23" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arrow_fk)"/><circle cx="478" cy="1059" r="3.2" fill="#FFFFFF" stroke="#B83D23" stroke-width="1.5"/></g>
+<g id="turn_run"><polyline points="478,1189 486,1189 544,1189 544,617 486,617 478,617" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="478,1189 486,1189 544,1189 544,617 486,617 478,617" fill="none" stroke="#647B9B" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_logical)"/><circle cx="478" cy="1189" r="3.2" fill="#FFFFFF" stroke="#647B9B" stroke-width="1.5"/></g>
+<g id="checkpoint_owner_thread"><polyline points="690,392 682,392 642,392 642,399 486,399 478,399" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="690,392 682,392 642,392 642,399 486,399 478,399" fill="none" stroke="#647B9B" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_logical)"/><circle cx="690" cy="392" r="3.2" fill="#FFFFFF" stroke="#647B9B" stroke-width="1.5"/></g>
+<g id="checkpoint_owner_user"><polyline points="690,633 682,633 603,633 603,425 486,425 478,425" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="690,633 682,633 603,633 603,425 486,425 478,425" fill="none" stroke="#647B9B" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_logical)"/><circle cx="690" cy="633" r="3.2" fill="#FFFFFF" stroke="#647B9B" stroke-width="1.5"/></g>
+<g id="checkpoint_owner_agent"><polyline points="690,659 682,659 582,659 582,451 486,451 478,451" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="690,659 682,659 582,659 582,451 486,451 478,451" fill="none" stroke="#647B9B" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_logical)"/><circle cx="690" cy="659" r="3.2" fill="#FFFFFF" stroke="#647B9B" stroke-width="1.5"/></g>
+<g id="checkpoint_parent"><polyline points="690,477 682,477 666,477 666,444 682,444 690,444" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="690,477 682,477 666,477 666,444 682,444 690,444" fill="none" stroke="#7C3AB8" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_checkpoint)"/><circle cx="690" cy="477" r="3.2" fill="#FFFFFF" stroke="#7C3AB8" stroke-width="1.5"/></g>
+<g id="writes_thread_id"><polyline points="690,796 682,796 625,796 625,405 682,405 690,405" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="690,796 682,796 625,796 625,405 682,405 690,405" fill="none" stroke="#7C3AB8" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_checkpoint)"/><circle cx="690" cy="796" r="3.2" fill="#FFFFFF" stroke="#7C3AB8" stroke-width="1.5"/></g>
+<g id="writes_checkpoint_ns"><polyline points="690,822 682,822 639,822 639,431 682,431 690,431" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="690,822 682,822 639,822 639,431 682,431 690,431" fill="none" stroke="#7C3AB8" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_checkpoint)"/><circle cx="690" cy="822" r="3.2" fill="#FFFFFF" stroke="#7C3AB8" stroke-width="1.5"/></g>
+<g id="writes_checkpoint_id"><polyline points="690,848 682,848 653,848 653,457 682,457 690,457" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="690,848 682,848 653,848 653,457 682,457 690,457" fill="none" stroke="#7C3AB8" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_checkpoint)"/><circle cx="690" cy="848" r="3.2" fill="#FFFFFF" stroke="#7C3AB8" stroke-width="1.5"/></g>
+<g id="blob_thread_id"><polyline points="1100,394 1108,394 1162,394 1162,1151 1108,1151 1100,1151" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="1100,394 1108,394 1162,394 1162,1151 1108,1151 1100,1151" fill="none" stroke="#7C3AB8" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_checkpoint)"/><circle cx="1100" cy="394" r="3.2" fill="#FFFFFF" stroke="#7C3AB8" stroke-width="1.5"/></g>
+<g id="blob_checkpoint_ns"><polyline points="1100,425 1108,425 1150,425 1150,1177 1108,1177 1100,1177" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="1100,425 1108,425 1150,425 1150,1177 1108,1177 1100,1177" fill="none" stroke="#7C3AB8" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_checkpoint)"/><circle cx="1100" cy="425" r="3.2" fill="#FFFFFF" stroke="#7C3AB8" stroke-width="1.5"/></g>
+<g id="blob_channel"><polyline points="1100,555 1108,555 1138,555 1138,1203 1108,1203 1100,1203" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="1100,555 1108,555 1138,555 1138,1203 1108,1203 1100,1203" fill="none" stroke="#7C3AB8" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_checkpoint)"/><circle cx="1100" cy="555" r="3.2" fill="#FFFFFF" stroke="#7C3AB8" stroke-width="1.5"/></g>
+<g id="blob_version"><polyline points="1100,581 1108,581 1126,581 1126,1229 1108,1229 1100,1229" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="1100,581 1108,581 1126,581 1126,1229 1108,1229 1100,1229" fill="none" stroke="#7C3AB8" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_checkpoint)"/><circle cx="1100" cy="581" r="3.2" fill="#FFFFFF" stroke="#7C3AB8" stroke-width="1.5"/></g>
+<g id="memory_source"><polyline points="1295,477 1287,477 1208,477 1208,405 1108,405 1100,405" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="1295,477 1287,477 1208,477 1208,405 1108,405 1100,405" fill="none" stroke="#13796D" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_store)"/><circle cx="1295" cy="477" r="3.2" fill="#FFFFFF" stroke="#13796D" stroke-width="1.5"/></g>
+<g id="memory_superseded"><polyline points="1718,503 1726,503 1751,503 1751,419 1726,419 1718,419" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="1718,503 1726,503 1751,503 1751,419 1726,419 1718,419" fill="none" stroke="#13796D" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_store)"/><circle cx="1718" cy="503" r="3.2" fill="#FFFFFF" stroke="#13796D" stroke-width="1.5"/></g>
+<g id="vector_prefix_fk"><polyline points="1295,825 1287,825 1253,825 1253,405 1287,405 1295,405" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="1295,825 1287,825 1253,825 1253,405 1287,405 1295,405" fill="none" stroke="#B83D23" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arrow_fk)"/><circle cx="1295" cy="825" r="3.2" fill="#FFFFFF" stroke="#B83D23" stroke-width="1.5"/></g>
+<g id="vector_key_fk"><polyline points="1295,851 1287,851 1269,851 1269,431 1287,431 1295,431" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="1295,851 1287,851 1269,851 1269,431 1287,431 1295,431" fill="none" stroke="#B83D23" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arrow_fk)"/><circle cx="1295" cy="851" r="3.2" fill="#FFFFFF" stroke="#B83D23" stroke-width="1.5"/></g>
+<g id="execution_run"><polyline points="1718,431 1726,431 1776,431 1776,280 567,280 567,624 486,624 478,624" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linejoin="round"/><polyline points="1718,431 1726,431 1776,431 1776,280 567,280 567,624 486,624 478,624" fill="none" stroke="#13796D" stroke-width="1.8" stroke-dasharray="6 4" stroke-linejoin="round" marker-end="url(#arrow_store)"/><circle cx="1718" cy="431" r="3.2" fill="#FFFFFF" stroke="#13796D" stroke-width="1.5"/></g>
+<rect x="61" y="1391" width="1657" height="114" rx="11" fill="#FFFFFF" stroke="#D8E3F1" stroke-width="1.2"/>
+<line x1="85" y1="1418" x2="125" y2="1418" stroke="#B83D23" stroke-width="2.5"/>
+<path d="M123 1413L133 1418L123 1423Z" fill="#B83D23"/>
+<text x="144" y="1423" fill="#942E1A" font-size="14" font-weight="700" class="sans" text-anchor="start">数据库外键</text>
+<path d="M300 1418H340" stroke="#647B9B" stroke-width="2" stroke-dasharray="6 4"/>
+<path d="M338 1413L348 1418L338 1423Z" fill="#647B9B"/>
+<text x="359" y="1423" fill="#47617F" font-size="14" font-weight="700" class="sans" text-anchor="start">应用或框架关联</text>
+<text x="582" y="1423" fill="#475569" font-size="13" font-weight="500" class="sans" text-anchor="start">PK  主键       FK  外键       UK  联合唯一的一部分       JSON  JSONB 内部字段</text>
+<text x="85" y="1453" fill="#475569" font-size="14" font-weight="500" class="sans" text-anchor="start">联合键按同一组箭头匹配。语音轮次的联合唯一键是 (session_id, input_id)。可选向量表的复合外键为 (prefix, key)，物理删除时级联。</text>
+<text x="85" y="1481" fill="#475569" font-size="14" font-weight="500" class="sans" text-anchor="start">顶部绿色虚线 仅 execution 前缀的 store.key 对应 app_runs.run_id。其余绿色虚线表示记忆来源线程及同一用户、同一层的替代指针。</text>
+</svg>

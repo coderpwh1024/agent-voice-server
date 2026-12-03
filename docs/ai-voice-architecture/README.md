@@ -7,6 +7,7 @@
 - [图像、视频与邮件业务流程](04-media-and-email.md)
 - [会话与长期记忆](05-memory.md)
 - [大模型的分层记忆：五层架构、存取与检索深度解析](06-layered-memory-deep-dive.md)
+- [数据库表设计与字段关系图](database/README.md)
 
 本文对应后端 `8bcff3c`、Flutter App `069a5ca`，配置观察范围为 2026-11-25 本机 Nacos `public / DEFAULT_GROUP`。代码路径描述当前实现，生产部署的启用项、版本和容量由目标环境决定。
 
