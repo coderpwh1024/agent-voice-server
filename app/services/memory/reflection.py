@@ -203,7 +203,10 @@ class MemoryReflectionService:
                 for item in existing.items
                 if item.layer in {"core_profile", "semantic_entity", "procedural"}
             ][:20]
-            model = get_model(model_name or settings.DEFAULT_MODEL, enable_thinking=False)
+            resolved_model = model_name or settings.DEFAULT_MODEL
+            if resolved_model is None:
+                raise ValueError("No default model configured")
+            model = get_model(resolved_model, enable_thinking=False)
             structured = (
                 model.with_structured_output(ReflectionProposalBatch, method="function_calling")
                 if isinstance(model, BaseChatOpenAI)
@@ -378,7 +381,10 @@ class MemoryReflectionService:
             if len(matching) < 5:
                 continue
             try:
-                model = get_model(model_name or settings.DEFAULT_MODEL, enable_thinking=False)
+                resolved_model = model_name or settings.DEFAULT_MODEL
+                if resolved_model is None:
+                    raise ValueError("No default model configured")
+                model = get_model(resolved_model, enable_thinking=False)
                 async with asyncio.timeout(settings.LAYERED_MEMORY_REFLECTION_TIMEOUT_SECONDS):
                     summary = await model.with_config(tags=["skip_stream"], callbacks=[]).ainvoke(
                         [

@@ -1,10 +1,10 @@
 from datetime import date, datetime
 from typing import Any, Literal, NotRequired
 
-from pydantic import BaseModel, Field, SerializeAsAny
+from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
-from app.schemas.llm import AlibabaModelName, AllModelEnum, AnthropicModelName
+from app.schemas.llm import AnthropicModelName, ModelName
 from app.schemas.location import DeviceLocation
 
 
@@ -27,14 +27,14 @@ class ServiceMetadata(BaseModel):
     agents: list[AgentInfo] = Field(
         description="List of available agents.",
     )
-    models: list[AllModelEnum] = Field(
+    models: list[ModelName] = Field(
         description="List of available LLMs.",
     )
     default_agent: str = Field(
         description="Default agent used when none is specified.",
         examples=["research-assistant"],
     )
-    default_model: AllModelEnum = Field(
+    default_model: ModelName = Field(
         description="Default model used when none is specified.",
     )
 
@@ -48,11 +48,11 @@ class UserInput(BaseModel):
         description="User input to the agent.",
         examples=["What is the weather in Tokyo?"],
     )
-    model: SerializeAsAny[AllModelEnum] | None = Field(
+    model: ModelName | None = Field(
         title="Model",
         description="LLM Model to use for the agent. Defaults to the default model set in the settings of the service.",
         default=None,
-        examples=[AlibabaModelName.QWEN_38_MAX, AnthropicModelName.HAIKU_45],
+        examples=[AnthropicModelName.HAIKU_45],
     )
     thread_id: str | None = Field(
         description="Thread ID to persist and continue a multi-turn conversation.",

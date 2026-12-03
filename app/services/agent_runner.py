@@ -2,11 +2,13 @@
 
 import inspect
 import logging
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from langchain_core.messages import (
     AIMessage,
@@ -53,19 +55,72 @@ async def thread_guard(repo: VoiceRepository | None, thread_id: str):
         yield
 
 
+_DELIVERY_CACHE_THREADS = 2048
+_synced_delivery_by_saver: WeakKeyDictionary[Any, OrderedDict[str, set[str]]] = WeakKeyDictionary()
+_fallback_synced_delivery: OrderedDict[str, set[str]] = OrderedDict()
+
+
+def reset_delivery_context_cache() -> None:
+    _synced_delivery_by_saver.clear()
+    _fallback_synced_delivery.clear()
+
+
+def _synced_delivery_ids(saver: Any, thread_id: str) -> set[str]:
+    if saver is None:
+        return set()
+    try:
+        cache = _synced_delivery_by_saver.get(saver)
+        if cache is None:
+            cache = OrderedDict()
+            _synced_delivery_by_saver[saver] = cache
+    except TypeError:
+        cache = _fallback_synced_delivery
+    ids = cache.get(thread_id)
+    if ids is None:
+        ids = set()
+        cache[thread_id] = ids
+        if len(cache) > _DELIVERY_CACHE_THREADS:
+            cache.popitem(last=False)
+    else:
+        cache.move_to_end(thread_id)
+    return ids
+
+
+def _needs_delivery_note(turn: Any, synced_ids: set[str]) -> bool:
+    if turn.execution_status == "cancelled" and f"voice-input-{turn.turn_id}" not in synced_ids:
+        return True
+    return f"voice-delivery-{turn.response_id}" not in synced_ids
+
+
 async def delivery_context(repo: VoiceRepository, agent: Any, thread_id: str) -> list:
+    if inspect.iscoroutinefunction(getattr(type(repo), "interrupted_turns", None)):
+        interrupted_turns = await repo.interrupted_turns(thread_id)
+    else:
+        interrupted_turns = [
+            turn
+            for turn in await repo.turns(thread_id)
+            if turn.interrupted and turn.execution_status != "running"
+        ]
+    if not interrupted_turns:
+        return []
     saver = getattr(agent, "checkpointer", None)
+    synced_ids = _synced_delivery_ids(saver, thread_id)
+    pending_turns = [turn for turn in interrupted_turns if _needs_delivery_note(turn, synced_ids)]
+    if not pending_turns:
+        return []
     checkpoint = (
         await saver.aget_tuple(RunnableConfig(configurable={"thread_id": thread_id}))
         if saver
         else None
     )
     existing = messages_from_checkpoint(checkpoint.checkpoint) if checkpoint else []
-    ids = {m.id for m in existing}
+    ids = {m.id for m in existing if m.id}
+    if saver is not None:
+        synced_ids.update(
+            msg_id for msg_id in ids if msg_id.startswith(("voice-input-", "voice-delivery-"))
+        )
     messages: list[BaseMessage] = []
-    for turn in await repo.turns(thread_id):
-        if not turn.interrupted or turn.execution_status == "running":
-            continue
+    for turn in pending_turns:
         input_id = f"voice-input-{turn.turn_id}"
         if turn.execution_status == "cancelled" and input_id not in ids:
             messages.append(HumanMessage(content=turn.input_text, id=input_id))
@@ -85,6 +140,13 @@ async def delivery_context(repo: VoiceRepository, agent: Any, thread_id: str) ->
                     additional_kwargs={"voice_delivery": True},
                 )
             )
+    if messages:
+        logger.info(
+            "Delivery context attached interrupted_turns=%d pending_turns=%d notes=%d",
+            len(interrupted_turns),
+            len(pending_turns),
+            len(messages),
+        )
     return messages
 
 

@@ -17,7 +17,7 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
-from app.schemas.llm import AllModelEnum
+from app.schemas.llm import ModelName
 from app.schemas.location import DeviceLocation
 
 PROTOCOL_VERSION = 1
@@ -58,7 +58,7 @@ class VoiceSessionInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     agent_id: str = Field(default="chatbot", min_length=1, max_length=100)
     memory_mode: Literal["cloud"] = "cloud"
-    model: AllModelEnum | None = None
+    model: ModelName | None = None
     thread_id: str | None = Field(default=None, min_length=1, max_length=128)
     user_id: str | None = Field(default=None, min_length=1, max_length=128)
     voice: str | None = Field(default=None, min_length=1, max_length=100)
@@ -124,7 +124,7 @@ class VoiceTranscriptReview(BaseModel):
 class VoiceSession(BaseModel):
     agent_id: str = "chatbot"
     memory_mode: Literal["cloud"] = "cloud"
-    model: AllModelEnum | None = None
+    model: ModelName | None = None
     voice: str
     language: Literal["zh", "en", "auto"] = "zh"
     turn_detection: Literal["server_vad", "manual"] = "server_vad"

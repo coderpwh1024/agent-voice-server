@@ -27,7 +27,8 @@ EMOJI_PATTERN = re.compile(
 
 class SpeechText:
     FIRST_CHUNK_CHARS = 24
-    FIRST_CHUNK_DELAY = 0.18
+    FIRST_COMMA_MIN_CHARS = 8
+    FIRST_CHUNK_DELAY = 0.12
     CHUNK_DELAY = 0.4
 
     def __init__(self, max_chars: int = 160):
@@ -39,20 +40,31 @@ class SpeechText:
     def feed(self, text: str, *, final: bool = False, flush: bool = False) -> list[str]:
         self.buffer += text
         result = []
+        pending_flush = flush
         while self.buffer:
             limit = self.max_chars if self.started else min(self.max_chars, self.FIRST_CHUNK_CHARS)
+            min_clause = 12 if self.started else self.FIRST_COMMA_MIN_CHARS
             boundaries = [
                 match
-                for match in re.finditer(r"[。！？!?；;\n]|[，,：:]\s*", self.buffer)
+                for match in re.finditer(r"[。！？!?；;～\n]|[，,：:]\s*", self.buffer)
                 if match.end() <= limit
-                and (match.end() >= 12 or final or match.group()[0] in "。！？!?\n")
+                and (match.end() >= min_clause or final or match.group()[0] in "。！？!?～\n")
             ]
             boundary = boundaries[-1 if self.started else 0] if boundaries else None
+            if boundary is None and pending_flush and not final:
+                flush_boundaries = [
+                    match
+                    for match in re.finditer(r"[。！？!?；;～\n]|[，,：:]\s*", self.buffer)
+                    if match.end() <= limit
+                    and self._clean_text(self.buffer[: match.end()], in_code=self.in_code)[0]
+                ]
+                if flush_boundaries:
+                    boundary = flush_boundaries[-1]
             if boundary:
                 cut = boundary.end()
             elif len(self.buffer) >= limit:
                 cut = limit
-            elif final or flush:
+            elif final or pending_flush:
                 cut = len(self.buffer)
             else:
                 break
@@ -60,6 +72,10 @@ class SpeechText:
                 fence = re.search(r"(?<!`)`{1,2}$", self.buffer[:cut])
                 if fence and (cut == len(self.buffer) or self.buffer[cut] == "`"):
                     cut = fence.start()
+                if boundary is None:
+                    opening = re.search(r"[“‘《（(\[]+$", self.buffer[:cut])
+                    if opening and opening.start() > 0:
+                        cut = opening.start()
             cut = self._safe_cut(cut, final=final)
             if cut == 0:
                 break
@@ -67,6 +83,7 @@ class SpeechText:
             cleaned = self.clean(chunk)
             if cleaned:
                 self.started = True
+                pending_flush = False
                 result.append(cleaned)
         return result
 
@@ -139,13 +156,13 @@ class SpeechText:
                 return 0 if incomplete and not final else end
         return cut
 
-    def clean(self, text: str) -> str:
+    def _clean_text(self, text: str, *, in_code: bool) -> tuple[str, bool]:
         parts = text.split("```")
         spoken = []
         for i, part in enumerate(parts):
             if i:
-                self.in_code = not self.in_code
-            if not self.in_code:
+                in_code = not in_code
+            if not in_code:
                 spoken.append(part)
         text = "".join(spoken)
         text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
@@ -154,4 +171,8 @@ class SpeechText:
         text = EMOJI_PATTERN.sub("", text)
         text = text.replace("\u200d", "").replace("\ufe0f", "")
         text = re.sub(r"[`*#>|]", "", text).strip()
-        return text if any(char.isalnum() for char in text) else ""
+        return (text if any(char.isalnum() for char in text) else ""), in_code
+
+    def clean(self, text: str) -> str:
+        cleaned, self.in_code = self._clean_text(text, in_code=self.in_code)
+        return cleaned

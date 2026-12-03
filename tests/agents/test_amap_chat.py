@@ -413,3 +413,28 @@ async def test_amap_does_not_execute_unlisted_tool(amap_client):
 
     assert response.response_metadata["map_status"] == "invalid"
     amap_client.call_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_memory_city_question_does_not_force_amap_lookup(amap_client):
+    model = _model(AIMessage(content="你去过香港、青岛和绍兴，也住过杭州和上海浦东。"))
+    with device_location_scope(
+        DeviceLocation(
+            latitude=31.23, longitude=121.47, accuracy_meters=20, captured_at=datetime.now(UTC)
+        )
+    ):
+        response = await answer_chat(
+            model,
+            [
+                HumanMessage(
+                    content="你帮我去过的城市，我住过的城市，我在哪些城市旅游过，这些城市的名字，你全部从我的记忆库里面把它整理一遍出来。"
+                )
+            ],
+            CONFIG,
+        )
+
+    assert "map_status" not in response.response_metadata
+    assert "香港" in response.content
+    assert model.ainvoke.await_count == 1
+    amap_client.list_tools.assert_not_awaited()
+    amap_client.call_tool.assert_not_awaited()

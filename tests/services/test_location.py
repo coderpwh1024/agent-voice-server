@@ -14,12 +14,23 @@ from app.services.location import (
 
 def test_location_intent_uses_device_only_for_current_place():
     assert needs_device_location("我现在在哪里？")
+    assert needs_device_location("我现在在哪")
+    assert needs_device_location("我现在在哪个区？")
+    assert needs_device_location("我当前在哪里？")
+    assert needs_device_location("我在哪？")
+    assert needs_device_location("我在哪里")
+    assert needs_device_location("我在哪儿呀？")
+    assert needs_device_location("我在什么地方？")
+    assert needs_device_location("我在什么位置？")
+    assert needs_device_location("你知道我在哪里吗？")
+    assert needs_device_location("我在哪，帮我查下天气")
     assert needs_device_location("请问附近有什么餐馆？")
     assert needs_device_location("从我这里去天安门")
     assert needs_device_location("给我推荐附近的地铁站")
     assert needs_device_location("Where am I")
     assert needs_device_location("Find restaurants near me")
     assert needs_device_location("这里附近有什么地铁站")
+    assert needs_device_location("我身边有什么餐馆？")
     assert needs_device_location("附近有哪些商场？")
     assert needs_device_location("帮我看看附近有哪些商场")
     assert needs_device_location("我现在位于哪里？")
@@ -28,6 +39,21 @@ def test_location_intent_uses_device_only_for_current_place():
     assert not needs_device_location("北京天气怎么样？")
     assert not needs_device_location("解释一下‘当前位置’是什么意思")
     assert not needs_device_location("请解释一下当前位置")
+    assert not needs_device_location(
+        "你知道我去过哪些城市？我住过哪些城市？我在哪些城市里过旅游过吗？你把这些城市的名字全部梳理一遍。"
+    )
+    assert not needs_device_location(
+        "你帮我去过的城市，我住过的城市，我在哪些城市旅游过，这些城市的名字，你全部从我的记忆库里面把它整理一遍出来。"
+    )
+    assert not needs_device_location("我在哪里旅游过？")
+    assert not needs_device_location("我在哪儿住过？")
+    assert not needs_device_location("我在哪家公司上班？")
+    assert not needs_device_location("我在什么地方长大？")
+    assert not needs_device_location("我在哪里可以看到历史记录？")
+    assert not needs_device_location("去年我在哪里？")
+    assert not needs_device_location("以前我在哪？")
+    assert not needs_device_location("我以前在哪里？")
+    assert not needs_device_location("我身边的朋友都喜欢喝咖啡")
 
 
 @pytest.mark.parametrize(

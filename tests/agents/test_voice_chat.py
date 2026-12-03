@@ -423,12 +423,20 @@ async def test_stream_emits_only_chat_tokens(agent_setup, monkeypatch):
     ] == ["你好。"]
 
 
+def _expected_window(items: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    if len(items) <= agent_module.CHAT_MESSAGE_LIMIT:
+        return items
+    overflow = len(items) - agent_module.CHAT_MESSAGE_LIMIT
+    start = (overflow // agent_module.CHAT_WINDOW_STRIDE) * agent_module.CHAT_WINDOW_STRIDE
+    return items[start:]
+
+
 @pytest.mark.asyncio
 async def test_long_chat_window_preserves_complete_messages_and_checkpoint(agent_setup):
     graph, _, _, model = agent_setup
     graph.store = InMemoryStore()
     expected_history = []
-    for index in range(13):
+    for index in range(16):
         question = f"question-{index}:" + "长问题" * 1000
         answer = f"answer-{index}:" + "长回答" * 1000
         model.ainvoke.return_value = AIMessage(content=answer)
@@ -440,7 +448,7 @@ async def test_long_chat_window_preserves_complete_messages_and_checkpoint(agent
         (message.type, message.content)
         for message in prompt
         if not isinstance(message, SystemMessage)
-    ] == expected_history[:-1][-20:]
+    ] == _expected_window(expected_history[:-1])
     checkpoint = await graph.checkpointer.aget_tuple(config())
     history = messages_from_checkpoint(checkpoint.checkpoint)
     assert [(message.type, message.content) for message in history] == expected_history
@@ -455,7 +463,7 @@ async def test_chat_window_keeps_latest_twenty_messages_and_full_checkpoint(
     if not memory_enabled:
         graph.store = None
     expected_history = []
-    for index in range(13):
+    for index in range(16):
         question = f"question-{index}"
         answer = f"answer-{index}"
         model.ainvoke.return_value = AIMessage(content=answer)
@@ -469,7 +477,7 @@ async def test_chat_window_keeps_latest_twenty_messages_and_full_checkpoint(
             for message in prompt
             if not isinstance(message, SystemMessage) and message.name != "retrieved_memories"
         ]
-        assert dialogue == expected_history[-20:]
+        assert dialogue == _expected_window(expected_history)
         references = [message for message in prompt if message.name == "retrieved_memories"]
         assert len(references) == int(memory_enabled)
         if references:
@@ -486,7 +494,7 @@ async def test_chat_window_keeps_latest_twenty_messages_and_full_checkpoint(
 def test_chat_window_counts_only_user_and_assistant_messages():
     dialogue = [
         message
-        for index in range(12)
+        for index in range(16)
         for message in (
             HumanMessage(content=f"question-{index}"),
             AIMessage(content=f"answer-{index}"),
@@ -504,12 +512,56 @@ def test_chat_window_counts_only_user_and_assistant_messages():
     messages.append(HumanMessage(content="current question"))
 
     prompt = agent_module._chat_prompt(messages, [], "disabled")
+    all_dialogue = dialogue + messages[-1:]
+    expected_start = (
+        (len(all_dialogue) - agent_module.CHAT_MESSAGE_LIMIT) // agent_module.CHAT_WINDOW_STRIDE
+    ) * agent_module.CHAT_WINDOW_STRIDE
 
     assert [
         (message.type, message.content)
         for message in prompt
         if isinstance(message, (HumanMessage, AIMessage))
-    ] == [(message.type, message.content) for message in (dialogue + messages[-1:])[-20:]]
+    ] == [(message.type, message.content) for message in all_dialogue[expected_start:]]
+
+
+def test_chat_window_keeps_stable_history_prefix_within_cache_epoch():
+    history: list[HumanMessage | AIMessage] = [
+        message
+        for index in range(10)
+        for message in (
+            HumanMessage(content=f"q-{index}"),
+            AIMessage(content=f"a-{index}"),
+        )
+    ]
+    epoch_prefixes: list[list[tuple[str, str]]] = []
+    for turn in range(10, 15):
+        current = HumanMessage(content=f"q-{turn}")
+        prompt = agent_module._chat_prompt(history + [current], [], "available")
+        window = [
+            (message.type, message.content)
+            for message in prompt
+            if isinstance(message, (HumanMessage, AIMessage))
+        ]
+        assert (
+            agent_module.CHAT_MESSAGE_LIMIT
+            <= len(window)
+            < agent_module.CHAT_MESSAGE_LIMIT + agent_module.CHAT_WINDOW_STRIDE
+        )
+        epoch_prefixes.append(window[:-1])
+        history.extend([current, AIMessage(content=f"a-{turn}")])
+
+    for previous, following in zip(epoch_prefixes[:-1], epoch_prefixes[1:], strict=True):
+        assert following[: len(previous)] == previous
+
+    next_turn = HumanMessage(content="q-15")
+    next_prompt = agent_module._chat_prompt(history + [next_turn], [], "available")
+    next_window = [
+        (message.type, message.content)
+        for message in next_prompt
+        if isinstance(message, (HumanMessage, AIMessage))
+    ]
+    assert len(next_window) == agent_module.CHAT_MESSAGE_LIMIT + 1
+    assert next_window[0] == ("human", "q-5")
 
 
 @pytest.mark.asyncio
@@ -760,3 +812,32 @@ async def test_voice_thinking_override_keeps_priority_over_http_profile(agent_se
     )
     await graph.ainvoke({"messages": [HumanMessage(content="你好")]}, cfg)
     factory.assert_called_once_with("qwen3.8-max", enable_thinking=True)
+
+
+@pytest.mark.asyncio
+async def test_non_image_turns_skip_hot_recall_preload_and_log_stage_metrics(
+    agent_setup, monkeypatch, caplog
+):
+    graph, _, _, _ = agent_setup
+    hot_calls: list[str] = []
+    original_hot = LayeredMemoryService.load_hot_recall
+
+    async def spy_hot(self: LayeredMemoryService, user_id: str):
+        hot_calls.append(user_id)
+        return await original_hot(self, user_id)
+
+    monkeypatch.setattr(LayeredMemoryService, "load_hot_recall", spy_hot)
+    caplog.set_level(logging.INFO)
+
+    # Ordinary HTTP chat and non-image voice chat should skip image hot-tier pre-load.
+    await graph.ainvoke({"messages": [HumanMessage(content="秘密问题内容")]}, config())
+    await graph.ainvoke(
+        {"messages": [HumanMessage(content="今天天气怎么样", id="voice-input-plain")]},
+        {**config(), "metadata": {"execution_response_id": "resp-plain"}},
+    )
+    assert hot_calls == []
+    assert "Voice chat answer started preparation_ms=" in caplog.text
+    assert "memory_ms=" in caplog.text
+    assert "cache_hit=" in caplog.text
+    assert "Main chat model invoke starting model=" in caplog.text
+    assert "秘密问题内容" not in caplog.text

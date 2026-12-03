@@ -11,7 +11,6 @@ from pydantic import SecretStr
 
 from app.core.llm import get_model
 from app.schemas.llm import (
-    AlibabaModelName,
     AnthropicModelName,
     FakeModelName,
     GroqModelName,
@@ -86,10 +85,11 @@ def test_get_model_ollama():
 _get_model_uncached = get_model.__wrapped__
 
 
-@pytest.mark.parametrize("name", list(AlibabaModelName))
+@pytest.mark.parametrize("name", ["qwen3.8-flash", "custom-nacos-model"])
 def test_get_model_alibaba_bailian(name):
     with (
         patch("app.core.settings.settings.DASHSCOPE_API_KEY", SecretStr("test_key")),
+        patch("app.core.settings.settings.DEFAULT_MODEL", name),
         patch(
             "app.core.settings.settings.DASHSCOPE_BASE_URL",
             "https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
@@ -98,7 +98,7 @@ def test_get_model_alibaba_bailian(name):
         model = _get_model_uncached(name)
 
     assert isinstance(model, ChatOpenAI)
-    assert model.model_name == name.value
+    assert model.model_name == name
     assert model.openai_api_base == (
         "https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
     )
@@ -109,15 +109,21 @@ def test_get_model_alibaba_bailian(name):
 
 
 def test_get_model_alibaba_bailian_requires_key():
-    with patch("app.core.settings.settings.DASHSCOPE_API_KEY", None):
+    with (
+        patch("app.core.settings.settings.DASHSCOPE_API_KEY", None),
+        patch("app.core.settings.settings.DEFAULT_MODEL", "qwen3.8-flash"),
+    ):
         with pytest.raises(ValueError, match="Alibaba Bailian API key must be configured"):
-            _get_model_uncached(AlibabaModelName.QWEN_38_MAX)
+            _get_model_uncached("qwen3.8-flash")
 
 
-@pytest.mark.parametrize("name", list(AlibabaModelName))
+@pytest.mark.parametrize("name", ["qwen3.8-flash", "custom-nacos-model"])
 @pytest.mark.parametrize("thinking", [False, True])
 def test_voice_thinking_override_is_explicit_and_does_not_mutate_text_model(name, thinking):
-    with patch("app.core.settings.settings.DASHSCOPE_API_KEY", SecretStr("test_key")):
+    with (
+        patch("app.core.settings.settings.DASHSCOPE_API_KEY", SecretStr("test_key")),
+        patch("app.core.settings.settings.DASHSCOPE_MODELS", [name]),
+    ):
         text_model = _get_model_uncached(name)
         voice_model = _get_model_uncached(name, enable_thinking=thinking)
 

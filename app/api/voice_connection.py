@@ -101,6 +101,8 @@ class VoiceConnection:
         self.current: VoiceTurn | None = None
         self.agent_task: asyncio.Task | None = None
         self.tts_task: asyncio.Task | None = None
+        self.turn_cancelled: dict[str, asyncio.Event] = {}
+        self.cleanup_tasks: set[asyncio.Task[Any]] = set()
         self.pending: dict[str, Any] = {}
         self.speech_hint_task: asyncio.Task | None = None
         self.close_reason = "disconnected"
@@ -218,6 +220,8 @@ class VoiceConnection:
         turn.interrupted = True
         turn.status = "cancelled"
         turn.audio_status = "cancelled"
+        if cancelled := self.turn_cancelled.get(response_id):
+            cancelled.set()
         if self.current is turn:
             if self.tts_task and not self.tts_task.done():
                 self.tts_task.cancel()
@@ -688,6 +692,9 @@ class VoiceConnection:
                             tts = await tts_connections.enter_async_context(
                                 self.provider.synthesizer(self.session)
                             )
+                    if turn.response_id in self.invalid:
+                        turn.audio_status = "cancelled"
+                        return
                     segment.complete = True
                     await self.emit(
                         "audio.segment.done",
@@ -695,11 +702,17 @@ class VoiceConnection:
                         segment_index=segment.index,
                         samples=segment.samples,
                     )
+                if turn.response_id in self.invalid:
+                    turn.audio_status = "cancelled"
+                    return
                 turn.audio_status = "completed"
         except asyncio.CancelledError:
             turn.audio_status = "cancelled"
             raise
         except Exception as error:
+            if turn.response_id in self.invalid:
+                turn.audio_status = "cancelled"
+                return
             segment = turn.segments[-1] if turn.segments else None
             logger.exception(
                 "Voice synthesis failed response_id=%s segment_index=%s chars=%s "
@@ -788,6 +801,7 @@ class VoiceConnection:
                     user_id=self.session.user_id,
                     device_location=location,
                 )
+                build_started = time.monotonic()
                 kwargs, run_id = await build_run_input(
                     data,
                     self.agent,
@@ -796,6 +810,7 @@ class VoiceConnection:
                     auto_resume=False,
                     authenticated_user_id=self.authenticated_user_id,
                 )
+                build_ms = int((time.monotonic() - build_started) * 1000)
                 if token_mode:
                     kwargs["config"]["configurable"]["voice_enable_thinking"] = (
                         self.settings.VOICE_LLM_ENABLE_THINKING
@@ -809,6 +824,7 @@ class VoiceConnection:
                         "memory_confirmation"
                     ]
                     resume = None
+                state_started = time.monotonic()
                 if resume is not None:
                     state = await self.agent.aget_state(kwargs["config"])
                     pending_ids = {
@@ -824,6 +840,14 @@ class VoiceConnection:
                         turn.execution_status = "waiting_approval"
                         return
                     kwargs["input"]["messages"][-1].id = f"voice-input-{turn.turn_id}"
+                state_ms = int((time.monotonic() - state_started) * 1000)
+                logger.info(
+                    "Voice turn prepared response_id=%s run_id=%s build_ms=%d state_ms=%d",
+                    turn.response_id,
+                    turn.run_id,
+                    build_ms,
+                    state_ms,
+                )
                 await self.emit(
                     "response.started",
                     response_id=turn.response_id,
@@ -902,24 +926,87 @@ class VoiceConnection:
             self.location_requests.pop(turn.response_id, None)
             await self.repo.save_turn(turn)
 
+    def _detach_cleanup_task(self, task: asyncio.Task[Any]) -> None:
+        self.cleanup_tasks.add(task)
+
+        def _done(finished: asyncio.Task[Any]) -> None:
+            self.cleanup_tasks.discard(finished)
+            if finished.cancelled():
+                return
+            if exc := finished.exception():
+                logger.warning(
+                    "Detached voice cleanup task failed session_id=%s error_type=%s",
+                    self.session.session_id,
+                    type(exc).__name__,
+                )
+
+        task.add_done_callback(_done)
+
+    async def _finish_tts(
+        self,
+        turn: VoiceTurn,
+        tts_task: asyncio.Task[None],
+        queue: asyncio.Queue[str | None],
+        cancelled: asyncio.Event,
+    ) -> None:
+        if turn.interrupted or turn.response_id in self.invalid:
+            turn.audio_status = "cancelled"
+            if tts_task.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await tts_task
+            else:
+                if not tts_task.cancelling():
+                    tts_task.cancel()
+                self._detach_cleanup_task(tts_task)
+            return
+        if not tts_task.done():
+            await self.enqueue_speech(queue, None)
+        if tts_task.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await tts_task
+            return
+        cancel_wait = asyncio.create_task(cancelled.wait())
+        try:
+            done, _ = await asyncio.wait(
+                (tts_task, cancel_wait), return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            cancel_wait.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await cancel_wait
+        if tts_task in done:
+            with contextlib.suppress(asyncio.CancelledError):
+                await tts_task
+        else:
+            turn.audio_status = "cancelled"
+            if not tts_task.cancelling():
+                tts_task.cancel()
+            self._detach_cleanup_task(tts_task)
+
     async def execute(self, turn: VoiceTurn, resume: dict | None) -> None:
         self.current = turn
         self.mark_timing(turn.response_id, "accepted")
         turn.status = "running"
         turn.execution_status = "running"
         turn.audio_status = "running"
+        cancelled = self.turn_cancelled.setdefault(turn.response_id, asyncio.Event())
+        if turn.response_id in self.invalid:
+            cancelled.set()
         queue: asyncio.Queue[str | None] = asyncio.Queue(self.settings.VOICE_QUEUE_SIZE)
-        self.tts_task = asyncio.create_task(self.speak(turn, queue))
+        tts_task = asyncio.create_task(self.speak(turn, queue))
+        self.tts_task = tts_task
         self.agent_task = asyncio.create_task(self.generate(turn, resume, queue))
         try:
-            await asyncio.shield(self.agent_task)
-        except asyncio.CancelledError:
-            if not self.agent_task.done():
-                raise
-        if self.tts_task and not self.tts_task.done():
-            await self.enqueue_speech(queue, None)
-        with contextlib.suppress(asyncio.CancelledError):
-            await self.tts_task
+            try:
+                await asyncio.shield(self.agent_task)
+            except asyncio.CancelledError:
+                if not self.agent_task.done():
+                    raise
+            await self._finish_tts(turn, tts_task, queue, cancelled)
+        finally:
+            if self.tts_task is tts_task:
+                self.tts_task = None
+            self.turn_cancelled.pop(turn.response_id, None)
         if not turn.interrupted:
             turn.status = (
                 "failed"
@@ -1043,6 +1130,8 @@ class VoiceConnection:
                         turn.execution_status = "cancelled"
             if self.tts_task:
                 self.tts_task.cancel()
+            for cleanup_task in list(self.cleanup_tasks):
+                cleanup_task.cancel()
             if self.agent_task and uses_streaming_chat(self.session.agent_id):
                 self.agent_task.cancel()
             if self.speech_hint_task:
@@ -1078,6 +1167,10 @@ class VoiceConnection:
                 await asyncio.gather(worker, return_exceptions=True)
             if self.tts_task:
                 await asyncio.gather(self.tts_task, return_exceptions=True)
+            if self.cleanup_tasks:
+                for cleanup_task in list(self.cleanup_tasks):
+                    cleanup_task.cancel()
+                await asyncio.gather(*list(self.cleanup_tasks), return_exceptions=True)
             for turn in self.turns.values():
                 await self.repo.save_turn(turn)
             self.session.status = (

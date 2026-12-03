@@ -25,11 +25,12 @@ from app.schemas.chat import (
     UserThreads,
     UserThreadsInput,
 )
-from app.schemas.llm import AllModelEnum
+from app.schemas.llm import AllModelEnum, ModelName
 
 __all__ = [
     "AgentInfo",
     "AllModelEnum",
+    "ModelName",
     "ApiResponse",
     "EmailAuthResponse",
     "EmailCodeAccepted",

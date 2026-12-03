@@ -1,4 +1,6 @@
+import asyncio
 import logging
+from time import monotonic
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -34,6 +36,7 @@ async def build_run_input(
     Parse user input and handle any required interrupt resumption.
     Returns kwargs for agent invocation and the run_id.
     """
+    started = monotonic()
     run_id = uuid7()
     thread_id = user_input.thread_id or str(uuid4())
     user_id = user_input.user_id or str(uuid4())
@@ -79,19 +82,33 @@ async def build_run_input(
         callbacks=langfuse_callbacks(),
     )
 
-    # Check for interrupts that need to be resumed
-    state = await agent.aget_state(config=config)
+    state_ms = 0
+    interrupted_tasks: list[Any] = []
+    if auto_resume:
+        state_started = monotonic()
+        state = await agent.aget_state(config=config)
+        state_ms = int((monotonic() - state_started) * 1000)
+        interrupted_tasks = [
+            task for task in state.tasks if hasattr(task, "interrupts") and task.interrupts
+        ]
 
-    interrupted_tasks = [
-        task for task in state.tasks if hasattr(task, "interrupts") and task.interrupts
-    ]
-
+    resumed = bool(interrupted_tasks and auto_resume)
+    delivery_ms = 0
+    context: list[Any] = []
     input: Command | dict[str, Any]
-    if interrupted_tasks and auto_resume:
+    if resumed:
         # assume user input is response to resume agent execution from interrupt
         input = Command(resume=user_input.message)
+        if repo:
+            await repo.register_run(str(run_id), user_id, thread_id)
     else:
-        context = await delivery_context(repo, agent, thread_id) if repo else []
+        if repo:
+            delivery_started = monotonic()
+            context, _ = await asyncio.gather(
+                delivery_context(repo, agent, thread_id),
+                repo.register_run(str(run_id), user_id, thread_id),
+            )
+            delivery_ms = int((monotonic() - delivery_started) * 1000)
         input = {"messages": context + [HumanMessage(content=user_input.message)]}
 
     kwargs = {
@@ -105,9 +122,18 @@ async def build_run_input(
     ):
         kwargs["_device_location"] = user_input.device_location
 
-    if repo:
-        await repo.register_run(str(run_id), user_id, thread_id)
-
+    logger.info(
+        "Run input prepared run_id=%s agent_id=%s auto_resume=%s resumed=%s "
+        "delivery_messages=%d state_ms=%d delivery_ms=%d duration_ms=%d",
+        run_id,
+        agent_id,
+        auto_resume,
+        resumed,
+        len(context),
+        state_ms,
+        delivery_ms,
+        int((monotonic() - started) * 1000),
+    )
     return kwargs, run_id
 
 

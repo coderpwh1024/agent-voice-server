@@ -35,15 +35,16 @@ def test_dynamic_context_does_not_change_fixed_prefix_or_mutate_input():
 @pytest.mark.parametrize(
     "model,enabled,expected",
     [
-        ("qwen3.8-max", True, True),
-        ("qwen3.8-flash", True, False),
+        ("qwen3.8-flash", True, True),
+        ("unconfigured-model", True, False),
         ("gpt-5-mini", True, False),
         ("fake", True, False),
-        ("qwen3.8-max", False, False),
+        ("qwen3.8-flash", False, False),
     ],
 )
 def test_cache_marker_only_on_supported_fixed_prefix(monkeypatch, model, enabled, expected):
     monkeypatch.setattr(settings, "DASHSCOPE_EXPLICIT_CACHE_ENABLED", enabled)
+    monkeypatch.setattr(settings, "DASHSCOPE_MODELS", ["qwen3.8-flash"])
     prompt = prepare_chat_prompt(
         [SystemMessage(content="persona"), HumanMessage(content="current")],
         fixed_rules="fixed tools",

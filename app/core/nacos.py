@@ -147,6 +147,7 @@ _NESTED_SETTINGS: dict[str, Any] = {
         "chat": {"enable_thinking": "CHAT_LLM_ENABLE_THINKING"},
         "dashscope": {
             "default_model": "DEFAULT_MODEL",
+            "models": "DASHSCOPE_MODELS",
             "api_key": "DASHSCOPE_API_KEY",
             "base_url": "DASHSCOPE_BASE_URL",
             "enable_search": "DASHSCOPE_ENABLE_SEARCH",
@@ -472,7 +473,9 @@ def apply_remote_settings(
     values = _settings_values(config)
     values.update(payload)
     values["AVAILABLE_MODELS"] = set()
-    if "DEFAULT_MODEL" not in payload and "DEFAULT_MODEL" not in config.model_fields_set:
+    if "DEFAULT_MODEL" not in payload and (
+        "DASHSCOPE_MODELS" in payload or "DEFAULT_MODEL" not in config.model_fields_set
+    ):
         values["DEFAULT_MODEL"] = None
 
     validated = type(config)(_env_file=None, **values)

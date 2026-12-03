@@ -20,7 +20,7 @@ import argparse
 import asyncio
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 
 def _remap_anthropic_api_key(argv: list[str]) -> None:
@@ -50,7 +50,6 @@ _remap_anthropic_api_key(sys.argv[1:])
 from app.core.llm import get_model
 from app.core.settings import settings
 from app.schemas.llm import (
-    AlibabaModelName,
     AllModelEnum,
     AnthropicModelName,
     AWSModelName,
@@ -69,21 +68,29 @@ PROMPT = "Reply with exactly one word: OK"
 # Providers that only need an API key/flag to smoke test. Ollama, the OpenAI-compatible
 # slot, and the fake model are excluded: they need local infra or bespoke config rather
 # than a simple "is a key set" check, so they aren't a fit for this generic sweep.
-PROVIDER_MODELS: dict[Provider, tuple[type[AllModelEnum], Callable[[], bool]]] = {
-    Provider.ALIBABA: (AlibabaModelName, lambda: bool(settings.DASHSCOPE_API_KEY)),
-    Provider.OPENAI: (OpenAIModelName, lambda: bool(settings.OPENAI_API_KEY)),
-    Provider.ANTHROPIC: (AnthropicModelName, lambda: bool(settings.ANTHROPIC_API_KEY)),
-    Provider.GOOGLE: (GoogleModelName, lambda: bool(settings.GOOGLE_API_KEY)),
-    Provider.GROQ: (GroqModelName, lambda: bool(settings.GROQ_API_KEY)),
-    Provider.DEEPSEEK: (DeepseekModelName, lambda: bool(settings.DEEPSEEK_API_KEY)),
-    Provider.OPENROUTER: (OpenRouterModelName, lambda: bool(settings.OPENROUTER_API_KEY)),
-    Provider.AWS: (AWSModelName, lambda: settings.USE_AWS_BEDROCK),
-    Provider.AZURE_OPENAI: (AzureOpenAIModelName, lambda: bool(settings.AZURE_OPENAI_API_KEY)),
-    Provider.VERTEXAI: (VertexAIModelName, lambda: bool(settings.GOOGLE_APPLICATION_CREDENTIALS)),
+PROVIDER_MODELS: dict[
+    Provider, tuple[Callable[[], Iterable[AllModelEnum | str]], Callable[[], bool]]
+] = {
+    Provider.ALIBABA: (settings.dashscope_models, lambda: bool(settings.DASHSCOPE_API_KEY)),
+    Provider.OPENAI: (lambda: OpenAIModelName, lambda: bool(settings.OPENAI_API_KEY)),
+    Provider.ANTHROPIC: (lambda: AnthropicModelName, lambda: bool(settings.ANTHROPIC_API_KEY)),
+    Provider.GOOGLE: (lambda: GoogleModelName, lambda: bool(settings.GOOGLE_API_KEY)),
+    Provider.GROQ: (lambda: GroqModelName, lambda: bool(settings.GROQ_API_KEY)),
+    Provider.DEEPSEEK: (lambda: DeepseekModelName, lambda: bool(settings.DEEPSEEK_API_KEY)),
+    Provider.OPENROUTER: (lambda: OpenRouterModelName, lambda: bool(settings.OPENROUTER_API_KEY)),
+    Provider.AWS: (lambda: AWSModelName, lambda: settings.USE_AWS_BEDROCK),
+    Provider.AZURE_OPENAI: (
+        lambda: AzureOpenAIModelName,
+        lambda: bool(settings.AZURE_OPENAI_API_KEY),
+    ),
+    Provider.VERTEXAI: (
+        lambda: VertexAIModelName,
+        lambda: bool(settings.GOOGLE_APPLICATION_CREDENTIALS),
+    ),
 }
 
 
-async def check_model(model_name: AllModelEnum) -> tuple[bool, str]:
+async def check_model(model_name: AllModelEnum | str) -> tuple[bool, str]:
     try:
         model = get_model(model_name)
         result = await model.ainvoke(PROMPT)
@@ -94,15 +101,15 @@ async def check_model(model_name: AllModelEnum) -> tuple[bool, str]:
 
 async def main(provider_filter: set[str]) -> None:
     rows: list[tuple[str, str, str, str]] = []
-    for provider, (model_enum, has_credentials) in PROVIDER_MODELS.items():
+    for provider, (get_provider_models, has_credentials) in PROVIDER_MODELS.items():
         if provider_filter and provider.value not in provider_filter:
             continue
         if not has_credentials():
             rows.append((provider.value, "-", "SKIP", "no credentials configured"))
             continue
-        for model_name in model_enum:
+        for model_name in get_provider_models():
             ok, detail = await check_model(model_name)
-            rows.append((provider.value, model_name.value, "PASS" if ok else "FAIL", detail))
+            rows.append((provider.value, str(model_name), "PASS" if ok else "FAIL", detail))
 
     name_width = max((len(r[1]) for r in rows), default=10)
     for provider, model, status, detail in rows:

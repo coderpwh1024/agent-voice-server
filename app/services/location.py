@@ -69,6 +69,22 @@ def amap_coordinates(location: DeviceLocation) -> tuple[float, float]:
     return round(longitude + longitude_delta, 6), round(latitude + latitude_delta, 6)
 
 
+_CURRENT_SELF_LOCATION_RE = re.compile(
+    r"(?:我现在|我当前|我目前|我此刻|现在我|当前我|目前我|此刻我)在"
+    r"(?:哪(?:里|儿|边)?|什么(?:地方|位置)|哪(?:个|条)(?:位置|地方|区|街|街道|路|城市))"
+    r"[呀啊呢吗嘛吧哦啦]*(?:$|[？?！!。，,、；;])"
+)
+_BARE_SELF_LOCATION_RE = re.compile(
+    r"我在(?:哪(?:里|儿|边)?|什么(?:地方|位置))"
+    r"[呀啊呢吗嘛吧哦啦]*(?:$|[？?！!。，,、；;])"
+)
+_PAST_TIME_BEFORE_SELF_LOCATION_RE = re.compile(
+    r"(?:以前|之前|曾经|过去|原本|原来|去年|前年|昨天|昨晚|上周|上个月|上次|那时候?|当时|小时候)"
+    r"[^，,。？！?!；;]{0,6}我在(?:哪|什么(?:地方|位置))"
+)
+_NEAR_BODY_PLACE_RE = re.compile(r"我身边(?!的?(?:朋友|同事|家人|同学|伙伴|人|老板|领导|亲戚))")
+
+
 def needs_device_location(text: str) -> bool:
     normalized = "".join(text.lower().split())
     if any(phrase in normalized for phrase in ("什么意思", "什么含义", "怎么翻译", "解释一下")):
@@ -79,19 +95,22 @@ def needs_device_location(text: str) -> bool:
         return True
     if "whereami" in normalized or "nearme" in normalized:
         return True
+    if _CURRENT_SELF_LOCATION_RE.search(normalized):
+        return True
+    if _BARE_SELF_LOCATION_RE.search(normalized) and not _PAST_TIME_BEFORE_SELF_LOCATION_RE.search(
+        normalized
+    ):
+        return True
+    if _NEAR_BODY_PLACE_RE.search(normalized):
+        return True
     references = (
         "当前位置",
         "我的位置",
         "我现在的位置",
-        "我现在在哪",
-        "我在哪里",
-        "我在哪",
-        "我在什么地方",
         "我所处的位置",
         "我所在的位置",
         "我附近",
         "我周边",
-        "我身边",
         "这里附近",
         "这里周边",
         "咱们附近",

@@ -3,7 +3,6 @@
 from langchain_core.messages import BaseMessage, SystemMessage
 
 from app.core import settings
-from app.schemas.llm import AlibabaModelName
 
 
 def prepare_chat_prompt(
@@ -39,7 +38,11 @@ def prepare_chat_prompt(
             messages[runtime_index] = current.model_copy(
                 update={"content": f"{current.content}\n{runtime_context}"}
             )
-    if fixed_count and settings.DASHSCOPE_EXPLICIT_CACHE_ENABLED and model_name in AlibabaModelName:
+    if (
+        fixed_count
+        and settings.DASHSCOPE_EXPLICIT_CACHE_ENABLED
+        and settings.is_dashscope_model(model_name)
+    ):
         last = messages[fixed_count - 1]
         if isinstance(last.content, str):
             messages[fixed_count - 1] = last.model_copy(

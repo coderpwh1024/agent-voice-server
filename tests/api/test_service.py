@@ -88,19 +88,21 @@ def test_invoke_model_param(test_client, mock_agent) -> None:
     assert output.type == "ai"
     assert output.content == ANSWER
 
-    # Verify a valid enum outside the configured allowlist returns a 400.
-    unavailable_model = AnthropicModelName.SONNET_45
-    response = test_client.post("/invoke", json={"message": QUESTION, "model": unavailable_model})
-    assert response.status_code == 400
-    assert "not available" in response.json()["message"]
+    # Verify any model string outside the configured allowlist returns a 400.
+    for unavailable_model in (AnthropicModelName.SONNET_45, "gpt-7-notreal"):
+        response = test_client.post(
+            "/invoke", json={"message": QUESTION, "model": unavailable_model}
+        )
+        assert response.status_code == 400
+        assert "not available" in response.json()["message"]
 
     # Verify a malformed model string still fails request validation.
-    INVALID_MODEL = "gpt-7-notreal"
-    response = test_client.post("/invoke", json={"message": QUESTION, "model": INVALID_MODEL})
-    assert response.status_code == 422
-    assert response.json()["code"] == 422
-    assert response.json()["message"] == "Validation error"
-    assert isinstance(response.json()["data"], list)
+    for invalid_model in ("", "invalid model"):
+        response = test_client.post("/invoke", json={"message": QUESTION, "model": invalid_model})
+        assert response.status_code == 422
+        assert response.json()["code"] == 422
+        assert response.json()["message"] == "Validation error"
+        assert isinstance(response.json()["data"], list)
 
 
 def test_invoke_no_model_param_uses_none_default(test_client, mock_agent) -> None:
@@ -450,6 +452,20 @@ def test_info(test_client, mock_settings) -> None:
 
     assert output.default_model == OpenAIModelName.GPT_5_NANO
     assert output.models == [OpenAIModelName.GPT_5_MINI, OpenAIModelName.GPT_5_NANO]
+
+
+def test_info_returns_dynamic_nacos_configured_models(test_client, mock_settings) -> None:
+    base_agent = AgentInfo(key="base-agent", description="A base agent.")
+    mock_settings.AUTH_SECRET = None
+    mock_settings.DEFAULT_MODEL = "qwen3.8-flash"
+    mock_settings.AVAILABLE_MODELS = {"qwen3.8-flash", "qwen-custom-next"}
+    with patch("app.api.chats.get_all_agent_info", return_value=[base_agent]):
+        response = test_client.get("/info")
+        assert response.status_code == 200
+        output = ServiceMetadata.model_validate(response.json()["data"])
+
+    assert output.default_model == "qwen3.8-flash"
+    assert output.models == ["qwen-custom-next", "qwen3.8-flash"]
 
 
 def test_health_uses_standard_response_envelope(test_client) -> None:

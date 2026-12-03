@@ -1957,6 +1957,125 @@ def test_voice_chat_cancel_invalidates_audio(voice_env, agent_id):
     assert turns[0].interrupted and turns[0].execution_status == "cancelled"
 
 
+def test_new_input_interrupt_does_not_wait_for_slow_tts_teardown(voice_env, monkeypatch):
+    import app.api.voice as voice_routes
+
+    slow_teardown_done = False
+
+    class SlowCloseTtsSpeech(FakeSpeech):
+        def __init__(self, config):
+            super().__init__(config)
+            self.calls = 0
+
+        @asynccontextmanager
+        async def synthesizer(self, session):
+            self.calls += 1
+            call_no = self.calls
+            try:
+                yield call_no
+            finally:
+                if call_no == 1:
+                    nonlocal slow_teardown_done
+                    try:
+                        await asyncio.sleep(0.8)
+                    finally:
+                        slow_teardown_done = True
+
+        async def synthesize(self, ws, text):
+            yield b"\0\0" * 480
+
+    client, repo, agents, headers = voice_env
+    agents["voice-chat"] = build_chatbot(["第一句会被打断。" + "内容" * 40, "在呢。"], sleep=0.01)
+    monkeypatch.setattr(voice_routes, "AlibabaRealtime", SlowCloseTtsSpeech)
+    auth = headers()
+    session = create(client, auth, agent_id="voice-chat")
+    with connect(client, session, auth) as ws:
+        configure(ws)
+        event(ws, "input.text", text="小美。")
+        first_started = read_until(ws, "text.delta")
+        old_id = first_started[-1]["response_id"]
+        started_second = monotonic()
+        event(ws, "input.text", text="你还在吗？")
+        seen = read_until(ws, "response.done")
+        while seen[-1]["response_id"] == old_id:
+            seen += read_until(ws, "response.done")
+        elapsed_second = monotonic() - started_second
+        second_done = seen[-1]
+        assert second_done["status"] == "completed"
+        assert second_done["audio_status"] == "completed"
+        assert elapsed_second < 0.5
+        assert not slow_teardown_done
+        assert not any(item["type"] == "error" for item in seen)
+        assert all(item["frame"][2] != old_id for item in seen if item["type"] == "audio")
+        event(ws, "playback.finished", response_id=second_done["response_id"])
+        event(ws, "session.close")
+        read_until(ws, "session.closed")
+
+    turns = list(repo.records.values())
+    assert turns[0].interrupted and turns[0].audio_status == "cancelled"
+    assert turns[1].status == "completed" and turns[1].audio_status == "completed"
+
+
+def test_interrupt_during_tts_phase_detaches_slow_tts_teardown(voice_env, monkeypatch):
+    import app.api.voice as voice_routes
+
+    slow_teardown_done = False
+
+    class SlowMidTtsSpeech(FakeSpeech):
+        def __init__(self, config):
+            super().__init__(config)
+            self.calls = 0
+
+        @asynccontextmanager
+        async def synthesizer(self, session):
+            self.calls += 1
+            call_no = self.calls
+            try:
+                yield call_no
+            finally:
+                if call_no == 1:
+                    nonlocal slow_teardown_done
+                    try:
+                        await asyncio.sleep(0.8)
+                    finally:
+                        slow_teardown_done = True
+
+        async def synthesize(self, ws, text):
+            yield b"\0\0" * 480
+            if ws == 1:
+                await asyncio.sleep(1.5)
+
+    client, repo, agents, headers = voice_env
+    agents["voice-chat"] = build_chatbot(["第一句很快生成完。", "新的回复。"], sleep=0.0)
+    monkeypatch.setattr(voice_routes, "AlibabaRealtime", SlowMidTtsSpeech)
+    auth = headers()
+    session = create(client, auth, agent_id="voice-chat")
+    with connect(client, session, auth) as ws:
+        configure(ws)
+        event(ws, "input.text", text="第一个问题")
+        first_started = read_until(ws, "audio.segment.started")
+        old_id = first_started[-1]["response_id"]
+        started_second = monotonic()
+        event(ws, "input.text", text="打断一下")
+        seen = read_until(ws, "response.done")
+        while seen[-1]["response_id"] == old_id:
+            seen += read_until(ws, "response.done")
+        elapsed_second = monotonic() - started_second
+        second_done = seen[-1]
+        assert second_done["status"] == "completed"
+        assert second_done["audio_status"] == "completed"
+        assert elapsed_second < 0.5
+        assert not slow_teardown_done
+        assert not any(item["type"] == "error" for item in seen)
+        event(ws, "playback.finished", response_id=second_done["response_id"])
+        event(ws, "session.close")
+        read_until(ws, "session.closed")
+
+    turns = list(repo.records.values())
+    assert turns[0].interrupted and turns[0].audio_status == "cancelled"
+    assert turns[1].status == "completed" and turns[1].audio_status == "completed"
+
+
 @pytest.mark.parametrize("agent_id", ["voice-chat", "chatbot"])
 @pytest.mark.parametrize("delivery_status", ["sent", "unknown", "scheduled"])
 def test_audio_transcript_sends_email_and_speaks_actual_result(

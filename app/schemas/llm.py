@@ -1,4 +1,12 @@
 from enum import StrEnum, auto
+from typing import Annotated
+
+from pydantic import StringConstraints
+
+ModelName = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=128, pattern=r"^\S+$"),
+]
 
 
 class Provider(StrEnum):
@@ -15,13 +23,6 @@ class Provider(StrEnum):
     OLLAMA = auto()
     OPENROUTER = auto()
     FAKE = auto()
-
-
-class AlibabaModelName(StrEnum):
-    """https://help.aliyun.com/zh/model-studio/models"""
-
-    QWEN_4_MAX = "qwen4-max"
-    QWEN_38_MAX = "qwen3.8-max"
 
 
 class OpenAIModelName(StrEnum):
@@ -126,8 +127,7 @@ class FakeModelName(StrEnum):
 
 
 type AllModelEnum = (
-    AlibabaModelName
-    | OpenAIModelName
+    OpenAIModelName
     | OpenAICompatibleName
     | AzureOpenAIModelName
     | DeepseekModelName

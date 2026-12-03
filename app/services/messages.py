@@ -15,7 +15,7 @@ def ensure_model_available(model: Any) -> None:
         raise ServiceError(
             status_code=400,
             detail=f"Model '{model}' is not available. "
-            f"Allowed: {[m.value for m in settings.AVAILABLE_MODELS]}",
+            f"Allowed: {sorted(str(m) for m in settings.AVAILABLE_MODELS)}",
         )
 
 

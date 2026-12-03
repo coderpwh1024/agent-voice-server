@@ -3,12 +3,13 @@
 import asyncio
 import hashlib
 import json
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from langchain_core.callbacks.manager import adispatch_custom_event
@@ -28,7 +29,18 @@ from app.schemas.execution import (
 )
 from app.services.messages import convert_message_content_to_string
 
+logger = logging.getLogger(__name__)
+
 _current: ContextVar["ExecutionTrace | None"] = ContextVar("execution_trace", default=None)
+_SYNC_PERSIST_STAGES = frozenset(
+    {
+        "email.submit",
+        "video.submit",
+        "image.submit",
+        "memory.command",
+        "memory.write",
+    }
+)
 
 
 def confirmation_id(pending: dict[str, Any] | BaseModel) -> str:
@@ -89,10 +101,37 @@ class ExecutionTrace:
         self.store = store
         self.writer = writer
         self.started: dict[str, float] = {}
+        self._bound = False
+        self._pending_snapshot: dict[str, Any] | None = None
+        self._persist_task: asyncio.Task[None] | None = None
+
+    async def _drain_persist(self) -> None:
+        while self._pending_snapshot is not None:
+            payload, self._pending_snapshot = self._pending_snapshot, None
+            if self.store is None:
+                continue
+            try:
+                await self.store.aput(self.namespace, self.snapshot.run_id, payload, index=False)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Execution snapshot background persist failed run_id=%s error_type=%s",
+                    self.snapshot.run_id,
+                    type(exc).__name__,
+                )
+
+    async def _wait_persist(self) -> None:
+        task = self._persist_task
+        if task is not None and not task.done():
+            await task
+        if self._persist_task is task:
+            self._persist_task = None
 
     @asynccontextmanager
     async def bind(self) -> AsyncIterator[None]:
         token = _current.set(self)
+        self._bound = True
         try:
             yield
         except asyncio.CancelledError:
@@ -102,13 +141,30 @@ class ExecutionTrace:
             await self.abort(False)
             raise
         finally:
-            _current.reset(token)
+            try:
+                await self._wait_persist()
+            finally:
+                self._bound = False
+                _current.reset(token)
 
-    async def publish(self) -> None:
+    async def publish(self, *, persist: Literal["sync", "async"] = "sync") -> None:
         self.snapshot.sequence += 1
         self.snapshot.updated_at = datetime.now(UTC)
         data = self.snapshot.model_dump(mode="json")
+        if persist == "async" and self._bound and self.store is not None:
+            CustomData(data=data).dispatch(self.writer)
+            if self.config.get("callbacks") is not None:
+                await adispatch_custom_event("execution.progress", data, config=self.config)
+            self._pending_snapshot = data
+            if self._persist_task is None or self._persist_task.done():
+                self._persist_task = asyncio.create_task(
+                    self._drain_persist(),
+                    name=f"execution-persist:{self.snapshot.run_id}",
+                )
+            return
         if self.store is not None:
+            self._pending_snapshot = None
+            await self._wait_persist()
             await self.store.aput(self.namespace, self.snapshot.run_id, data, index=False)
         CustomData(data=data).dispatch(self.writer)
         if self.config.get("callbacks") is not None:
@@ -126,7 +182,10 @@ class ExecutionTrace:
         step.detail = detail
         if status != "running":
             step.duration_ms = int((monotonic() - self.started[step.step_id]) * 1000)
-        await self.publish()
+        needs_sync = (
+            not self._bound or status == "waiting_confirmation" or stage in _SYNC_PERSIST_STAGES
+        )
+        await self.publish(persist="sync" if needs_sync else "async")
 
     async def finish(self, response: AIMessage) -> None:
         metadata = response.response_metadata

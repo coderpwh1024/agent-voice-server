@@ -17,7 +17,6 @@ from app.core.settings import (
     settings_env_files,
 )
 from app.schemas.llm import (
-    AlibabaModelName,
     AnthropicModelName,
     AzureOpenAIModelName,
     FakeModelName,
@@ -296,6 +295,8 @@ def test_local_storage_defaults_match_compose_postgres():
     assert settings.POSTGRES_DB == "agent_service"
     assert settings.POSTGRES_USER == "postgres"
     assert settings.POSTGRES_PASSWORD == SecretStr("postgres")
+    assert settings.POSTGRES_MIN_CONNECTIONS_PER_POOL == 1
+    assert settings.POSTGRES_MAX_CONNECTIONS_PER_POOL == 8
 
 
 @pytest.mark.parametrize("backend", ["sqlite", "mongo", "memory"])
@@ -320,15 +321,25 @@ def test_settings_with_openai_key():
         assert settings.AVAILABLE_MODELS == set(OpenAIModelName)
 
 
-def test_settings_with_dashscope_key():
+def test_settings_with_dashscope_key_requires_configured_model():
     with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "test_key"}, clear=True):
+        with pytest.raises(ValueError, match="models.dashscope.default_model"):
+            Settings(_env_file=None)
+
+
+def test_settings_with_dashscope_key():
+    with patch.dict(
+        os.environ,
+        {"DASHSCOPE_API_KEY": "test_key", "DEFAULT_MODEL": "qwen3.8-flash"},
+        clear=True,
+    ):
         settings = Settings(_env_file=None)
         assert settings.DASHSCOPE_API_KEY == SecretStr("test_key")
         assert settings.DASHSCOPE_BASE_URL == ("https://dashscope.aliyuncs.com/compatible-mode/v1")
         assert settings.DASHSCOPE_EMBEDDING_MODEL == "qwen3.7-text-embedding"
         assert settings.VOICE_LLM_ENABLE_THINKING is False
-        assert settings.DEFAULT_MODEL == AlibabaModelName.QWEN_4_MAX
-        assert settings.AVAILABLE_MODELS == set(AlibabaModelName)
+        assert settings.DEFAULT_MODEL == "qwen3.8-flash"
+        assert settings.AVAILABLE_MODELS == {"qwen3.8-flash"}
 
 
 def test_settings_dashscope_is_default_with_multiple_api_keys():
@@ -336,23 +347,25 @@ def test_settings_dashscope_is_default_with_multiple_api_keys():
         os.environ,
         {
             "DASHSCOPE_API_KEY": "test_dashscope_key",
+            "DASHSCOPE_MODELS": '["qwen3.8-flash", "qwen4-max"]',
             "OPENAI_API_KEY": "test_openai_key",
         },
         clear=True,
     ):
         settings = Settings(_env_file=None)
-        assert settings.DEFAULT_MODEL == AlibabaModelName.QWEN_4_MAX
-        assert settings.AVAILABLE_MODELS == set(AlibabaModelName) | set(OpenAIModelName)
+        assert settings.DEFAULT_MODEL == "qwen3.8-flash"
+        assert settings.AVAILABLE_MODELS == {"qwen3.8-flash", "qwen4-max"} | set(OpenAIModelName)
 
 
-def test_settings_keep_explicit_qwen38_model_selection():
+def test_settings_keep_explicit_dashscope_model_selection():
     with patch.dict(os.environ, {"DASHSCOPE_API_KEY": "test_key"}, clear=True):
         settings = Settings(
             _env_file=None,
-            DEFAULT_MODEL=AlibabaModelName.QWEN_38_MAX,
+            DEFAULT_MODEL="qwen3.8-flash",
+            DASHSCOPE_MODELS=["qwen4-max"],
         )
-        assert settings.DEFAULT_MODEL == AlibabaModelName.QWEN_38_MAX
-        assert AlibabaModelName.QWEN_4_MAX in settings.AVAILABLE_MODELS
+        assert settings.DEFAULT_MODEL == "qwen3.8-flash"
+        assert settings.AVAILABLE_MODELS == {"qwen3.8-flash", "qwen4-max"}
 
 
 def test_settings_with_anthropic_key():

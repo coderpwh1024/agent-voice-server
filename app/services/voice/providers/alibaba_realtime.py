@@ -20,6 +20,9 @@ from app.services.voice.providers.errors import SpeechProviderError
 
 class AlibabaRealtime:
     FIRST_AUDIO_TIMEOUT = 5.0
+    # DashScope inference sockets often omit the close-frame reply, so bound normal close
+    # handshakes tightly and abort immediately on cancellation.
+    CLOSE_TIMEOUT = 0.25
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -42,18 +45,36 @@ class AlibabaRealtime:
         endpoint = urlunsplit(
             url._replace(query=urlencode({"model": model}) if protocol == "realtime" else "")
         )
-        async with connect(
+        connection = connect(
             endpoint,
             additional_headers={"Authorization": f"Bearer {key.get_secret_value()}"},
             open_timeout=self.settings.VOICE_UPSTREAM_TIMEOUT,
-            close_timeout=2,
+            close_timeout=self.CLOSE_TIMEOUT,
             ping_interval=20,
             ping_timeout=20,
             max_size=2 * 1024 * 1024,
             max_queue=16,
             proxy=self.settings.VOICE_REALTIME_PROXY,
-        ) as ws:
+        )
+        ws = await connection.__aenter__()
+        exc_info: tuple[Any, Any, Any] = (None, None, None)
+        try:
             yield ws
+        except BaseException as exc:
+            if isinstance(exc, asyncio.CancelledError):
+                transport = getattr(ws, "transport", None)
+                if transport is not None:
+                    transport.abort()
+            exc_info = (type(exc), exc, exc.__traceback__)
+            raise
+        finally:
+            try:
+                await connection.__aexit__(*exc_info)
+            except asyncio.CancelledError:
+                transport = getattr(ws, "transport", None)
+                if transport is not None:
+                    transport.abort()
+                raise
 
     async def send(self, ws: ClientConnection, event_type: str, **data: Any) -> None:
         async with asyncio.timeout(self.settings.VOICE_UPSTREAM_TIMEOUT):

@@ -191,7 +191,7 @@ uv run streamlit run streamlit_app.py
 
 运行时聊天模板与邮件 / 视频 Skill 由 Nacos 加载。密钥放在配置中心或忽略的环境覆盖文件中，不提交到仓库。
 
-百炼聊天默认使用正式版 `qwen4-max`，仍支持显式选择 `qwen3.8-max`。
+百炼聊天模型不固定写在代码中，统一以 Nacos `agent-voice.yaml` 的 `models.dashscope.default_model`（以及可选的 `models.dashscope.models` 列表）为准；未启用 Nacos 时可通过 `DEFAULT_MODEL` / `DASHSCOPE_MODELS` 配置。
 千问模型、百炼接入参数和语音供应商配置统一维护在 Nacos
 `agent-voice.yaml` 的 `models.dashscope` 中。以下片段应合并到现有文档，保留
 原有认证、存储、音色和其他业务配置：
@@ -199,7 +199,11 @@ uv run streamlit run streamlit_app.py
 ```yaml
 models:
   dashscope:
-    default_model: qwen4-max
+    default_model: qwen3.8-flash
+    # 可选：暴露给客户端切换的百炼模型列表；未配置时仅开放 default_model
+    # models:
+    #   - qwen3.8-flash
+    #   - qwen4-max
     api_key: replace-with-bailian-api-key
     base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
     embedding_model: qwen3.7-text-embedding

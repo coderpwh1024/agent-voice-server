@@ -11,7 +11,6 @@ from v2.nacos.ai.model.prompt.prompt import Prompt
 import app.core.nacos as nacos
 from app.core.settings import Settings
 from app.core.speech import voice_options
-from app.schemas.llm import AlibabaModelName
 
 
 def test_file_upload_settings_map_from_nacos() -> None:
@@ -365,13 +364,29 @@ def test_nacos_bootstrap_loads_model_provider_from_remote_config() -> None:
             NACOS_CONFIG_DATA_ID="agent-service-toolkit.yaml",
         )
 
-    nacos.apply_remote_settings(config, "DASHSCOPE_API_KEY: remote-key\n")
+    nacos.apply_remote_settings(
+        config,
+        "models:\n  dashscope:\n    default_model: qwen3.8-flash\n    api_key: remote-key\n",
+    )
 
     assert config.DASHSCOPE_API_KEY == SecretStr("remote-key")
-    assert config.AVAILABLE_MODELS
+    assert config.DEFAULT_MODEL == "qwen3.8-flash"
+    assert config.AVAILABLE_MODELS == {"qwen3.8-flash"}
 
 
-def test_nacos_loads_qwen4_chat_model() -> None:
+def test_nacos_dashscope_requires_configured_model_without_hardcoded_fallback() -> None:
+    with patch.dict(os.environ, {}, clear=True):
+        config = Settings(
+            _env_file=None,
+            NACOS_ENABLED=True,
+            NACOS_CONFIG_DATA_ID="agent-service-toolkit.yaml",
+        )
+
+    with pytest.raises(ValueError, match="models.dashscope.default_model"):
+        nacos.apply_remote_settings(config, "DASHSCOPE_API_KEY: remote-key\n")
+
+
+def test_nacos_loads_dynamic_dashscope_chat_models() -> None:
     with patch.dict(os.environ, {}, clear=True):
         config = Settings(
             _env_file=None,
@@ -380,10 +395,17 @@ def test_nacos_loads_qwen4_chat_model() -> None:
         )
     nacos.apply_remote_settings(
         config,
-        "DEFAULT_MODEL: qwen4-max\nmodels:\n  dashscope:\n    api_key: test-key\n",
+        """models:
+  dashscope:
+    default_model: qwen3.8-flash
+    models:
+      - qwen3.8-flash
+      - qwen-custom-next
+    api_key: test-key
+""",
     )
-    assert config.DEFAULT_MODEL == AlibabaModelName.QWEN_4_MAX
-    assert config.AVAILABLE_MODELS == set(AlibabaModelName)
+    assert config.DEFAULT_MODEL == "qwen3.8-flash"
+    assert config.AVAILABLE_MODELS == {"qwen3.8-flash", "qwen-custom-next"}
 
 
 def test_dashscope_group_overrides_local_models_and_preserves_business_settings() -> None:
@@ -400,7 +422,7 @@ def test_dashscope_group_overrides_local_models_and_preserves_business_settings(
         config,
         """models:
   dashscope:
-    default_model: qwen4-max
+    default_model: qwen3.8-flash
     api_key: remote-key
     base_url: https://models.example.com/compatible-mode/v1
     embedding_model: shared-embedding
@@ -430,7 +452,8 @@ voice:
     max_sessions: 12
 """,
     )
-    assert config.DEFAULT_MODEL == AlibabaModelName.QWEN_4_MAX
+    assert config.DEFAULT_MODEL == "qwen3.8-flash"
+    assert config.AVAILABLE_MODELS == {"qwen3.8-flash"}
     assert config.DASHSCOPE_API_KEY == SecretStr("remote-key")
     assert config.DASHSCOPE_BASE_URL == "https://models.example.com/compatible-mode/v1"
     assert config.DASHSCOPE_EMBEDDING_MODEL == "shared-embedding"
@@ -497,7 +520,7 @@ voice:
     tts_model: qwen-audio-3.1-tts-flash
 """,
     )
-    assert config.DEFAULT_MODEL == AlibabaModelName.QWEN_4_MAX
+    assert config.DEFAULT_MODEL == "qwen4-max"
     assert config.VOICE_REALTIME_TTS_MODEL == "qwen-audio-3.1-tts-flash"
 
 
@@ -809,7 +832,7 @@ async def test_nacos_bootstrap_loads_grouped_models_without_local_provider(
     assert config.DEFAULT_MODEL is None
     client = AsyncMock()
     client.get_config.return_value = (
-        "models:\n  dashscope:\n    default_model: qwen4-max\n    api_key: remote-key\n"
+        "models:\n  dashscope:\n    default_model: qwen3.8-flash\n    api_key: remote-key\n"
     )
     monkeypatch.setattr(
         nacos.NacosConfigService, "create_config_service", AsyncMock(return_value=client)
@@ -817,8 +840,8 @@ async def test_nacos_bootstrap_loads_grouped_models_without_local_provider(
     integration = nacos.NacosIntegration(config)
     try:
         await integration.load_remote_config()
-        assert config.DEFAULT_MODEL == AlibabaModelName.QWEN_4_MAX
-        assert config.AVAILABLE_MODELS == set(AlibabaModelName)
+        assert config.DEFAULT_MODEL == "qwen3.8-flash"
+        assert config.AVAILABLE_MODELS == {"qwen3.8-flash"}
     finally:
         await integration.shutdown()
 

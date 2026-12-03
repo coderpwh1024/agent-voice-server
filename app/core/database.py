@@ -101,9 +101,17 @@ async def get_postgres_saver():
         # Langgraph requires autocommmit=true and row_factory to be set to dict_row.
         # Application_name is passed so you can identify the connection in your Postgres database connection manager.
         kwargs={"autocommit": True, "row_factory": dict_row, "application_name": application_name},
-        # makes sure that the connection is still valid before using it
-        check=AsyncConnectionPool.check_connection,
     ) as pool:
+        logger.info(
+            "PostgreSQL saver pool opened min_size=%d max_size=%d",
+            settings.POSTGRES_MIN_CONNECTIONS_PER_POOL,
+            settings.POSTGRES_MAX_CONNECTIONS_PER_POOL,
+        )
+        if settings.POSTGRES_MAX_CONNECTIONS_PER_POOL <= 1:
+            logger.warning(
+                "PostgreSQL saver pool max_size=%d may serialize concurrent checkpoint access",
+                settings.POSTGRES_MAX_CONNECTIONS_PER_POOL,
+            )
         try:
             checkpointer = AsyncPostgresSaver(pool)  # type: ignore[bad-argument-type]
             await checkpointer.setup()
@@ -130,11 +138,20 @@ async def get_postgres_store():
         # Langgraph requires autocommmit=true and row_factory to be set to dict_row
         # Application_name is passed so you can identify the connection in your Postgres database connection manager.
         kwargs={"autocommit": True, "row_factory": dict_row, "application_name": application_name},
-        # makes sure that the connection is still valid before using it
-        check=AsyncConnectionPool.check_connection,
     ) as pool:
+        index_config = _store_index_config()
+        logger.info(
+            "PostgreSQL store pool opened min_size=%d max_size=%d vector_enabled=%s",
+            settings.POSTGRES_MIN_CONNECTIONS_PER_POOL,
+            settings.POSTGRES_MAX_CONNECTIONS_PER_POOL,
+            index_config is not None,
+        )
+        if settings.POSTGRES_MAX_CONNECTIONS_PER_POOL <= 1:
+            logger.warning(
+                "PostgreSQL store pool max_size=%d may serialize concurrent memory queries",
+                settings.POSTGRES_MAX_CONNECTIONS_PER_POOL,
+            )
         try:
-            index_config = _store_index_config()
             store = AsyncPostgresStore(pool, index=index_config)  # type: ignore[bad-argument-type]
             await store.setup()
             yield store

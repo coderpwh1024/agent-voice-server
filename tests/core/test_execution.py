@@ -130,3 +130,63 @@ async def test_business_outcomes_remain_distinct(metadata, expected):
     await execution.finish(AIMessage(content="结果", response_metadata=metadata))
     assert execution.snapshot.status == expected
     assert execution.snapshot.steps[0].status == expected
+
+
+@pytest.mark.asyncio
+async def test_bound_progress_persists_non_submit_steps_asynchronously_and_flushes_on_finish():
+    release_first_write = asyncio.Event()
+    first_write_started = asyncio.Event()
+    writes: list[tuple[int, str]] = []
+
+    class SlowOnceStore(InMemoryStore):
+        async def aput(self, namespace, key, value, index=None, *, ttl=None):
+            if not first_write_started.is_set():
+                first_write_started.set()
+                await release_first_write.wait()
+            writes.append((value["sequence"], value["status"]))
+            await super().aput(namespace, key, value, index=index, ttl=ttl)
+
+    store = SlowOnceStore()
+    dispatched: list[dict] = []
+    execution = ExecutionTrace(
+        {"configurable": {"user_id": "42", "thread_id": "thread"}},
+        store,
+        lambda payload: dispatched.append(payload),
+        "input",
+    )
+
+    async with execution.bind():
+        # Non-submit steps return immediately without blocking on slow store.aput.
+        async with asyncio.timeout(0.2):
+            await progress("memory.search", "检索相关记忆")
+            await progress("memory.search", "检索相关记忆", "succeeded")
+            await progress("chat.answer", "生成回复")
+        assert len(dispatched) == 3
+        await asyncio.sleep(0)
+        assert first_write_started.is_set()
+
+        finish_task = asyncio.create_task(execution.finish(AIMessage(content="最终回复")))
+        await asyncio.sleep(0)
+        # finish() must wait for the in-flight background write so older state never wins.
+        assert not finish_task.done()
+        release_first_write.set()
+        await finish_task
+
+    rows = await execution_history(store, "42", "thread")
+    assert len(rows) == 1
+    assert rows[0].status == "succeeded"
+    assert rows[0].text == "最终回复"
+    assert writes[-1] == (rows[0].sequence, "succeeded")
+
+
+@pytest.mark.asyncio
+async def test_submit_stage_persists_synchronously_inside_bind():
+    store = InMemoryStore()
+    execution = trace(store)
+    async with execution.bind():
+        await progress("video.submit", "提交视频任务")
+        rows = await execution_history(store, "42", "thread")
+        assert len(rows) == 1
+        assert rows[0].steps[0].stage == "video.submit"
+        assert rows[0].steps[0].status == "running"
+        await execution.finish(AIMessage(content="已提交"))

@@ -26,8 +26,6 @@ from app.core.skills import EmailSkill, SkillDefinition
 from app.core.speech import validate_speech_configuration
 from app.schemas.image import ImageModel
 from app.schemas.llm import (
-    AlibabaModelName,
-    AllModelEnum,
     AnthropicModelName,
     AWSModelName,
     AzureOpenAIModelName,
@@ -35,6 +33,7 @@ from app.schemas.llm import (
     FakeModelName,
     GoogleModelName,
     GroqModelName,
+    ModelName,
     OllamaModelName,
     OpenAICompatibleName,
     OpenAIModelName,
@@ -44,6 +43,24 @@ from app.schemas.llm import (
 )
 from app.schemas.prompts import ChatPromptKeys, ChatPrompts
 from app.schemas.voice import VoiceOption, normalize_wake_word
+
+_STATIC_PROVIDER_MODELS: dict[Provider, tuple[str, ...]] = {
+    Provider.OPENAI: tuple(m.value for m in OpenAIModelName),
+    Provider.OPENAI_COMPATIBLE: tuple(m.value for m in OpenAICompatibleName),
+    Provider.DEEPSEEK: tuple(m.value for m in DeepseekModelName),
+    Provider.ANTHROPIC: tuple(m.value for m in AnthropicModelName),
+    Provider.GOOGLE: tuple(m.value for m in GoogleModelName),
+    Provider.VERTEXAI: tuple(m.value for m in VertexAIModelName),
+    Provider.GROQ: tuple(m.value for m in GroqModelName),
+    Provider.AWS: tuple(m.value for m in AWSModelName),
+    Provider.OLLAMA: tuple(m.value for m in OllamaModelName),
+    Provider.OPENROUTER: tuple(m.value for m in OpenRouterModelName),
+    Provider.FAKE: tuple(m.value for m in FakeModelName),
+    Provider.AZURE_OPENAI: tuple(m.value for m in AzureOpenAIModelName),
+}
+_STATIC_PROVIDER_MODEL_NAMES = frozenset(
+    name for names in _STATIC_PROVIDER_MODELS.values() for name in names
+)
 
 
 class DatabaseType(StrEnum):
@@ -217,6 +234,7 @@ class Settings(BaseSettings):
 
     DASHSCOPE_API_KEY: SecretStr | None = None
     DASHSCOPE_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    DASHSCOPE_MODELS: list[ModelName] = Field(default_factory=list)
     DASHSCOPE_ENABLE_SEARCH: bool = True
     DASHSCOPE_EXPLICIT_CACHE_ENABLED: bool = False
     CHAT_LLM_ENABLE_THINKING: bool = False
@@ -234,8 +252,8 @@ class Settings(BaseSettings):
     OPENROUTER_API_KEY: SecretStr | None = None
 
     # If DEFAULT_MODEL is None, it will be set in model_post_init
-    DEFAULT_MODEL: AllModelEnum | None = None  # type: ignore[assignment]
-    AVAILABLE_MODELS: set[AllModelEnum] = set()  # type: ignore[assignment]
+    DEFAULT_MODEL: ModelName | None = None
+    AVAILABLE_MODELS: set[ModelName] = Field(default_factory=set)
 
     # Set openai compatible api, mainly used for proof of concept
     COMPATIBLE_MODEL: str | None = None
@@ -281,7 +299,7 @@ class Settings(BaseSettings):
     POSTGRES_DB: str | None = "agent_service"
     POSTGRES_APPLICATION_NAME: str = "agent-service-toolkit"
     POSTGRES_MIN_CONNECTIONS_PER_POOL: int = 1
-    POSTGRES_MAX_CONNECTIONS_PER_POOL: int = 1
+    POSTGRES_MAX_CONNECTIONS_PER_POOL: int = 8
 
     RAG_COLLECTION_NAME: str = "acmetech-employee-handbook"
     RAG_TOP_K: int = Field(default=5, ge=1, le=50)
@@ -450,16 +468,8 @@ class Settings(BaseSettings):
     def chat_prompts(self, value: ChatPrompts) -> None:
         self._chat_prompts = value
 
-    def model_post_init(self, __context: Any) -> None:
-        has_nacos_password = bool(self.NACOS_PASSWORD and self.NACOS_PASSWORD.get_secret_value())
-        if bool(self.NACOS_USERNAME) != has_nacos_password:
-            raise ValueError("NACOS_USERNAME and NACOS_PASSWORD must be configured together")
-
-        voice_ids = [voice.id for voice in self.VOICE_REALTIME_VOICES]
-        if len(voice_ids) != len(set(voice_ids)):
-            raise ValueError("VOICE_REALTIME_VOICES must contain unique voice IDs")
-
-        api_keys = {
+    def _provider_flags(self) -> dict[Provider, Any]:
+        return {
             Provider.ALIBABA: self.DASHSCOPE_API_KEY,
             Provider.OPENAI: self.OPENAI_API_KEY,
             Provider.OPENAI_COMPATIBLE: self.COMPATIBLE_BASE_URL and self.COMPATIBLE_MODEL,
@@ -474,6 +484,54 @@ class Settings(BaseSettings):
             Provider.AZURE_OPENAI: self.AZURE_OPENAI_API_KEY,
             Provider.OPENROUTER: self.OPENROUTER_API_KEY,
         }
+
+    def _other_active_static_models(self) -> set[str]:
+        active: set[str] = set()
+        for provider, enabled in self._provider_flags().items():
+            if enabled and provider != Provider.ALIBABA:
+                active.update(_STATIC_PROVIDER_MODELS.get(provider, ()))
+        return active
+
+    def dashscope_models(self) -> tuple[str, ...]:
+        """Return DashScope chat model names configured via Nacos or environment settings."""
+        other_active_static = self._other_active_static_models()
+        models: list[str] = []
+        seen: set[str] = set()
+        for model in self.DASHSCOPE_MODELS:
+            name = str(model)
+            if name not in seen:
+                seen.add(name)
+                models.append(name)
+        if self.DEFAULT_MODEL is not None:
+            default_name = str(self.DEFAULT_MODEL)
+            is_dashscope_default = (
+                default_name not in other_active_static
+                if self.DASHSCOPE_API_KEY
+                else default_name not in _STATIC_PROVIDER_MODEL_NAMES
+            )
+            if is_dashscope_default and default_name not in seen:
+                seen.add(default_name)
+                models.insert(0, default_name)
+        return tuple(models)
+
+    def is_dashscope_model(self, model_name: str | None) -> bool:
+        """Return whether `model_name` resolves to a configured DashScope chat model."""
+        if not model_name:
+            return False
+        return str(model_name) in self.dashscope_models()
+
+    def model_post_init(self, __context: Any) -> None:
+        has_nacos_password = bool(self.NACOS_PASSWORD and self.NACOS_PASSWORD.get_secret_value())
+        if bool(self.NACOS_USERNAME) != has_nacos_password:
+            raise ValueError("NACOS_USERNAME and NACOS_PASSWORD must be configured together")
+
+        voice_ids = [voice.id for voice in self.VOICE_REALTIME_VOICES]
+        if len(voice_ids) != len(set(voice_ids)):
+            raise ValueError("VOICE_REALTIME_VOICES must contain unique voice IDs")
+
+        self.DASHSCOPE_MODELS = list(dict.fromkeys(str(m) for m in self.DASHSCOPE_MODELS))
+
+        api_keys = self._provider_flags()
         active_keys = [k for k, v in api_keys.items() if v]
         if not active_keys:
             if self.NACOS_ENABLED and self.NACOS_CONFIG_DATA_ID:
@@ -487,9 +545,11 @@ class Settings(BaseSettings):
         for provider in active_keys:
             match provider:
                 case Provider.ALIBABA:
-                    if self.DEFAULT_MODEL is None:
-                        self.DEFAULT_MODEL = AlibabaModelName.QWEN_4_MAX
-                    self.AVAILABLE_MODELS.update(set(AlibabaModelName))
+                    configured = self.dashscope_models()
+                    if configured:
+                        if self.DEFAULT_MODEL is None:
+                            self.DEFAULT_MODEL = configured[0]
+                        self.AVAILABLE_MODELS.update(configured)
                 case Provider.OPENAI:
                     if self.DEFAULT_MODEL is None:
                         self.DEFAULT_MODEL = OpenAIModelName.GPT_5_NANO
@@ -563,9 +623,24 @@ class Settings(BaseSettings):
                 case _:
                     raise ValueError(f"Unknown provider: {provider}")
 
+        if not self.AVAILABLE_MODELS:
+            if self.NACOS_ENABLED and self.NACOS_CONFIG_DATA_ID:
+                return
+            if Provider.ALIBABA in active_keys:
+                raise ValueError(
+                    "DashScope chat model must be configured via models.dashscope.default_model "
+                    "(DEFAULT_MODEL) or models.dashscope.models (DASHSCOPE_MODELS)."
+                )
+            raise ValueError("At least one LLM API key must be provided.")
+
     def require_model_provider(self) -> None:
         """Reject a resolved runtime configuration without an available model provider."""
         if not self.AVAILABLE_MODELS:
+            if self.DASHSCOPE_API_KEY:
+                raise ValueError(
+                    "DashScope chat model must be configured via models.dashscope.default_model "
+                    "(DEFAULT_MODEL) or models.dashscope.models (DASHSCOPE_MODELS)."
+                )
             raise ValueError("At least one LLM API key must be provided.")
 
     def require_voice_configuration(self) -> None:

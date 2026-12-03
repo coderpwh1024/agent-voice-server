@@ -36,13 +36,23 @@ logger = logging.getLogger(__name__)
 _TOKEN_RE = re.compile(r"[a-z0-9_]+")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 _FACT_KEY_HINTS: dict[str, set[str]] = {
-    "home_city": {"住", "居住", "搬到", "搬家", "城市", "老家", "地址", "哪"},
+    "home_city": {"住", "居住", "搬到", "搬家", "城市", "老家", "地址", "哪", "生活", "所在"},
     "preferred_name": {"叫", "名字", "称呼", "昵称"},
     "response_style": {"回答", "风格", "简短", "简洁", "详细", "语气"},
-    "preference": {"喜欢", "偏好", "习惯", "讨厌", "忌口"},
-    "status": {"状态", "进度", "目前", "现在"},
-    "decision": {"决定", "定下来", "方案", "采用"},
+    "preference": {"喜欢", "偏好", "习惯", "讨厌", "忌口", "爱好", "爱吃", "不吃", "常喝"},
+    "status": {"状态", "进度", "目前", "现在", "情况", "进展"},
+    "decision": {"决定", "定下来", "方案", "采用", "确认", "敲定"},
 }
+_TOPIC_HINTS: dict[str, set[str]] = {
+    "image": {"图片", "图像", "照片", "画", "海报", "封面", "配图"},
+    "video": {"视频", "影片", "短片", "动画", "镜头", "成片"},
+    "email": {"邮件", "邮箱", "发信", "预约", "通知"},
+    "project": {"项目", "需求", "方案", "版本", "开发", "上线", "评审", "接口", "工作"},
+}
+_RECENT_RECAP_RE = re.compile(
+    r"最近|近期|上次|之前|此前|过去|回顾|总结|盘点|记不记得|还记得|记得我|关于我|聊过|说过|提过|做过|安排|进展|计划|历史|以前",
+    re.IGNORECASE,
+)
 
 _ALL_LAYERS: tuple[MemoryLayer, ...] = (
     "core_profile",
@@ -51,6 +61,7 @@ _ALL_LAYERS: tuple[MemoryLayer, ...] = (
     "procedural",
     "digest",
 )
+_HOT_LAYERS: frozenset[MemoryLayer] = frozenset({"core_profile", "procedural"})
 _LAYER_NAMESPACE: dict[MemoryLayer, str] = {
     "core_profile": "core_profile",
     "semantic_entity": "entities",
@@ -116,10 +127,16 @@ def _score_components(
         item_terms = _lexical_terms(item.text)
         if item.subject:
             item_terms |= _lexical_terms(item.subject)
+        if item.evidence:
+            item_terms |= _lexical_terms(item.evidence)
+        if item.scope and item.scope != "global":
+            item_terms |= _lexical_terms(item.scope)
         for alias in item.aliases:
             item_terms |= _lexical_terms(alias)
         if item.fact_key and item.fact_key in _FACT_KEY_HINTS:
             item_terms |= _FACT_KEY_HINTS[item.fact_key]
+        if item.topic and item.topic in _TOPIC_HINTS:
+            item_terms |= _TOPIC_HINTS[item.topic]
         overlap = len(query_terms & item_terms)
         if overlap:
             match_signal += overlap / max(1.0, len(query_terms) ** 0.5)
@@ -127,12 +144,21 @@ def _score_components(
             item_cjk = _cjk_chars(item.text)
             if item.subject:
                 item_cjk |= _cjk_chars(item.subject)
+            if item.evidence:
+                item_cjk |= _cjk_chars(item.evidence)
             for alias in item.aliases:
                 item_cjk |= _cjk_chars(alias)
             if item.fact_key and item.fact_key in _FACT_KEY_HINTS:
                 item_cjk |= {
                     ch
                     for hint in _FACT_KEY_HINTS[item.fact_key]
+                    for ch in hint
+                    if "\u4e00" <= ch <= "\u9fff"
+                }
+            if item.topic and item.topic in _TOPIC_HINTS:
+                item_cjk |= {
+                    ch
+                    for hint in _TOPIC_HINTS[item.topic]
                     for ch in hint
                     if "\u4e00" <= ch <= "\u9fff"
                 }
@@ -353,12 +379,20 @@ class LayeredMemoryService:
         try:
             async with asyncio.timeout(settings.LAYERED_MEMORY_SEARCH_TIMEOUT_SECONDS):
                 profile, procedures, cache_hit = await self._load_hot_tier(user_id)
+            duration_ms = int((monotonic() - started) * 1000)
+            logger.info(
+                "Hot-tier layered memory loaded cache_hit=%s profile=%d procedures=%d duration_ms=%d",
+                cache_hit,
+                len(profile[:6]),
+                len(procedures),
+                duration_ms,
+            )
             return LayeredMemoryRecallContext(
                 core_profile=profile[:6],
                 procedures=procedures,
                 status="available",
                 cache_hit=cache_hit,
-                duration_ms=int((monotonic() - started) * 1000),
+                duration_ms=duration_ms,
             )
         except Exception as exc:
             logger.warning("Hot-tier layered memory load failed error_type=%s", type(exc).__name__)
@@ -446,16 +480,55 @@ class LayeredMemoryService:
         selected_entities = _pick(entity_rows, 5, min_lexical_for_match=bool(query_terms))
         selected_episodes = _pick(episode_rows, 4, min_lexical_for_match=True)
         selected_digests = _pick(digest_rows, 2, min_lexical_for_match=True)
+        recap_query = bool(_RECENT_RECAP_RE.search(query))
+        recap_added = 0
+        if recap_query:
+
+            def _top_up_recent(
+                rows: list[tuple[LayeredMemoryItem, float | None]],
+                chosen: list[LayeredMemoryItem],
+                max_items: int,
+            ) -> int:
+                nonlocal remaining
+                if len(chosen) >= max_items:
+                    return 0
+                existing_ids = {item.id for item in chosen}
+                candidates = [
+                    item
+                    for item, _ in rows
+                    if item.is_active
+                    and item.id not in existing_ids
+                    and (not scope or item.scope in {"global", scope})
+                ]
+                candidates.sort(
+                    key=lambda item: item.event_at or item.updated_at,
+                    reverse=True,
+                )
+                added = 0
+                for item in candidates:
+                    if len(chosen) >= max_items:
+                        break
+                    if len(item.text) <= remaining:
+                        chosen.append(item)
+                        remaining -= len(item.text)
+                        added += 1
+                return added
+
+            recap_added += _top_up_recent(digest_rows, selected_digests, 2)
+            recap_added += _top_up_recent(episode_rows, selected_episodes, 4)
+            recap_added += _top_up_recent(entity_rows, selected_entities, 5)
+
         duration_ms = int((monotonic() - started) * 1000)
         logger.info(
             "Layered memory retrieved cache_hit=%s profile=%d entities=%d episodes=%d "
-            "digests=%d procedures=%d duration_ms=%d",
+            "digests=%d procedures=%d recap_fallback=%d duration_ms=%d",
             cache_hit,
             len(selected_profile),
             len(selected_entities),
             len(selected_episodes),
             len(selected_digests),
             len(procedures),
+            recap_added,
             duration_ms,
         )
         return LayeredMemoryRecallContext(
@@ -540,7 +613,8 @@ class LayeredMemoryService:
                     }
                 )
                 await self.store.aput(ns, str(reinforced.id), reinforced.model_dump(mode="json"))
-                _hot_cache_for(self.store).invalidate(user_id)
+                if payload.layer in _HOT_LAYERS:
+                    _hot_cache_for(self.store).invalidate(user_id)
                 logger.info(
                     "Layered memory reinforced layer=%s item_id=%s count=%d",
                     payload.layer,
@@ -561,7 +635,8 @@ class LayeredMemoryService:
             superseded_count += 1
 
         await self.store.aput(ns, str(new_item.id), new_item.model_dump(mode="json"))
-        _hot_cache_for(self.store).invalidate(user_id)
+        if new_item.layer in _HOT_LAYERS:
+            _hot_cache_for(self.store).invalidate(user_id)
         logger.info(
             "Layered memory upserted layer=%s category=%s item_id=%s superseded=%d",
             new_item.layer,
@@ -617,7 +692,8 @@ class LayeredMemoryService:
             str(updated.id),
             updated.model_dump(mode="json"),
         )
-        _hot_cache_for(self.store).invalidate(user_id)
+        if existing.layer in _HOT_LAYERS:
+            _hot_cache_for(self.store).invalidate(user_id)
         logger.info(
             "Layered memory updated layer=%s item_id=%s revision=%d",
             updated.layer,
@@ -644,7 +720,8 @@ class LayeredMemoryService:
             str(forgotten.id),
             forgotten.model_dump(mode="json"),
         )
-        _hot_cache_for(self.store).invalidate(user_id)
+        if existing.layer in _HOT_LAYERS:
+            _hot_cache_for(self.store).invalidate(user_id)
         logger.info("Layered memory forgotten layer=%s item_id=%s", existing.layer, existing.id)
         return True
 

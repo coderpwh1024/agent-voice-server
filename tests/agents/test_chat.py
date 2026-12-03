@@ -53,9 +53,9 @@ def chat_model(response):
 @pytest.mark.parametrize(
     ("model_name", "enabled", "video_enabled", "expected_search"),
     [
-        ("qwen3.8-max", True, False, True),
-        ("qwen3.8-max", True, True, True),
-        ("qwen3.8-max", False, False, False),
+        ("qwen3.8-flash", True, False, True),
+        ("qwen3.8-flash", True, True, True),
+        ("qwen3.8-flash", False, False, False),
         ("gpt-5-nano", True, False, False),
     ],
 )
@@ -63,6 +63,7 @@ async def test_bailian_search_is_scoped_to_main_answer(
     monkeypatch, model_name, enabled, video_enabled, expected_search
 ):
     monkeypatch.setattr(settings, "DASHSCOPE_ENABLE_SEARCH", enabled)
+    monkeypatch.setattr(settings, "DASHSCOPE_MODELS", ["qwen3.8-flash"])
     monkeypatch.setattr(settings, "VIDEO_SKILL_ENABLED", video_enabled)
     requests = []
 

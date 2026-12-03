@@ -10,6 +10,7 @@ def configured():
         AUTH_SECRET=SecretStr("trusted"),
         APP_TOKEN_SECRET=SecretStr("a" * 32),
         DASHSCOPE_API_KEY=SecretStr("key"),
+        DEFAULT_MODEL="qwen3.8-flash",
         QINIU_ACCESS_KEY=SecretStr("ak"),
         QINIU_SECRET_KEY=SecretStr("sk"),
         QINIU_BUCKET_NAME="bucket",

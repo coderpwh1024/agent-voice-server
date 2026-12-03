@@ -43,7 +43,12 @@ def _use_transport(
 async def test_official_amap_streamable_http_uses_query_key_and_calls_weather(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    config = Settings(_env_file=None, NACOS_ENABLED=True, DASHSCOPE_API_KEY=SecretStr("chat-test"))
+    config = Settings(
+        _env_file=None,
+        NACOS_ENABLED=True,
+        DASHSCOPE_API_KEY=SecretStr("chat-test"),
+        DEFAULT_MODEL="qwen3.8-flash",
+    )
     apply_remote_settings(
         config, f"mcp:\n  amap_maps:\n    url: https://mcp.amap.com/mcp\n    key: {AMAP_KEY}\n"
     )

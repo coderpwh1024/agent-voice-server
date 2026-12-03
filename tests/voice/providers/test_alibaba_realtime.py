@@ -51,3 +51,128 @@ async def test_audio_stream_can_outlive_first_audio_deadline(monkeypatch):
     assert await anext(stream) == pcm
     await asyncio.sleep(0.04)
     assert [chunk async for chunk in stream] == [pcm]
+
+
+@pytest.mark.asyncio
+async def test_connection_aborts_transport_immediately_on_cancel(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from pydantic import SecretStr
+
+    import app.services.voice.providers.alibaba_realtime as realtime_module
+
+    captured: dict[str, object] = {}
+
+    class FakeTransport:
+        def __init__(self) -> None:
+            self.aborted = False
+
+        def abort(self) -> None:
+            self.aborted = True
+
+    class HangingCloseWebSocket:
+        def __init__(self) -> None:
+            self.transport = FakeTransport()
+            self.closed = False
+
+        async def close(self) -> None:
+            if not self.transport.aborted:
+                await asyncio.sleep(2.0)
+            self.closed = True
+
+    fake_ws = HangingCloseWebSocket()
+
+    @asynccontextmanager
+    async def fake_connect(endpoint, **kwargs):
+        captured["endpoint"] = endpoint
+        captured["close_timeout"] = kwargs["close_timeout"]
+        try:
+            yield fake_ws
+        finally:
+            await fake_ws.close()
+
+    monkeypatch.setattr(realtime_module, "connect", fake_connect)
+    provider = AlibabaRealtime(
+        settings.model_copy(
+            update={
+                "DASHSCOPE_API_KEY": SecretStr("test-key"),
+                "VOICE_REALTIME_URL": "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+            }
+        )
+    )
+    entered = asyncio.Event()
+
+    async def use_connection() -> None:
+        async with provider.connection("qwen-audio-3.1-tts-flash", "tts"):
+            entered.set()
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(use_connection())
+    await entered.wait()
+    task.cancel()
+    async with asyncio.timeout(0.2):
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert captured["close_timeout"] == AlibabaRealtime.CLOSE_TIMEOUT
+    assert AlibabaRealtime.CLOSE_TIMEOUT <= 0.5
+    assert fake_ws.transport.aborted is True
+    assert fake_ws.closed is True
+
+
+@pytest.mark.asyncio
+async def test_connection_aborts_if_cancelled_during_close_handshake(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from pydantic import SecretStr
+
+    import app.services.voice.providers.alibaba_realtime as realtime_module
+
+    class FakeTransport:
+        def __init__(self) -> None:
+            self.aborted = False
+
+        def abort(self) -> None:
+            self.aborted = True
+
+    closing = asyncio.Event()
+
+    class SlowCloseWebSocket:
+        def __init__(self) -> None:
+            self.transport = FakeTransport()
+
+        async def close(self) -> None:
+            closing.set()
+            await asyncio.Event().wait()
+
+    fake_ws = SlowCloseWebSocket()
+
+    @asynccontextmanager
+    async def fake_connect(endpoint, **kwargs):
+        try:
+            yield fake_ws
+        finally:
+            await fake_ws.close()
+
+    monkeypatch.setattr(realtime_module, "connect", fake_connect)
+    provider = AlibabaRealtime(
+        settings.model_copy(
+            update={
+                "DASHSCOPE_API_KEY": SecretStr("test-key"),
+                "VOICE_REALTIME_URL": "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+            }
+        )
+    )
+
+    async def use_connection() -> None:
+        async with provider.connection("qwen-audio-3.1-tts-flash", "tts"):
+            return
+
+    task = asyncio.create_task(use_connection())
+    await closing.wait()
+    task.cancel()
+    async with asyncio.timeout(0.2):
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert fake_ws.transport.aborted is True

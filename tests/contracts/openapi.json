@@ -3301,15 +3301,6 @@
   },
   "components": {
     "schemas": {
-      "AWSModelName": {
-        "type": "string",
-        "enum": [
-          "global.anthropic.claude-haiku-4-5-20251001-v1:0",
-          "global.anthropic.claude-sonnet-5"
-        ],
-        "title": "AWSModelName",
-        "description": "https://docs.aws.amazon.com/bedrock/latest/userguide/models-supported.html"
-      },
       "ActivityMessage": {
         "properties": {
           "id": {
@@ -3368,68 +3359,6 @@
         ],
         "title": "AgentInfo",
         "description": "Info about an available agent."
-      },
-      "AlibabaModelName": {
-        "type": "string",
-        "enum": [
-          "qwen4-max",
-          "qwen3.8-max"
-        ],
-        "title": "AlibabaModelName",
-        "description": "https://help.aliyun.com/zh/model-studio/models"
-      },
-      "AllModelEnum": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/AlibabaModelName"
-          },
-          {
-            "$ref": "#/components/schemas/OpenAIModelName"
-          },
-          {
-            "$ref": "#/components/schemas/OpenAICompatibleName"
-          },
-          {
-            "$ref": "#/components/schemas/AzureOpenAIModelName"
-          },
-          {
-            "$ref": "#/components/schemas/DeepseekModelName"
-          },
-          {
-            "$ref": "#/components/schemas/AnthropicModelName"
-          },
-          {
-            "$ref": "#/components/schemas/GoogleModelName"
-          },
-          {
-            "$ref": "#/components/schemas/VertexAIModelName"
-          },
-          {
-            "$ref": "#/components/schemas/GroqModelName"
-          },
-          {
-            "$ref": "#/components/schemas/AWSModelName"
-          },
-          {
-            "$ref": "#/components/schemas/OllamaModelName"
-          },
-          {
-            "$ref": "#/components/schemas/OpenRouterModelName"
-          },
-          {
-            "$ref": "#/components/schemas/FakeModelName"
-          }
-        ]
-      },
-      "AnthropicModelName": {
-        "type": "string",
-        "enum": [
-          "claude-haiku-4-5",
-          "claude-sonnet-4-5",
-          "claude-sonnet-5"
-        ],
-        "title": "AnthropicModelName",
-        "description": "https://platform.claude.com/docs/en/docs/about-claude/models"
       },
       "ApiResponse_ChatHistory_": {
         "properties": {
@@ -4434,15 +4363,6 @@
         "type": "object",
         "title": "AudioQualitySummary"
       },
-      "AzureOpenAIModelName": {
-        "type": "string",
-        "enum": [
-          "azure-gpt-5",
-          "azure-gpt-5-mini"
-        ],
-        "title": "AzureOpenAIModelName",
-        "description": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure"
-      },
       "BinaryInputContent": {
         "properties": {
           "type": {
@@ -4830,15 +4750,6 @@
         ],
         "title": "DailyChatConversation",
         "description": "Messages added to a conversation on one UTC calendar day."
-      },
-      "DeepseekModelName": {
-        "type": "string",
-        "enum": [
-          "deepseek-v4-flash",
-          "deepseek-v4-pro"
-        ],
-        "title": "DeepseekModelName",
-        "description": "https://api-docs.deepseek.com/quick_start/pricing"
       },
       "DeveloperMessage": {
         "properties": {
@@ -5493,14 +5404,6 @@
         ],
         "title": "ExecutionStep"
       },
-      "FakeModelName": {
-        "type": "string",
-        "enum": [
-          "fake"
-        ],
-        "title": "FakeModelName",
-        "description": "Fake model for testing."
-      },
       "Feedback": {
         "properties": {
           "run_id": {
@@ -5580,29 +5483,6 @@
         ],
         "title": "FunctionCall",
         "description": "Name and arguments of a function call."
-      },
-      "GoogleModelName": {
-        "type": "string",
-        "enum": [
-          "gemini-2.5-pro",
-          "gemini-3.1-flash-lite",
-          "gemini-3.5-flash",
-          "gemini-3.5-flash-lite",
-          "gemini-3.6-flash",
-          "gemini-3.1-pro-preview"
-        ],
-        "title": "GoogleModelName",
-        "description": "https://ai.google.dev/gemini-api/docs/models/gemini"
-      },
-      "GroqModelName": {
-        "type": "string",
-        "enum": [
-          "openai/gpt-oss-20b",
-          "openai/gpt-oss-120b",
-          "openai/gpt-oss-safeguard-20b"
-        ],
-        "title": "GroqModelName",
-        "description": "https://console.groq.com/docs/models"
       },
       "HTTPValidationError": {
         "properties": {
@@ -7082,44 +6962,6 @@
         "type": "object",
         "title": "LayeredMemoryUpdate"
       },
-      "OllamaModelName": {
-        "type": "string",
-        "enum": [
-          "ollama"
-        ],
-        "title": "OllamaModelName",
-        "description": "https://ollama.com/search"
-      },
-      "OpenAICompatibleName": {
-        "type": "string",
-        "enum": [
-          "openai-compatible"
-        ],
-        "title": "OpenAICompatibleName",
-        "description": "https://platform.openai.com/docs/guides/text-generation"
-      },
-      "OpenAIModelName": {
-        "type": "string",
-        "enum": [
-          "gpt-5-nano",
-          "gpt-5-mini",
-          "gpt-5.1",
-          "gpt-5.6-luna",
-          "gpt-5.6-terra",
-          "gpt-5.6-sol"
-        ],
-        "title": "OpenAIModelName",
-        "description": "https://platform.openai.com/docs/models"
-      },
-      "OpenRouterModelName": {
-        "type": "string",
-        "enum": [
-          "google/gemini-3.5-flash",
-          "google/gemini-3.6-flash"
-        ],
-        "title": "OpenRouterModelName",
-        "description": "https://openrouter.ai/models"
-      },
       "ReasoningMessage": {
         "properties": {
           "id": {
@@ -7378,7 +7220,10 @@
           },
           "models": {
             "items": {
-              "$ref": "#/components/schemas/AllModelEnum"
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^\\S+$"
             },
             "type": "array",
             "title": "Models",
@@ -7393,7 +7238,11 @@
             ]
           },
           "default_model": {
-            "$ref": "#/components/schemas/AllModelEnum",
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^\\S+$",
+            "title": "Default Model",
             "description": "Default model used when none is specified."
           }
         },
@@ -7430,7 +7279,10 @@
           "model": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AllModelEnum"
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^\\S+$"
               },
               {
                 "type": "null"
@@ -7439,7 +7291,6 @@
             "title": "Model",
             "description": "LLM Model to use for the agent. Defaults to the default model set in the settings of the service.",
             "examples": [
-              "qwen3.8-max",
               "claude-haiku-4-5"
             ]
           },
@@ -7867,7 +7718,10 @@
           "model": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AllModelEnum"
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^\\S+$"
               },
               {
                 "type": "null"
@@ -7876,7 +7730,6 @@
             "title": "Model",
             "description": "LLM Model to use for the agent. Defaults to the default model set in the settings of the service.",
             "examples": [
-              "qwen3.8-max",
               "claude-haiku-4-5"
             ]
           },
@@ -8110,19 +7963,6 @@
           "type"
         ],
         "title": "ValidationError"
-      },
-      "VertexAIModelName": {
-        "type": "string",
-        "enum": [
-          "models/gemini-2.5-pro",
-          "models/gemini-3.1-flash-lite",
-          "models/gemini-3.5-flash",
-          "models/gemini-3.5-flash-lite",
-          "models/gemini-3.6-flash",
-          "models/gemini-3.1-pro-preview"
-        ],
-        "title": "VertexAIModelName",
-        "description": "https://cloud.google.com/vertex-ai/generative-ai/docs/models"
       },
       "VideoCreate": {
         "properties": {
@@ -8602,12 +8442,16 @@
           "model": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AllModelEnum"
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^\\S+$"
               },
               {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Model"
           },
           "voice": {
             "type": "string",
@@ -8769,12 +8613,16 @@
           "model": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/AllModelEnum"
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^\\S+$"
               },
               {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Model"
           },
           "thread_id": {
             "anyOf": [

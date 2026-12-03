@@ -127,3 +127,30 @@ def test_visual_markup_is_safe_across_stream_splits(source, spoken):
         phrases += speech.feed(source[offset:], final=True)
         actual = re.sub(r"\s+", "", "".join(phrases)).rstrip("。")
         assert actual == spoken.rstrip("。"), offset
+
+
+def test_timed_flush_prefers_existing_clause_boundary_over_mid_word_split():
+    speech = SpeechText()
+    first = speech.feed("亲爱的，你这心情可太“心”潮", flush=True)
+    rest = speech.feed("澎湃了😄\n\n星图计划收尾了。", final=True)
+
+    assert first == ["亲爱的，"]
+    assert rest == ["你这心情可太“心”潮澎湃了\n\n星图计划收尾了。"]
+
+
+def test_timed_flush_avoids_dangling_opening_quote_without_punctuation():
+    speech = SpeechText()
+    first = speech.feed("你上周的行程可太“", flush=True)
+    rest = speech.feed("周”全充实了。", final=True)
+
+    assert first == ["你上周的行程可太"]
+    assert rest == ["“周”全充实了。"]
+
+
+def test_tilde_and_eight_char_opening_comma_flush_first_chunk_early():
+    assert SpeechText().feed("随时接上你的节奏～接下来继续聊。", final=True) == [
+        "随时接上你的节奏～",
+        "接下来继续聊。",
+    ]
+    assert SpeechText().feed("你现在住在上海浦东，天气不错") == ["你现在住在上海浦东，"]
+    assert SpeechText().feed("好的，今天的安排已经整理好了。") == ["好的，今天的安排已经整理好了。"]

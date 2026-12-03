@@ -53,14 +53,15 @@ router = APIRouter()
 
 @router.get("/info", response_model=ApiResponse[ServiceMetadata])
 async def info() -> ApiResponse[ServiceMetadata]:
-    models = list(settings.AVAILABLE_MODELS)
-    models.sort()
+    if settings.DEFAULT_MODEL is None:
+        raise HTTPException(status_code=503, detail="No default model configured")
+    models = sorted(str(model) for model in settings.AVAILABLE_MODELS)
     return api_success(
         ServiceMetadata(
             agents=get_all_agent_info(),
             models=models,
             default_agent=DEFAULT_AGENT,
-            default_model=settings.DEFAULT_MODEL,
+            default_model=str(settings.DEFAULT_MODEL),
         )
     )
 

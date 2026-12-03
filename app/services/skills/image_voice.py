@@ -156,15 +156,41 @@ def _image_number(text: str) -> int:
     return 0
 
 
+@dataclass(frozen=True)
+class _ImageCandidate:
+    message_id: str
+    values: dict[str, Any]
+    user_id: str
+    recent_id: int | None
+    candidate_ids: list[int]
+    text: str
+    normalized: str
+    create: bool
+    edit: bool
+    reference: bool
+    lookup_request: re.Match[str] | None
+    lookup: bool
+    mentions_image: bool
+    explicit_ids: set[int]
+    accept: re.Match[str] | None
+    stop: bool
+    follow_up: re.Match[str] | None
+
+
 @dataclass
 class ImageVoiceSession:
     message: HumanMessage
     saved: dict[str, Any] | None
     writer: StreamWriter
 
-    async def answer(self, model: BaseChatModel, config: RunnableConfig) -> AIMessage | None:
-        previous, self.saved = self.saved, None
-        message_id = self.message.id or ""
+    @classmethod
+    def _match_candidate(
+        cls,
+        message: HumanMessage,
+        saved: dict[str, Any] | None,
+        config: RunnableConfig,
+    ) -> _ImageCandidate | None:
+        message_id = message.id or ""
         if not message_id.startswith("voice-input-") or not config.get("metadata", {}).get(
             "execution_response_id"
         ):
@@ -177,10 +203,10 @@ class ImageVoiceSession:
             return None
         if not re.fullmatch(r"[1-9][0-9]{0,18}", user_id) or int(user_id) > 2**63 - 1:
             return None
-        dialogue = self._active_dialogue(previous, user_id)
+        dialogue = cls._active_dialogue(saved, user_id)
         recent_id = dialogue.image_id if dialogue else None
         candidate_ids = dialogue.candidate_ids if dialogue else []
-        text = self.message.text.strip()
+        text = message.text.strip()
         normalized = unicodedata.normalize("NFKC", text)
         create = bool(_CREATE.search(text))
         edit = bool(_EDIT.search(text))
@@ -205,6 +231,57 @@ class ImageVoiceSession:
             or (recent_id and ((edit and reference) or (lookup and (explicit_ids or reference))))
         ):
             return None
+        return _ImageCandidate(
+            message_id=message_id,
+            values=values,
+            user_id=user_id,
+            recent_id=recent_id,
+            candidate_ids=candidate_ids,
+            text=text,
+            normalized=normalized,
+            create=create,
+            edit=edit,
+            reference=reference,
+            lookup_request=lookup_request,
+            lookup=lookup,
+            mentions_image=mentions_image,
+            explicit_ids=explicit_ids,
+            accept=accept,
+            stop=stop,
+            follow_up=follow_up,
+        )
+
+    @classmethod
+    def is_candidate(
+        cls,
+        message: HumanMessage,
+        saved: dict[str, Any] | None,
+        config: RunnableConfig,
+    ) -> bool:
+        return cls._match_candidate(message, saved, config) is not None
+
+    async def answer(self, model: BaseChatModel, config: RunnableConfig) -> AIMessage | None:
+        previous, self.saved = self.saved, None
+        candidate = self._match_candidate(self.message, previous, config)
+        if candidate is None:
+            return None
+        message_id = candidate.message_id
+        values = candidate.values
+        user_id = candidate.user_id
+        recent_id = candidate.recent_id
+        candidate_ids = candidate.candidate_ids
+        text = candidate.text
+        normalized = candidate.normalized
+        create = candidate.create
+        edit = candidate.edit
+        reference = candidate.reference
+        lookup_request = candidate.lookup_request
+        lookup = candidate.lookup
+        mentions_image = candidate.mentions_image
+        explicit_ids = candidate.explicit_ids
+        accept = candidate.accept
+        stop = candidate.stop
+        follow_up = candidate.follow_up
         skill = settings.image_skill
         if not settings.IMAGE_SKILL_ENABLED or skill is None:
             return _reply("语音图像技能暂不可用，可以在图像工作室操作。", "unavailable")

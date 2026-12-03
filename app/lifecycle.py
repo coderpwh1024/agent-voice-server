@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from redis.asyncio import Redis
 
 from app.agents import DEFAULT_AGENT, get_agent
-from app.core import settings
+from app.core import get_model, settings
 from app.core.database import get_postgres_connection_string
 from app.core.nacos import NacosIntegration
 from app.core.observability import langfuse_lifespan
@@ -41,6 +41,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     nacos = NacosIntegration(settings)
     try:
         await nacos.load_remote_config()
+        get_model.cache_clear()
         settings.require_amap_mcp_configuration()
         # Initialize both checkpointer (for short-term memory) and store (for long-term memory)
         async with (

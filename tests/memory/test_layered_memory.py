@@ -579,3 +579,117 @@ async def test_voice_chat_copy_binds_runtime_checkpointer_for_archive_recall(mon
     assert "耶加雪菲" in res["messages"][0].content
     tool_msg = model.ainvoke.await_args_list[2].args[0][-1]
     assert "耶加雪菲" in tool_msg.content
+
+
+@pytest.mark.asyncio
+async def test_hot_cache_ignores_non_hot_layer_writes_and_invalidates_hot_layers():
+    store = InMemoryStore()
+    service = LayeredMemoryService(store)
+    profile, _ = await service.upsert_item(
+        "alice",
+        LayeredMemoryCreate(
+            layer="core_profile",
+            category="profile",
+            fact_key="preferred_name",
+            text="称呼我阿文",
+        ),
+    )
+
+    first = await service.retrieve_for_turn("alice", "你好")
+    assert first.cache_hit is False
+    assert [item.text for item in first.core_profile] == ["称呼我阿文"]
+
+    # Warm-layer writes (episodic, semantic_entity, digest) must keep the hot-tier cache warm.
+    episode, _ = await service.upsert_item(
+        "alice",
+        LayeredMemoryCreate(layer="episodic", category="episode", text="今天喝了拿铁"),
+    )
+    await service.update_item("alice", episode.id, LayeredMemoryUpdate(text="今天喝了冰拿铁"))
+    await service.upsert_item(
+        "alice",
+        LayeredMemoryCreate(
+            layer="semantic_entity",
+            category="project",
+            subject="语音服务",
+            fact_key="status",
+            text="语音服务正在做延迟优化",
+        ),
+    )
+    await service.upsert_item(
+        "alice",
+        LayeredMemoryCreate(layer="digest", category="digest", topic="project", text="本周摘要"),
+    )
+    assert await service.forget_item("alice", episode.id) is True
+
+    warm = await service.retrieve_for_turn("alice", "语音服务")
+    assert warm.cache_hit is True
+    assert [item.text for item in warm.core_profile] == ["称呼我阿文"]
+
+    # Hot-layer updates (core_profile, procedural) and forget_all must invalidate immediately.
+    await service.update_item("alice", profile.id, LayeredMemoryUpdate(text="称呼我小林"))
+    reloaded = await service.retrieve_for_turn("alice", "你好")
+    assert reloaded.cache_hit is False
+    assert [item.text for item in reloaded.core_profile] == ["称呼我小林"]
+
+    await service.upsert_item(
+        "alice",
+        LayeredMemoryCreate(
+            layer="procedural",
+            category="procedure",
+            procedure_key="concise_reply",
+            procedure_domain="chat",
+            text="回答简洁",
+            enabled=True,
+        ),
+    )
+    after_proc = await service.retrieve_for_turn("alice", "你好")
+    assert after_proc.cache_hit is False
+    assert [item.procedure_key for item in after_proc.procedures] == ["concise_reply"]
+
+    await service.forget_all("alice")
+    after_clear = await service.retrieve_for_turn("alice", "你好")
+    assert after_clear.cache_hit is False
+    assert after_clear.core_profile == []
+    assert after_clear.procedures == []
+
+
+@pytest.mark.asyncio
+async def test_retrieve_for_turn_matches_topic_evidence_and_recent_recap_without_leaking_noise():
+    store = InMemoryStore()
+    service = LayeredMemoryService(store)
+    await service.upsert_item(
+        "alice",
+        LayeredMemoryCreate(
+            layer="episodic",
+            category="episode",
+            scope="work",
+            topic="video",
+            text="完成了 15 秒海边日落成片导出",
+            evidence="把刚才那个海边日落短片导出来了",
+            event_at=datetime(2026, 12, 1, 10, 0, tzinfo=UTC),
+        ),
+    )
+    await service.upsert_item(
+        "alice",
+        LayeredMemoryCreate(
+            layer="digest",
+            category="digest",
+            scope="work",
+            topic="project",
+            text="已完成网关延迟压测并锁定连接池配置",
+        ),
+    )
+
+    # Topic hint ("视频") and user evidence phrasing should hit directly on Turn 1.
+    video_recall = await service.retrieve_for_turn("alice", "上次视频弄得怎么样")
+    assert any("海边日落" in item.text for item in video_recall.episodes)
+
+    # Broad recap query without exact noun overlap should surface recent digests & episodes on Turn 1.
+    recap_recall = await service.retrieve_for_turn("alice", "我们最近聊过哪些事")
+    assert any("海边日落" in item.text for item in recap_recall.episodes)
+    assert any("网关延迟压测" in item.text for item in recap_recall.digests)
+
+    # Unrelated everyday chat must still stay clean (no high-prior or recency noise).
+    unrelated = await service.retrieve_for_turn("alice", "明天午饭吃面条吗")
+    assert unrelated.episodes == []
+    assert unrelated.digests == []

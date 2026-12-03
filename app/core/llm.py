@@ -11,7 +11,6 @@ from langchain_openai import AzureChatOpenAI, ChatOpenAI
 
 from app.core.settings import settings
 from app.schemas.llm import (
-    AlibabaModelName,
     AllModelEnum,
     AnthropicModelName,
     AWSModelName,
@@ -27,20 +26,19 @@ from app.schemas.llm import (
     VertexAIModelName,
 )
 
-_MODEL_TABLE = (
-    {m: m.value for m in AlibabaModelName}
-    | {m: m.value for m in OpenAIModelName}
-    | {m: m.value for m in OpenAICompatibleName}
-    | {m: m.value for m in AzureOpenAIModelName}
-    | {m: m.value for m in DeepseekModelName}
-    | {m: m.value for m in AnthropicModelName}
-    | {m: m.value for m in GoogleModelName}
-    | {m: m.value for m in VertexAIModelName}
-    | {m: m.value for m in GroqModelName}
-    | {m: m.value for m in AWSModelName}
-    | {m: m.value for m in OllamaModelName}
-    | {m: m.value for m in OpenRouterModelName}
-    | {m: m.value for m in FakeModelName}
+_MODEL_TABLE: dict[str, str] = (
+    {m.value: m.value for m in OpenAIModelName}
+    | {m.value: m.value for m in OpenAICompatibleName}
+    | {m.value: m.value for m in AzureOpenAIModelName}
+    | {m.value: m.value for m in DeepseekModelName}
+    | {m.value: m.value for m in AnthropicModelName}
+    | {m.value: m.value for m in GoogleModelName}
+    | {m.value: m.value for m in VertexAIModelName}
+    | {m.value: m.value for m in GroqModelName}
+    | {m.value: m.value for m in AWSModelName}
+    | {m.value: m.value for m in OllamaModelName}
+    | {m.value: m.value for m in OpenRouterModelName}
+    | {m.value: m.value for m in FakeModelName}
 )
 
 
@@ -66,19 +64,15 @@ type ModelT = (
 
 
 @cache
-def get_model(model_name: AllModelEnum, /, *, enable_thinking: bool | None = None) -> ModelT:
+def get_model(model_name: AllModelEnum | str, /, *, enable_thinking: bool | None = None) -> ModelT:
     # NOTE: models with streaming=True will send tokens as they are generated
     # if the /stream endpoint is called with stream_tokens=True (the default)
-    api_model_name = _MODEL_TABLE.get(model_name)
-    if not api_model_name:
-        raise ValueError(f"Unsupported model: {model_name}")
-
-    if model_name in AlibabaModelName:
+    if settings.is_dashscope_model(model_name):
         if not settings.DASHSCOPE_API_KEY:
             raise ValueError("Alibaba Bailian API key must be configured")
 
         return ChatOpenAI(
-            model=api_model_name,
+            model=str(model_name),
             streaming=True,
             stream_usage=True,
             base_url=settings.DASHSCOPE_BASE_URL,
@@ -87,6 +81,10 @@ def get_model(model_name: AllModelEnum, /, *, enable_thinking: bool | None = Non
             if enable_thinking is not None
             else None,
         )
+
+    api_model_name = _MODEL_TABLE.get(model_name)
+    if not api_model_name:
+        raise ValueError(f"Unsupported model: {model_name}")
     if model_name in OpenAIModelName:
         return ChatOpenAI(model=api_model_name, streaming=True)
     if model_name in OpenAICompatibleName:

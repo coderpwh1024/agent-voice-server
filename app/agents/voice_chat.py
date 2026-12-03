@@ -26,6 +26,18 @@ logger = logging.getLogger(__name__)
 
 
 CHAT_MESSAGE_LIMIT = 20
+CHAT_WINDOW_STRIDE = 10
+
+
+def _recent_dialogue(messages: list[BaseMessage]) -> list[HumanMessage | AIMessage]:
+    dialogue = [message for message in messages if isinstance(message, (HumanMessage, AIMessage))]
+    if len(dialogue) <= CHAT_MESSAGE_LIMIT:
+        return dialogue
+    # Advance the cutoff in fixed batches so consecutive turns keep an identical history prefix
+    # for provider KV-cache reuse instead of invalidating the prefix on every turn.
+    overflow = len(dialogue) - CHAT_MESSAGE_LIMIT
+    start = (overflow // CHAT_WINDOW_STRIDE) * CHAT_WINDOW_STRIDE
+    return dialogue[start:]
 
 
 class VoiceChatState(TypedDict):
@@ -45,9 +57,7 @@ def _chat_prompt(
     prefix: list[BaseMessage] = [
         SystemMessage(content=settings.chat_prompts.chat_system),
     ]
-    recent_messages = [
-        message for message in messages if isinstance(message, (HumanMessage, AIMessage))
-    ][-CHAT_MESSAGE_LIMIT:]
+    recent_messages = _recent_dialogue(messages)
     prefix.extend(recent_messages[:-1])
     prefix.append(
         SystemMessage(
@@ -127,6 +137,11 @@ async def _voice_chat(
             config,
         )
         if email_response is not None:
+            logger.info(
+                "Voice chat completed via email skill status=%s duration_ms=%d",
+                email_response.response_metadata.get("email_status"),
+                int((monotonic() - started) * 1000),
+            )
             return entrypoint.final(
                 value={"messages": [email_response]},
                 save={
@@ -136,26 +151,34 @@ async def _voice_chat(
                     "image_dialogue": None,
                 },
             )
-        # Pre-load only the O(1) cached hot tier for image procedure checks; warms cache for turn.
-        image_layered = (
-            await LayeredMemoryService(store).load_hot_recall(user_id)
-            if store is not None and settings.LAYERED_MEMORY_ENABLED
-            else None
-        )
-        with layered_memory_scope(user_id, image_layered):
-            image = ImageVoiceSession(human, image_dialogue, get_stream_writer())
-            image_response = await image.answer(model, config)
-            image_dialogue = image.saved
-        if image_response is not None:
-            return entrypoint.final(
-                value={"messages": [image_response]},
-                save={
-                    "messages": messages + [image_response],
-                    "email_dialogue": email_dialogue,
-                    "video_dialogue": video_dialogue,
-                    "image_dialogue": image_dialogue,
-                },
+        if ImageVoiceSession.is_candidate(human, image_dialogue, config):
+            # Pre-load only the O(1) cached hot tier when the turn is a voice image candidate.
+            image_layered = (
+                await LayeredMemoryService(store).load_hot_recall(user_id)
+                if store is not None and settings.LAYERED_MEMORY_ENABLED
+                else None
             )
+            with layered_memory_scope(user_id, image_layered):
+                image = ImageVoiceSession(human, image_dialogue, get_stream_writer())
+                image_response = await image.answer(model, config)
+                image_dialogue = image.saved
+            if image_response is not None:
+                logger.info(
+                    "Voice chat completed via image skill status=%s duration_ms=%d",
+                    image_response.response_metadata.get("image_status"),
+                    int((monotonic() - started) * 1000),
+                )
+                return entrypoint.final(
+                    value={"messages": [image_response]},
+                    save={
+                        "messages": messages + [image_response],
+                        "email_dialogue": email_dialogue,
+                        "video_dialogue": video_dialogue,
+                        "image_dialogue": image_dialogue,
+                    },
+                )
+        else:
+            image_dialogue = None
     logger.info(
         "Voice chat started layered_enabled=%s",
         store is not None and settings.LAYERED_MEMORY_ENABLED,
@@ -201,7 +224,22 @@ async def _voice_chat(
         ),
     )
     prompt = _chat_prompt(messages, facts, status, episodes, procedures)
-    logger.info("Voice chat answer started preparation_ms=%d", int((monotonic() - started) * 1000))
+    history_messages = sum(
+        1
+        for message in prompt
+        if isinstance(message, (HumanMessage, AIMessage)) and message.name != "retrieved_memories"
+    )
+    memory_chars = sum(len(text) for text in (*facts, *episodes, *procedures))
+    logger.info(
+        "Voice chat answer started preparation_ms=%d memory_ms=%d cache_hit=%s "
+        "memory_status=%s history_messages=%d memory_chars=%d",
+        int((monotonic() - started) * 1000),
+        layered_recall.duration_ms,
+        layered_recall.cache_hit,
+        status,
+        history_messages,
+        memory_chars,
+    )
     human = next(
         (message for message in reversed(new_messages) if isinstance(message, HumanMessage)),
         None,
@@ -236,6 +274,12 @@ async def _voice_chat(
     if response.response_metadata.get("video_status") or response.response_metadata.get(
         "map_status"
     ):
+        logger.info(
+            "Voice chat completed via skill video_status=%s map_status=%s duration_ms=%d",
+            response.response_metadata.get("video_status"),
+            response.response_metadata.get("map_status"),
+            int((monotonic() - started) * 1000),
+        )
         return entrypoint.final(
             value={"messages": [response]},
             save={

@@ -1,8 +1,10 @@
 """Durable voice records and cross-worker thread coordination in PostgreSQL."""
 
 import hashlib
+import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from time import monotonic
 from typing import Any
 
 from psycopg import AsyncConnection
@@ -13,6 +15,8 @@ from psycopg_pool import AsyncConnectionPool
 from app.core.exceptions import ServiceError
 from app.schemas.voice import VoiceSession, VoiceTurn
 
+logger = logging.getLogger(__name__)
+
 
 class VoiceRepository:
     def __init__(self, conninfo: str):
@@ -20,13 +24,31 @@ class VoiceRepository:
         self.pool = AsyncConnectionPool[AsyncConnection[dict[str, Any]]](
             conninfo,
             min_size=1,
-            max_size=4,
+            max_size=8,
+            open=False,
+            kwargs={"autocommit": True, "row_factory": dict_row},
+        )
+        # Keep session-level advisory locks isolated from query pool connections to prevent deadlocks.
+        self.lock_pool = AsyncConnectionPool[AsyncConnection[dict[str, Any]]](
+            conninfo,
+            min_size=1,
+            max_size=32,
             open=False,
             kwargs={"autocommit": True, "row_factory": dict_row},
         )
 
     async def open(self) -> None:
         await self.pool.open(wait=True)
+        try:
+            await self.lock_pool.open(wait=True)
+        except Exception:
+            await self.pool.close()
+            raise
+        logger.info(
+            "Voice repository pools opened query_max=%d lock_max=%d",
+            self.pool.max_size,
+            self.lock_pool.max_size,
+        )
         async with self.pool.connection() as conn:
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS app_thread_owners (
@@ -67,21 +89,44 @@ class VoiceRepository:
             """)
 
     async def close(self) -> None:
-        await self.pool.close()
+        try:
+            await self.pool.close()
+        finally:
+            await self.lock_pool.close()
 
     @asynccontextmanager
     async def guard(self, key: str) -> AsyncIterator[None]:
+        started = monotonic()
         lock_id = int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], signed=True)
-        async with await AsyncConnection.connect(self.conninfo, autocommit=True) as conn:
+        key_kind = key.split(":", 1)[0]
+        async with self.lock_pool.connection() as conn:
             row = await (
-                await conn.execute("SELECT pg_try_advisory_lock(%s)", (lock_id,))
+                await conn.execute("SELECT pg_try_advisory_lock(%s) AS acquired", (lock_id,))
             ).fetchone()
-            if not row or not row[0]:
+            if not row or not row["acquired"]:
                 raise ServiceError(409, "The session or thread is already in use")
+            logger.info(
+                "Voice advisory lock acquired kind=%s duration_ms=%d",
+                key_kind,
+                int((monotonic() - started) * 1000),
+            )
+            unlocked = False
             try:
                 yield
             finally:
-                await conn.execute("SELECT pg_advisory_unlock(%s)", (lock_id,))
+                try:
+                    cursor = await conn.execute(
+                        "SELECT pg_advisory_unlock(%s) AS unlocked", (lock_id,)
+                    )
+                    unlock_row = await cursor.fetchone()
+                    unlocked = bool(unlock_row and unlock_row["unlocked"])
+                except BaseException:
+                    unlocked = False
+                    raise
+                finally:
+                    if not unlocked:
+                        with suppress(BaseException):
+                            await conn.close()
 
     async def owner(self, thread_id: str) -> tuple[str, str] | None:
         async with self.pool.connection() as conn:
@@ -194,6 +239,22 @@ class VoiceRepository:
                 await conn.execute(
                     """
                 SELECT data FROM voice_turns WHERE thread_id=%s
+                ORDER BY created_at DESC LIMIT %s
+            """,
+                    (thread_id, limit),
+                )
+            ).fetchall()
+        return [VoiceTurn.model_validate(row["data"]) for row in reversed(rows)]
+
+    async def interrupted_turns(self, thread_id: str, limit: int = 50) -> list[VoiceTurn]:
+        async with self.pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    """
+                SELECT data FROM voice_turns
+                WHERE thread_id=%s
+                  AND (data->>'interrupted')::boolean IS TRUE
+                  AND COALESCE(data->>'execution_status', '') <> 'running'
                 ORDER BY created_at DESC LIMIT %s
             """,
                     (thread_id, limit),
