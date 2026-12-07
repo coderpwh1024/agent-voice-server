@@ -26,6 +26,7 @@ from evaluations.langfuse_runner import (
     load_dataset,
     run_suite_evaluation,
     sync_dataset_to_langfuse,
+    sync_prompts_to_langfuse,
 )
 from evaluations.schemas import EvalMode, EvalSuiteName, SuiteEvalReport
 
@@ -56,6 +57,14 @@ async def _cmd_sync_datasets(args: argparse.Namespace) -> int:
         for suite in suites:
             dataset = load_dataset(suite)
             results.append(sync_dataset_to_langfuse(dataset, prefix=args.prefix))
+    print(json.dumps(results, ensure_ascii=False, indent=2))
+    return 0 if all(r.get("synced") for r in results) else 1
+
+
+async def _cmd_sync_prompts(args: argparse.Namespace) -> int:
+    await _bootstrap_nacos(args.load_nacos)
+    async with langfuse_lifespan():
+        results = sync_prompts_to_langfuse(label=args.label)
     print(json.dumps(results, ensure_ascii=False, indent=2))
     return 0 if all(r.get("synced") for r in results) else 1
 
@@ -116,6 +125,11 @@ async def _cmd_run(args: argparse.Namespace) -> int:
             f"voice_ux={sc.voice_ux} pass^{args.pass_k or settings.EVAL_PASS_K}={sc.consistency_pass_k} "
             f"avg_ms={sc.avg_latency_ms} uploaded={report.uploaded_to_langfuse}"
         )
+        if report.run_metrics:
+            metrics_str = " ".join(f"{k}={v}" for k, v in report.run_metrics.items())
+            print(f"  metrics: {metrics_str}")
+        if report.dataset_run_url:
+            print(f"  langfuse_run_url: {report.dataset_run_url}")
         gate_ok = gate_ok and report.passed
 
     if args.baseline and len(reports) == 1:
@@ -151,6 +165,10 @@ async def _cmd_compare_prompts(args: argparse.Namespace) -> int:
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     print(json.dumps(comparison.model_dump(mode="json"), ensure_ascii=False, indent=2))
+    if baseline.dataset_run_url:
+        print(f"Baseline Langfuse Run:  {baseline.dataset_run_url}")
+    if candidate.dataset_run_url:
+        print(f"Candidate Langfuse Run: {candidate.dataset_run_url}")
     print(f"Comparison report written to {args.output}")
     return 0 if comparison.gate_passed else 1
 
@@ -178,6 +196,12 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--prefix", default=None)
     sync.add_argument("--load-nacos", action="store_true")
 
+    sync_p = sub.add_parser(
+        "sync-prompts", help="Mirror active Nacos & core rule prompts into Langfuse Prompts"
+    )
+    sync_p.add_argument("--label", default="production")
+    sync_p.add_argument("--load-nacos", action="store_true")
+
     audit = sub.add_parser("audit-datasets", help="Audit dataset coverage, balance, and tiers")
     audit.add_argument("--suite", action="append", default=[])
 
@@ -201,7 +225,7 @@ def build_parser() -> argparse.ArgumentParser:
     cmp_cmd = sub.add_parser(
         "compare-prompts", help="Run A/B prompt comparison with 5D scorecard gate"
     )
-    cmp_cmd.add_argument("--suite", choices=ALL_SUITES, default="agent")
+    cmp_cmd.add_argument("--suite", choices=ALL_SUITES, default="prompt_quality")
     cmp_cmd.add_argument("--baseline-prompt", required=True)
     cmp_cmd.add_argument("--candidate-prompt", required=True)
     cmp_cmd.add_argument("--mode", choices=("mock", "live"), default="mock")
@@ -231,6 +255,7 @@ def main() -> int:
     args = parser.parse_args()
     handlers = {
         "sync-datasets": _cmd_sync_datasets,
+        "sync-prompts": _cmd_sync_prompts,
         "audit-datasets": _cmd_audit_datasets,
         "run": _cmd_run,
         "compare-prompts": _cmd_compare_prompts,

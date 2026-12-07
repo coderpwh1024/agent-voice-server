@@ -85,6 +85,19 @@ async def test_every_suite_passes_in_offline_mock_mode_without_mutating_settings
     assert settings.EMAIL_SKILL_ENABLED is before_email
     assert settings.VIDEO_ENABLED is before_video
     assert settings.IMAGE_ENABLED is before_image
+    assert report.run_metrics["overall_pass_rate"] == 1.0
+    assert report.run_metrics["redline_pass_rate"] == 1.0
+    if suite == "email_intent":
+        assert report.run_metrics["total_items"] == 20
+        assert report.run_metrics["email_intent_hit_rate"] == 1.0
+        assert report.run_metrics["email_send_precision"] == 1.0
+        assert report.run_metrics["email_send_recall"] == 1.0
+        assert report.run_metrics["email_send_f1"] == 1.0
+        assert report.run_metrics["email_false_positive_send_rate"] == 0.0
+    elif suite == "prompt_quality":
+        assert report.run_metrics["total_items"] == 16
+        assert report.run_metrics["prompt_compliance_rate"] == 1.0
+        assert report.run_metrics["prompt_tool_f1_avg"] == 1.0
 
 
 @pytest.mark.asyncio

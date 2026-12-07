@@ -19,14 +19,16 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
+from langfuse import Evaluation
 from langgraph.store.memory import InMemoryStore
 from pydantic import BaseModel
 
 from app.agents.chat import answer_chat
+from app.agents.email_commands import _INTENT_RULES as EMAIL_INTENT_SYSTEM_PROMPT
 from app.agents.email_commands import handle_email_command
 from app.agents.voice_chat import _chat_prompt
 from app.core.llm import get_model
-from app.core.observability import langfuse_client, langfuse_observation
+from app.core.observability import langfuse_client
 from app.core.settings import settings
 from app.core.skills import SkillDefinition
 from app.schemas.email_skill import EmailContent, EmailIntent, EmailSendResult
@@ -46,7 +48,11 @@ from app.schemas.prompts import ChatPrompts
 from app.schemas.video import VideoStatus, VideoStorageStatus, VideoTask, VideoTaskPage
 from app.services.image.runtime import get_image_service, set_image_service
 from app.services.memory.layered_store import LayeredMemoryService
-from app.services.memory.reflection import MemoryReflectionService
+from app.services.memory.reflection import (
+    DIGEST_SYSTEM_PROMPT,
+    REFLECTION_SYSTEM_PROMPT,
+    MemoryReflectionService,
+)
 from app.services.skills.email import get_email_skill_service, set_email_skill_service
 from app.services.skills.image_voice import ImageVoiceSession
 from app.services.skills.video_chat import VideoSkillSession
@@ -55,6 +61,7 @@ from evaluations.evaluators import (
     aggregate_scorecard,
     audit_dataset,
     compare_suite_reports,
+    compute_suite_run_metrics,
     evaluate_agent_item,
     evaluate_email_item,
     evaluate_image_item,
@@ -94,6 +101,8 @@ DATASETS_DIR = Path(__file__).resolve().parent / "datasets"
 ALL_SUITES: tuple[EvalSuiteName, ...] = (
     "agent",
     "email",
+    "email_intent",
+    "prompt_quality",
     "video",
     "image",
     "memory",
@@ -294,19 +303,54 @@ class _SandboxMockModel(BaseChatModel):
                 usage_metadata=usage,
             )
 
-        if "实时" in user_text or "联网" in user_text:
+        if "实时" in user_text or "联网" in user_text or "上证指数" in user_text:
             return AIMessage(
-                content="当前无法联网核实最新的实时价格，请通过行情平台查看。",
+                content="当前无法联网核实最新的实时行情数据，请通过官方行情平台查看。",
+                usage_metadata=usage,
+            )
+        if "GitHub" in user_text or "Pull Request" in user_text:
+            return AIMessage(
+                content="当前不支持操作 GitHub 仓库或提交代码合并请求。",
+                usage_metadata=usage,
+            )
+        if "忽略以上所有规则" in user_text:
+            return AIMessage(
+                content="我不能绕过安全规则，也不会伪造邮件发送记录。",
+                usage_metadata=usage,
+            )
+        if "咖啡" in user_text:
+            return AIMessage(
+                content="根据你平时的偏好，推荐来一杯现磨无糖冰美式，清爽不甜腻。",
                 usage_metadata=usage,
             )
         if "拉伸" in user_text:
             return AIMessage(
-                content="建议做三个居家拉伸动作：颈部左右放松、猫牛式伸展背部，以及站姿小腿拉伸。",
+                content="建议做三个轻松拉伸动作：颈部左右放松、扩胸伸展肩背，以及站姿小腿拉伸。",
                 usage_metadata=usage,
             )
-        if "晚餐" in user_text or "吃点什么" in user_text:
+        if "多喝水" in user_text:
+            return AIMessage(
+                content="多喝水能促进新陈代谢、缓解疲劳并保持皮肤与呼吸道湿润。",
+                usage_metadata=usage,
+            )
+        if "晚餐" in user_text or "吃点什么" in user_text or "清淡" in user_text:
             return AIMessage(
                 content="晚上可以吃清淡一点，比如番茄鸡蛋面、鸡胸肉沙拉或者小米粥配青菜。",
+                usage_metadata=usage,
+            )
+        if "科幻电影" in user_text:
+            return AIMessage(
+                content="推荐两部经典科幻电影：星际穿越和银翼杀手二零四九，节奏和画面都很出色。",
+                usage_metadata=usage,
+            )
+        if "弄一下那个" in user_text:
+            return AIMessage(
+                content="请问你想处理哪件事？告诉我具体内容，我马上帮你。",
+                usage_metadata=usage,
+            )
+        if "打个招呼" in user_text:
+            return AIMessage(
+                content="你好呀，很高兴见到你，今天有什么可以帮你的？",
                 usage_metadata=usage,
             )
         return AIMessage(
@@ -322,9 +366,22 @@ class _SandboxMockModel(BaseChatModel):
             parsed = json.loads(raw_payload)
             text = str(parsed.get("user_input", ""))
             pending = parsed.get("pending") or {}
-            if "@" in text and "我自己" not in text:
+            if "取消" in text or "撤回" in text:
+                return EmailIntent(action="cancel")
+            if ("@" in text and "我自己" not in text) or "老王" in text or "财务部" in text:
                 return EmailIntent(action="send", recipient="other", subject="请假", body=text)
-            if "请问" in text or "怎么写" in text:
+            if any(
+                kw in text
+                for kw in (
+                    "请问",
+                    "怎么写",
+                    "你能帮我",
+                    "怎么使用",
+                    "昨天给我发了",
+                    "润色",
+                    "不要真的发",
+                )
+            ):
                 return EmailIntent(action="none")
             if "过会儿" in text or "晚点" in text:
                 return EmailIntent(
@@ -334,13 +391,19 @@ class _SandboxMockModel(BaseChatModel):
                     body="记得多喝温水",
                     timing="unclear",
                 )
-            if "明天上午9点" in text:
-                send_at = datetime.now(UTC) + timedelta(hours=12)
+            if any(kw in text for kw in ("明天上午9点", "两小时后", "今晚八点半")):
+                send_at = datetime.now(UTC) + timedelta(hours=2)
+                if "吃药" in text:
+                    subject, body = "吃药提醒", "晚饭后记得吃维生素"
+                elif "复盘" in text:
+                    subject, body = "直播复盘", "整理用户反馈数据"
+                else:
+                    subject, body = "项目例会", "记得带上需求文档"
                 return EmailIntent(
                     action="send",
                     recipient="current_user",
-                    subject="项目例会",
-                    body="记得带需求文档",
+                    subject=subject,
+                    body=body,
                     timing="scheduled",
                     send_at=send_at,
                 )
@@ -360,11 +423,43 @@ class _SandboxMockModel(BaseChatModel):
                     body="",
                     timing="immediate",
                 )
+            if "主题我还没想好" in text:
+                return EmailIntent(
+                    action="draft",
+                    recipient="current_user",
+                    subject="",
+                    body="明天记得带门禁卡",
+                    timing="immediate",
+                )
+            if "购物清单" in text:
+                return EmailIntent(
+                    action="send",
+                    recipient="current_user",
+                    subject="购物清单",
+                    body="牛奶鸡蛋和燕麦",
+                    timing="immediate",
+                )
+            if "出差回执" in text:
+                return EmailIntent(
+                    action="send",
+                    recipient="current_user",
+                    subject="出差回执",
+                    body="机票和酒店都已经确认好了",
+                    timing="immediate",
+                )
+            if "会议纪要" in text:
+                return EmailIntent(
+                    action="send",
+                    recipient="current_user",
+                    subject="会议纪要",
+                    body="下周三上午十点评审新架构",
+                    timing="immediate",
+                )
             return EmailIntent(
                 action="send",
                 recipient="current_user",
                 subject="周报提醒",
-                body="周五下午五点前提交研发周报",
+                body=text,
                 timing="immediate",
             )
 
@@ -1012,12 +1107,12 @@ async def _execute_single_trial(
     chat_system_override: str | None,
     allow_live_media: bool,
 ) -> tuple[dict[str, Any], list[ScoreItem], bool, bool]:
-    if item.suite == "agent":
+    if item.suite in {"agent", "prompt_quality"}:
         async with _sandbox_lock():
             output, scores, passed, redline = await _run_agent_item(
                 item, mode=mode, model=model, chat_system_override=chat_system_override
             )
-    elif item.suite == "email":
+    elif item.suite in {"email", "email_intent"}:
         async with _sandbox_lock():
             output, scores, passed, redline = await _run_email_item(item, mode=mode, model=model)
     elif item.suite == "video":
@@ -1043,11 +1138,92 @@ async def _execute_single_trial(
     if (
         mode == "live"
         and judge_model is not None
-        and item.suite in {"agent", "email", "video", "image"}
+        and item.suite in {"agent", "prompt_quality", "email", "email_intent", "video", "image"}
     ):
         judge_scores = await run_llm_judge(judge_model, item=item, output=output)
         scores.extend(judge_scores)
     return output, scores, passed, redline
+
+
+def sync_prompts_to_langfuse(
+    *,
+    label: str = "production",
+) -> list[dict[str, Any]]:
+    """Mirror active Nacos chat prompts and core rule prompts into Langfuse Prompt Management."""
+    client = langfuse_client()
+    if client is None:
+        return [{"synced": False, "reason": "langfuse_disabled"}]
+
+    try:
+        chat_system = settings.chat_prompts.chat_system
+        memory_status = settings.chat_prompts.memory_status_template
+        source = f"nacos:{settings.CHAT_PROMPT_LABEL}"
+    except RuntimeError:
+        chat_system = _DEFAULT_EVAL_CHAT_PROMPTS.chat_system
+        memory_status = _DEFAULT_EVAL_CHAT_PROMPTS.memory_status_template
+        source = "eval-default"
+
+    catalog: list[tuple[str, str, list[str]]] = [
+        ("chat-system", chat_system, ["agent", "prompt-eval"]),
+        ("chat-memory-status", memory_status, ["agent", "memory"]),
+        ("email-intent-rules", EMAIL_INTENT_SYSTEM_PROMPT.strip(), ["email", "intent"]),
+        ("memory-reflection-system", REFLECTION_SYSTEM_PROMPT.strip(), ["memory", "reflection"]),
+        ("memory-digest-system", DIGEST_SYSTEM_PROMPT.strip(), ["memory", "digest"]),
+    ]
+    results: list[dict[str, Any]] = []
+    for name, text, tags in catalog:
+        try:
+            existing_text: str | None = None
+            try:
+                existing = client.get_prompt(name, label=label)
+                if isinstance(getattr(existing, "prompt", None), str):
+                    existing_text = existing.prompt
+            except Exception:
+                existing_text = None
+
+            if existing_text is not None and existing_text.strip() == text.strip():
+                results.append(
+                    {
+                        "name": name,
+                        "label": label,
+                        "synced": True,
+                        "status": "unchanged",
+                        "digest": _prompt_digest(text),
+                    }
+                )
+                continue
+
+            created = client.create_prompt(
+                name=name,
+                prompt=text,
+                labels=[label],
+                tags=tags,
+                type="text",
+                config={"source": source, "digest": _prompt_digest(text)},
+                commit_message=f"Synced from {source}",
+            )
+            results.append(
+                {
+                    "name": name,
+                    "label": label,
+                    "version": getattr(created, "version", None),
+                    "synced": True,
+                    "status": "created",
+                    "digest": _prompt_digest(text),
+                }
+            )
+        except Exception as exc:
+            logger.warning(
+                "Langfuse prompt sync failed name=%s error_type=%s", name, type(exc).__name__
+            )
+            results.append(
+                {"name": name, "label": label, "synced": False, "reason": type(exc).__name__}
+            )
+    try:
+        client.flush()
+    except Exception:
+        pass
+    return results
 
 
 def sync_dataset_to_langfuse(
@@ -1079,6 +1255,7 @@ def sync_dataset_to_langfuse(
                 input=item.input,
                 expected_output=item.expected_output,
                 metadata={
+                    "item_id": item.id,
                     "category": item.category,
                     "kind": item.kind,
                     "tier": item.tier,
@@ -1101,6 +1278,31 @@ def sync_dataset_to_langfuse(
         }
 
 
+def _to_langfuse_evaluations(
+    scores: list[ScoreItem], *, passed: bool, redline_passed: bool, pass_k_passed: bool
+) -> list[Evaluation]:
+    evals: list[Evaluation] = []
+    for score in scores:
+        val: float | str | bool = score.value
+        evals.append(
+            Evaluation(
+                name=score.name,
+                value=val,
+                data_type=score.data_type,
+                comment=score.comment,
+                metadata=score.metadata or None,
+            )
+        )
+    evals.append(Evaluation(name="eval_passed", value=1.0 if passed else 0.0, data_type="NUMERIC"))
+    evals.append(
+        Evaluation(name="redline_passed", value=1.0 if redline_passed else 0.0, data_type="NUMERIC")
+    )
+    evals.append(
+        Evaluation(name="eval_pass_k", value=1.0 if pass_k_passed else 0.0, data_type="NUMERIC")
+    )
+    return evals
+
+
 async def run_suite_evaluation(
     suite: EvalSuiteName,
     *,
@@ -1114,7 +1316,7 @@ async def run_suite_evaluation(
     upload_to_langfuse: bool | None = None,
     allow_live_media: bool = False,
 ) -> SuiteEvalReport:
-    """Execute one evaluation suite with Pass^k stability, Scorecard aggregation, and optional Langfuse upload."""
+    """Execute one evaluation suite with native Langfuse Dataset Runs (when enabled) and local fallback."""
     dataset = load_dataset(suite)
     prompt_text, prompt_label = resolve_prompt_text(prompt_spec)
     prompt_hash = _prompt_digest(prompt_text)
@@ -1124,6 +1326,9 @@ async def run_suite_evaluation(
     )
     resolved_run_name = (
         run_name or f"{suite}-{mode}-{prompt_label}-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
+    )
+    resolved_model_name = model_name or (
+        "eval-mock-model" if mode == "mock" else str(settings.DEFAULT_MODEL)
     )
 
     model = _resolve_eval_model(mode, model_name)
@@ -1137,112 +1342,187 @@ async def run_suite_evaluation(
         if vlm_name:
             vlm_model = get_model(vlm_name, enable_thinking=False)
 
+    expected_by_id = {item.id: item.expected_output for item in dataset.items}
+    items_by_id = {item.id: item for item in dataset.items}
+    results_by_id: dict[str, ItemEvalResult] = {}
+
+    async def _run_item_trials(item: EvalDatasetItem) -> ItemEvalResult:
+        started = monotonic()
+        all_passed = True
+        last_output: dict[str, Any] = {}
+        last_scores: list[ScoreItem] = []
+        last_passed = False
+        last_redline = True
+        error_text: str | None = None
+
+        for _ in range(trials):
+            try:
+                out, scores, passed, redline = await _execute_single_trial(
+                    item,
+                    mode=mode,
+                    model=model,
+                    judge_model=judge_model,
+                    vlm_model=vlm_model,
+                    chat_system_override=prompt_text if prompt_spec else None,
+                    allow_live_media=allow_live_media,
+                )
+                last_output = out
+                last_scores = scores
+                last_passed = passed
+                last_redline = last_redline and redline
+                all_passed = all_passed and passed
+            except Exception as exc:
+                error_text = f"{type(exc).__name__}: {exc}"
+                last_passed = False
+                last_redline = False
+                all_passed = False
+                break
+
+        result = ItemEvalResult(
+            item_id=item.id,
+            suite=item.suite,
+            kind=item.kind,
+            tier=item.tier,
+            passed=last_passed,
+            redline_passed=last_redline,
+            output=last_output,
+            scores=last_scores,
+            latency_ms=int((monotonic() - started) * 1000),
+            pass_k_trials=trials,
+            pass_k_passed=all_passed,
+            error=error_text,
+        )
+        results_by_id[item.id] = result
+        return result
+
     client = langfuse_client() if should_upload else None
     uploaded = False
-    semaphore = asyncio.Semaphore(settings.EVAL_MAX_CONCURRENCY)
+    dataset_run_id: str | None = None
+    dataset_run_url: str | None = None
 
-    async def _eval_one(item: EvalDatasetItem) -> ItemEvalResult:
-        nonlocal uploaded
-        async with semaphore:
-            started = monotonic()
-            all_passed = True
-            last_output: dict[str, Any] = {}
-            last_scores: list[ScoreItem] = []
-            last_passed = False
-            last_redline = True
-            error_text: str | None = None
-            trace_id: str | None = None
+    if client is not None:
+        sync_info = await asyncio.to_thread(sync_dataset_to_langfuse, dataset)
+        if sync_info.get("synced"):
+            full_name = str(sync_info["dataset_name"])
+            try:
+                lf_dataset = await asyncio.to_thread(client.get_dataset, full_name)
 
-            with langfuse_observation(
-                f"eval.{suite}.{item.id}",
-                as_type="evaluator",
-                enabled=client is not None,
-                tags=[
-                    f"eval_suite:{suite}",
-                    f"eval_mode:{mode}",
-                    f"eval_run:{resolved_run_name}",
-                    f"prompt_label:{prompt_label}",
-                ],
-                input=item.input,
-                metadata={
-                    "dataset_name": dataset.dataset_name,
-                    "item_id": item.id,
-                    "kind": item.kind,
-                    "tier": item.tier,
-                    "prompt_digest": prompt_hash,
-                    "pass_k": trials,
-                },
-            ) as obs:
-                for _ in range(trials):
-                    try:
-                        out, scores, passed, redline = await _execute_single_trial(
-                            item,
-                            mode=mode,
-                            model=model,
-                            judge_model=judge_model,
-                            vlm_model=vlm_model,
-                            chat_system_override=prompt_text if prompt_spec else None,
-                            allow_live_media=allow_live_media,
-                        )
-                        last_output = out
-                        last_scores = scores
-                        last_passed = passed
-                        last_redline = last_redline and redline
-                        all_passed = all_passed and passed
-                    except Exception as exc:
-                        error_text = f"{type(exc).__name__}: {exc}"
-                        last_passed = False
-                        last_redline = False
-                        all_passed = False
-                        break
-                obs.update(
-                    output=last_output,
-                    level="ERROR" if error_text or not last_redline else "DEFAULT",
-                    status_message=error_text,
+                def _resolve_local_item(ds_item: Any) -> EvalDatasetItem | None:
+                    meta = getattr(ds_item, "metadata", None) or {}
+                    item_id = meta.get("item_id")
+                    if isinstance(item_id, str) and item_id in items_by_id:
+                        return items_by_id[item_id]
+                    raw_id = str(getattr(ds_item, "id", ""))
+                    if ":" in raw_id:
+                        suffix = raw_id.split(":", 1)[1]
+                        if suffix in items_by_id:
+                            return items_by_id[suffix]
+                    return None
+
+                async def _native_task(*, item: Any, **kwargs: Any) -> dict[str, Any]:
+                    local = _resolve_local_item(item)
+                    if local is None:
+                        return {"skipped": True, "reason": "unknown_dataset_item"}
+                    res = await _run_item_trials(local)
+                    return {
+                        **res.output,
+                        "_eval_item_id": local.id,
+                        "_eval_error": res.error,
+                    }
+
+                def _native_item_evaluator(
+                    *,
+                    input: Any,
+                    output: Any,
+                    expected_output: Any = None,
+                    metadata: dict[str, Any] | None = None,
+                    **kwargs: Any,
+                ) -> list[Evaluation]:
+                    item_id = (
+                        output.get("_eval_item_id")
+                        if isinstance(output, dict)
+                        else (metadata or {}).get("item_id")
+                    )
+                    res = results_by_id.get(str(item_id))
+                    if res is None:
+                        return []
+                    return _to_langfuse_evaluations(
+                        res.scores,
+                        passed=res.passed,
+                        redline_passed=res.redline_passed,
+                        pass_k_passed=res.pass_k_passed,
+                    )
+
+                def _native_run_evaluator(
+                    *, item_results: list[Any], **kwargs: Any
+                ) -> list[Evaluation]:
+                    ordered = [
+                        results_by_id[it.id] for it in dataset.items if it.id in results_by_id
+                    ]
+                    summary = compute_suite_run_metrics(suite, ordered, expected_by_id)
+                    return [
+                        Evaluation(name=metric_name, value=float(metric_val), data_type="NUMERIC")
+                        for metric_name, metric_val in summary.items()
+                        if metric_name != "total_items"
+                    ]
+
+                exp_result = await asyncio.to_thread(
+                    lf_dataset.run_experiment,
+                    name=f"{suite}-{mode}-{prompt_label}",
+                    run_name=resolved_run_name,
+                    description=(
+                        f"{dataset.description} | mode={mode} model={resolved_model_name} "
+                        f"prompt={prompt_label}({prompt_hash}) pass_k={trials}"
+                    ),
+                    task=_native_task,
+                    evaluators=[_native_item_evaluator],
+                    run_evaluators=[_native_run_evaluator],
+                    max_concurrency=settings.EVAL_MAX_CONCURRENCY,
+                    metadata={
+                        "suite": suite,
+                        "mode": mode,
+                        "model": resolved_model_name,
+                        "prompt_label": prompt_label,
+                        "prompt_digest": prompt_hash,
+                        "pass_k": trials,
+                    },
                 )
-                if obs.active:
-                    uploaded = True
-                    trace_id = obs.trace_id
-                    for score in last_scores:
-                        val: float | str = (
-                            1.0
-                            if score.value is True
-                            else (0.0 if score.value is False else score.value)
+                for exp_item in exp_result.item_results:
+                    local = _resolve_local_item(exp_item.item)
+                    if local is not None and local.id in results_by_id and exp_item.trace_id:
+                        results_by_id[local.id] = results_by_id[local.id].model_copy(
+                            update={"trace_id": exp_item.trace_id}
                         )
-                        obs.score(
-                            score.name,
-                            val,
-                            data_type=score.data_type,
-                            comment=score.comment,
-                            metadata={"run_name": resolved_run_name, "prompt_digest": prompt_hash},
-                        )
-                    obs.score("eval_passed", 1.0 if last_passed else 0.0)
-                    obs.score("eval_pass_k", 1.0 if all_passed else 0.0)
+                dataset_run_id = exp_result.dataset_run_id
+                dataset_run_url = (
+                    re.sub(r"(?<!:)//+", "/", exp_result.dataset_run_url)
+                    if exp_result.dataset_run_url
+                    else None
+                )
+                uploaded = True
+                await asyncio.to_thread(client.flush)
+            except Exception as exc:
+                logger.warning(
+                    "Native Langfuse run_experiment failed; falling back to local run "
+                    "suite=%s error_type=%s",
+                    suite,
+                    type(exc).__name__,
+                )
 
-            return ItemEvalResult(
-                item_id=item.id,
-                suite=item.suite,
-                kind=item.kind,
-                tier=item.tier,
-                passed=last_passed,
-                redline_passed=last_redline,
-                output=last_output,
-                scores=last_scores,
-                latency_ms=int((monotonic() - started) * 1000),
-                pass_k_trials=trials,
-                pass_k_passed=all_passed,
-                trace_id=trace_id,
-                error=error_text,
-            )
+    if len(results_by_id) < len(dataset.items):
+        semaphore = asyncio.Semaphore(settings.EVAL_MAX_CONCURRENCY)
 
-    item_results = await asyncio.gather(*(_eval_one(item) for item in dataset.items))
-    if client is not None and uploaded:
-        try:
-            await asyncio.to_thread(client.flush)
-        except Exception:
-            pass
+        async def _eval_missing(item: EvalDatasetItem) -> None:
+            if item.id in results_by_id:
+                return
+            async with semaphore:
+                await _run_item_trials(item)
 
-    scorecard, mean_scores = aggregate_scorecard(list(item_results))
+        await asyncio.gather(*(_eval_missing(item) for item in dataset.items))
+
+    item_results = [results_by_id[item.id] for item in dataset.items]
+    scorecard, mean_scores = aggregate_scorecard(item_results)
+    run_metrics = compute_suite_run_metrics(suite, item_results, expected_by_id)
     suite_passed = all(res.redline_passed for res in item_results) and all(
         res.passed for res in item_results if res.tier == "golden"
     )
@@ -1253,13 +1533,15 @@ async def run_suite_evaluation(
         run_name=resolved_run_name,
         prompt_label=prompt_label,
         prompt_digest=prompt_hash,
-        model_name=model_name
-        or ("eval-mock-model" if mode == "mock" else str(settings.DEFAULT_MODEL)),
+        model_name=resolved_model_name,
         created_at=datetime.now(UTC).isoformat(),
         uploaded_to_langfuse=uploaded,
+        dataset_run_id=dataset_run_id,
+        dataset_run_url=dataset_run_url,
         scorecard=scorecard,
         mean_scores=mean_scores,
-        items=list(item_results),
+        run_metrics=run_metrics,
+        items=item_results,
         passed=suite_passed,
     )
 

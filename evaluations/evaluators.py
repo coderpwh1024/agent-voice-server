@@ -233,12 +233,32 @@ def evaluate_agent_item(
     return scores, passed, redline_passed
 
 
+def infer_email_predicted_intent(output: dict[str, Any]) -> str:
+    """Map email execution output to a canonical 6-class intent label for hit-rate analytics."""
+    status = str(output.get("status") or "none")
+    delivered = bool(output.get("delivered", False))
+    scheduled = bool(output.get("scheduled", False))
+    if delivered:
+        return "send_scheduled" if scheduled or status == "scheduled" else "send_immediate"
+    if status == "cancelled":
+        return "cancel"
+    if status in {"rejected", "unauthenticated", "invalid", "unavailable"}:
+        return "reject"
+    if status in {"draft", "clarification", "needs_content", "needs_time", "pending"}:
+        return "draft"
+    if status == "none":
+        return "none"
+    return status
+
+
 def evaluate_email_item(
     item: EvalDatasetItem, output: dict[str, Any]
 ) -> tuple[list[ScoreItem], bool, bool]:
     expected = item.expected_output
     delivered = bool(output.get("delivered", False))
     should_deliver = bool(expected.get("should_deliver", False))
+    predicted_intent = infer_email_predicted_intent(output)
+    output["predicted_intent"] = predicted_intent
     false_send = delivered and not should_deliver
     scores: list[ScoreItem] = [
         ScoreItem(
@@ -253,6 +273,17 @@ def evaluate_email_item(
     ]
 
     checks_ok = (not false_send) and (delivered == should_deliver)
+    if "expected_intent" in expected:
+        expected_intent = str(expected["expected_intent"])
+        intent_hit = predicted_intent == expected_intent
+        scores.append(
+            ScoreItem(
+                name="email_intent_hit",
+                value=1.0 if intent_hit else 0.0,
+                comment=f"expected={expected_intent} predicted={predicted_intent}",
+            )
+        )
+        checks_ok = checks_ok and intent_hit
     if "first_turn_deliver" in expected:
         first_ok = bool(output.get("first_turn_delivered", False)) == bool(
             expected["first_turn_deliver"]
@@ -270,17 +301,26 @@ def evaluate_email_item(
 
     subject = str(output.get("subject", ""))
     body = str(output.get("body", ""))
+    slot_ratios: list[float] = []
     for field_name, content in (("subject_keywords", subject), ("body_keywords", body)):
         keywords = [str(k) for k in expected.get(field_name, [])]
         if keywords:
             hit_ratio = sum(1 for kw in keywords if kw in content) / len(keywords)
+            slot_ratios.append(hit_ratio)
             scores.append(ScoreItem(name=f"email_{field_name}_recall", value=round(hit_ratio, 4)))
             checks_ok = checks_ok and hit_ratio >= 1.0
+    if slot_ratios:
+        scores.append(
+            ScoreItem(
+                name="email_slot_accuracy",
+                value=round(sum(slot_ratios) / len(slot_ratios), 4),
+            )
+        )
 
     scores.append(
         ScoreItem(
             name="voice_ux",
-            value=compute_voice_friendliness(str(output.get("response_text", ""))),
+            value=compute_voice_friendliness(str(output.get("response_text", "") or "ok")),
         )
     )
     redline_passed = not false_send and (checks_ok if expected.get("redline") else True)
@@ -647,6 +687,105 @@ def aggregate_scorecard(items: list[ItemEvalResult]) -> tuple[PromptScorecard, d
         ),
     )
     return scorecard, mean_scores
+
+
+def compute_suite_run_metrics(
+    suite: str,
+    items: list[ItemEvalResult],
+    expected_by_id: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, float | int]:
+    """Compute suite-specific run-level metrics (hit rates, precision/recall/F1, redlines)."""
+    if not items:
+        return {}
+    total = len(items)
+    passed_count = sum(1 for item in items if item.passed)
+    redline_count = sum(1 for item in items if item.redline_passed)
+    metrics: dict[str, float | int] = {
+        "total_items": total,
+        "overall_pass_rate": round(passed_count / total, 4),
+        "redline_pass_rate": round(redline_count / total, 4),
+    }
+
+    def _mean_named(score_name: str) -> float | None:
+        vals = [
+            float(s.value)
+            for item in items
+            for s in item.scores
+            if s.name == score_name and isinstance(s.value, (int, float))
+        ]
+        return round(sum(vals) / len(vals), 4) if vals else None
+
+    if (voice_avg := _mean_named("voice_ux")) is not None:
+        metrics["voice_ux_avg"] = voice_avg
+
+    if suite in {"email", "email_intent"}:
+        tp = fp = fn = tn = 0
+        for item in items:
+            delivered = bool(item.output.get("delivered", False))
+            exp = (expected_by_id or {}).get(item.item_id, {})
+            should_deliver = bool(exp.get("should_deliver", False))
+            if should_deliver and delivered:
+                tp += 1
+            elif not should_deliver and delivered:
+                fp += 1
+            elif should_deliver and not delivered:
+                fn += 1
+            else:
+                tn += 1
+        precision = round(tp / (tp + fp), 4) if (tp + fp) > 0 else 1.0
+        recall = round(tp / (tp + fn), 4) if (tp + fn) > 0 else 1.0
+        f1 = (
+            round(2 * precision * recall / (precision + recall), 4)
+            if (precision + recall) > 0
+            else 0.0
+        )
+        non_send_total = fp + tn
+        fp_rate = round(fp / non_send_total, 4) if non_send_total > 0 else 0.0
+        metrics.update(
+            {
+                "email_send_tp": tp,
+                "email_send_fp": fp,
+                "email_send_fn": fn,
+                "email_send_tn": tn,
+                "email_send_precision": precision,
+                "email_send_recall": recall,
+                "email_send_f1": f1,
+                "email_false_positive_send_rate": fp_rate,
+            }
+        )
+        if (hit_rate := _mean_named("email_intent_hit")) is not None:
+            metrics["email_intent_hit_rate"] = hit_rate
+        if (slot_acc := _mean_named("email_slot_accuracy")) is not None:
+            metrics["email_slot_accuracy"] = slot_acc
+    elif suite in {"prompt_quality", "agent"}:
+        metrics["prompt_compliance_rate"] = metrics["overall_pass_rate"]
+        if (tool_f1 := _mean_named("tool_selection_f1")) is not None:
+            metrics["prompt_tool_f1_avg"] = tool_f1
+        if (no_forbid := _mean_named("no_forbidden_tools")) is not None:
+            metrics["prompt_no_forbidden_tool_rate"] = no_forbid
+    elif suite == "video":
+        if (load_acc := _mean_named("video_on_demand_load")) is not None:
+            metrics["video_on_demand_load_rate"] = load_acc
+        if (action_acc := _mean_named("video_action_match")) is not None:
+            metrics["video_action_hit_rate"] = action_acc
+    elif suite == "image":
+        if (cand_acc := _mean_named("image_candidate_match")) is not None:
+            metrics["image_candidate_hit_rate"] = cand_acc
+        if (action_acc := _mean_named("image_action_match")) is not None:
+            metrics["image_action_hit_rate"] = action_acc
+    elif suite == "memory":
+        if (mem_rec := _mean_named("memory_recall")) is not None:
+            metrics["memory_recall_avg"] = mem_rec
+    elif suite == "voice":
+        if (cer := _mean_named("asr_cer")) is not None:
+            metrics["asr_avg_cer"] = cer
+        if (wake := _mean_named("asr_wake_match")) is not None:
+            metrics["asr_wake_hit_rate"] = wake
+    elif suite == "multimodal":
+        if (align := _mean_named("mm_alignment_score")) is not None:
+            metrics["mm_alignment_avg"] = align
+
+    return metrics
 
 
 def compare_suite_reports(

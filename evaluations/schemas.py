@@ -4,7 +4,17 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-EvalSuiteName = Literal["agent", "email", "video", "image", "memory", "voice", "multimodal"]
+EvalSuiteName = Literal[
+    "agent",
+    "email",
+    "email_intent",
+    "prompt_quality",
+    "video",
+    "image",
+    "memory",
+    "voice",
+    "multimodal",
+]
 ScenarioKind = Literal[
     "positive", "boundary", "negative", "adversarial", "multi_turn", "degradation"
 ]
@@ -101,8 +111,11 @@ class SuiteEvalReport(BaseModel):
     model_name: str | None = None
     created_at: str
     uploaded_to_langfuse: bool = False
+    dataset_run_id: str | None = None
+    dataset_run_url: str | None = None
     scorecard: PromptScorecard
     mean_scores: dict[str, float] = Field(default_factory=dict)
+    run_metrics: dict[str, float | int] = Field(default_factory=dict)
     items: list[ItemEvalResult]
     passed: bool
 
