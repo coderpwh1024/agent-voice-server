@@ -1,5 +1,5 @@
 import json
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import langsmith
 import pytest
@@ -199,6 +199,34 @@ def test_feedback(mock_client: langsmith.Client, test_client) -> None:
         key="human-feedback-stars",
         score=0.8,
     )
+
+
+def test_feedback_records_to_langfuse_without_requiring_langsmith(monkeypatch, test_client) -> None:
+    recorded: list[dict] = []
+
+    def fake_record(**kwargs):
+        recorded.append(kwargs)
+        return True
+
+    monkeypatch.setattr("app.api.chats.record_langfuse_feedback", fake_record)
+    monkeypatch.setattr("app.api.chats.settings.LANGCHAIN_TRACING_V2", False)
+    monkeypatch.setattr("app.api.chats.settings.LANGCHAIN_API_KEY", None)
+    ls_mock = Mock()
+    monkeypatch.setattr("app.api.chats.LangsmithClient", ls_mock)
+
+    body = {
+        "run_id": "847c6285-8fc9-4560-a83f-4e6285809254",
+        "key": "user_rating",
+        "score": 1.0,
+        "kwargs": {"comment": "声音很自然"},
+    }
+    response = test_client.post("/feedback", json=body)
+    assert response.status_code == 200
+    assert len(recorded) == 1
+    assert recorded[0]["key"] == "user_rating"
+    assert recorded[0]["score"] == 1.0
+    assert recorded[0]["comment"] == "声音很自然"
+    ls_mock.assert_not_called()
 
 
 def test_history(test_client, mock_agent) -> None:

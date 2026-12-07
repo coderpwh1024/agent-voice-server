@@ -91,7 +91,23 @@ _NESTED_SETTINGS: dict[str, Any] = {
             "base_url": "LANGFUSE_HOST",
             "public_key": "LANGFUSE_PUBLIC_KEY",
             "secret_key": "LANGFUSE_SECRET_KEY",
+            "environment": "LANGFUSE_ENVIRONMENT",
+            "trace_voice": "LANGFUSE_TRACE_VOICE",
+            "trace_memory": "LANGFUSE_TRACE_MEMORY",
+            "trace_async_jobs": "LANGFUSE_TRACE_ASYNC_JOBS",
+            "prompt_metadata_enabled": "LANGFUSE_PROMPT_METADATA_ENABLED",
+            "online_scoring": "LANGFUSE_ONLINE_SCORING",
         },
+    },
+    "evaluations": {
+        "enabled": "EVAL_ENABLED",
+        "dataset_prefix": "EVAL_DATASET_PREFIX",
+        "judge_model": "EVAL_JUDGE_MODEL",
+        "vlm_judge_model": "EVAL_VLM_JUDGE_MODEL",
+        "max_concurrency": "EVAL_MAX_CONCURRENCY",
+        "upload_to_langfuse": "EVAL_UPLOAD_TO_LANGFUSE",
+        "allow_live_media_generation": "EVAL_ALLOW_LIVE_MEDIA_GENERATION",
+        "pass_k": "EVAL_PASS_K",
     },
     "image": {
         "enabled": "IMAGE_ENABLED",
@@ -625,6 +641,7 @@ class NacosIntegration:
         if self.ai_client is None:
             self.ai_client = await NacosAIService.create_ai_service(self._client_config())
         templates: dict[str, str] = {}
+        versions: dict[str, str] = {}
         for name, key in self.config.CHAT_PROMPT_KEYS.model_dump().items():
             prompt = await self.ai_client.get_prompt(
                 GetPromptParam(prompt_key=key, label=self.config.CHAT_PROMPT_LABEL)
@@ -632,7 +649,9 @@ class NacosIntegration:
             if prompt.promptKey != key or not prompt.version or not prompt.template:
                 raise RuntimeError(f"Nacos Prompt {key} is missing or has no published template")
             templates[name] = prompt.template
+            versions[name] = str(prompt.version)
         self.config.chat_prompts = ChatPrompts.model_validate(templates)
+        self.config.chat_prompt_versions = versions
         logger.info("Loaded %d chat templates from Nacos Prompt management", len(templates))
 
     async def register_service(self) -> None:

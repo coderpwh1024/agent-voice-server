@@ -40,3 +40,102 @@ async def test_langfuse_uses_one_configured_project(monkeypatch, enabled: bool) 
         initialize_client.assert_not_called()
         create_callback.assert_not_called()
         get_client.assert_not_called()
+
+
+def test_langfuse_trace_metadata_includes_v4_keys_and_compact_prompt_lineage(monkeypatch) -> None:
+    monkeypatch.setattr(observability.settings, "CHAT_PROMPT_LABEL", "staging")
+    monkeypatch.setattr(
+        observability.settings,
+        "_chat_prompt_versions",
+        {"chat_system": "1.2.0", "memory_status_template": "1.0.0"},
+    )
+    monkeypatch.setattr(observability.settings, "LANGFUSE_PROMPT_METADATA_ENABLED", True)
+
+    metadata = observability.langfuse_trace_metadata(
+        user_id="user-1",
+        session_id="thread-9",
+        agent_id="voice-chat",
+        channel="voice",
+        trace_name="voice.voice-chat",
+        extra={"execution_run_id": "run-123"},
+    )
+
+    assert metadata["user_id"] == "user-1"
+    assert metadata["agent_id"] == "voice-chat"
+    assert metadata["execution_run_id"] == "run-123"
+    assert metadata["langfuse_user_id"] == "user-1"
+    assert metadata["langfuse_session_id"] == "thread-9"
+    assert metadata["langfuse_trace_name"] == "voice.voice-chat"
+    assert metadata["langfuse_tags"] == ["channel:voice", "agent:voice-chat"]
+    assert metadata["prompt_label"] == "staging"
+    assert "chat_system=1.2.0" in metadata["prompt_versions"]
+    assert len(metadata["prompt_versions"]) <= 200
+
+
+@pytest.mark.asyncio
+async def test_langfuse_observation_is_fail_open_and_preserves_business_logic(monkeypatch) -> None:
+    import asyncio
+
+    monkeypatch.setattr(observability.settings, "LANGFUSE_TRACING", True)
+    monkeypatch.setattr(observability.settings, "LANGFUSE_PUBLIC_KEY", SecretStr("pk"))
+    monkeypatch.setattr(observability.settings, "LANGFUSE_SECRET_KEY", SecretStr("sk"))
+    broken_client = Mock()
+    broken_client.start_as_current_observation.side_effect = RuntimeError("langfuse offline")
+    monkeypatch.setattr(observability, "get_client", Mock(return_value=broken_client))
+
+    with observability.langfuse_observation("voice.turn", user_id="u1", session_id="t1") as obs:
+        assert obs.active is False
+        obs.update(output={"ok": True})
+        obs.score("quality", 1.0)
+        result = "business-ok"
+    assert result == "business-ok"
+
+    with pytest.raises(asyncio.CancelledError):
+        with observability.langfuse_observation("voice.tts"):
+            raise asyncio.CancelledError()
+
+
+@pytest.mark.asyncio
+async def test_langfuse_lifespan_tolerates_init_and_flush_errors(monkeypatch) -> None:
+    monkeypatch.setattr(observability.settings, "LANGFUSE_TRACING", True)
+    monkeypatch.setattr(observability.settings, "LANGFUSE_PUBLIC_KEY", SecretStr("pk"))
+    monkeypatch.setattr(observability.settings, "LANGFUSE_SECRET_KEY", SecretStr("sk"))
+    monkeypatch.setattr(observability, "Langfuse", Mock(side_effect=RuntimeError("boom")))
+
+    entered = False
+    async with observability.langfuse_lifespan():
+        entered = True
+    assert entered is True
+
+
+def test_online_scoring_respects_toggle_and_feedback_bridge(monkeypatch) -> None:
+    monkeypatch.setattr(observability.settings, "LANGFUSE_TRACING", True)
+    monkeypatch.setattr(observability.settings, "LANGFUSE_PUBLIC_KEY", SecretStr("pk"))
+    monkeypatch.setattr(observability.settings, "LANGFUSE_SECRET_KEY", SecretStr("sk"))
+    client = Mock()
+    client.get_current_trace_id.return_value = "a" * 32
+    monkeypatch.setattr(observability, "get_client", Mock(return_value=client))
+
+    monkeypatch.setattr(observability.settings, "LANGFUSE_ONLINE_SCORING", False)
+    assert observability.record_online_score("voice_ux", 0.9) is False
+    client.create_score.assert_not_called()
+
+    monkeypatch.setattr(observability.settings, "LANGFUSE_ONLINE_SCORING", True)
+    assert observability.record_online_score("voice_ux", 0.95) is True
+    assert observability.record_online_score("turn_succeeded", True) is True
+    assert client.create_score.call_count == 2
+
+    observability.register_run_trace("run-xyz-1", "b" * 32)
+    assert (
+        observability.record_langfuse_feedback(
+            run_id="run-xyz-1", key="thumbs", score=1.0, comment="great"
+        )
+        is True
+    )
+    last_call = client.create_score.call_args.kwargs
+    assert last_call["trace_id"] == "b" * 32
+    assert last_call["name"] == "thumbs"
+    assert last_call["value"] == 1.0
+    assert last_call["comment"] == "great"
+    assert observability.score_voice_friendliness("简明清晰的语音回复。") == 1.0
+    assert observability.score_voice_friendliness("**粗体** https://example.com") < 0.5

@@ -12,6 +12,8 @@ from psycopg import Error as PostgresError
 from pydantic import ValidationError
 from redis.exceptions import RedisError
 
+from app.core.observability import langfuse_observation
+from app.core.settings import settings
 from app.schemas import UserProfile
 from app.schemas.email_skill import EmailContent, EmailSendResult, ScheduledEmail, validate_send_at
 
@@ -148,6 +150,39 @@ class EmailSkillService:
         *,
         send_at: datetime | None = None,
     ) -> EmailSendResult:
+        with langfuse_observation(
+            "email.send",
+            as_type="tool",
+            enabled=settings.LANGFUSE_TRACE_ASYNC_JOBS,
+            user_id=user_id,
+            tags=["skill:email", "email:scheduled" if send_at is not None else "email:immediate"],
+            input={
+                "scheduled": send_at is not None,
+                "subject_chars": len(content.subject),
+                "body_chars": len(content.body),
+            },
+        ) as obs:
+            result = await self._send(user_id, request_id, content, send_at=send_at)
+            obs.update(
+                output={
+                    "status": result.status,
+                    "send_at": result.send_at.isoformat() if result.send_at else None,
+                },
+                level="WARNING" if result.status == "unknown" else "DEFAULT",
+            )
+            obs.online_score(
+                "email_job_ok", result.status in {"sent", "scheduled"}, trace_level=True
+            )
+            return result
+
+    async def _send(
+        self,
+        user_id: str,
+        request_id: str,
+        content: EmailContent,
+        *,
+        send_at: datetime | None = None,
+    ) -> EmailSendResult:
         if send_at is not None:
             send_at = validate_send_at(send_at, self.clock())
         user = await self._user(user_id)
@@ -200,19 +235,34 @@ class EmailSkillService:
         trace: str,
     ) -> EmailSendResult:
         logger.info("Email skill sending trace=%s", trace)
-        try:
-            await self.sender.send_email(recipient, content.subject, content.body)
-            await self.redis.eval(_COMPLETE, 1, key)
-        except asyncio.CancelledError:
-            logger.warning("Email skill cancelled; delivery may have completed trace=%s", trace)
-            raise
-        except (EmailDeliveryError, RedisError, OSError) as exc:
-            logger.warning(
-                "Email skill delivery uncertain trace=%s error_type=%s", trace, type(exc).__name__
-            )
-            return EmailSendResult(status="unknown")
-        logger.info("Email skill sent trace=%s", trace)
-        return EmailSendResult(status="sent")
+        with langfuse_observation(
+            "email.deliver",
+            as_type="tool",
+            enabled=settings.LANGFUSE_TRACE_ASYNC_JOBS,
+            tags=["skill:email", "email:smtp"],
+            metadata={
+                "trace_key": trace,
+                "subject_chars": len(content.subject),
+                "body_chars": len(content.body),
+            },
+        ) as obs:
+            try:
+                await self.sender.send_email(recipient, content.subject, content.body)
+                await self.redis.eval(_COMPLETE, 1, key)
+            except asyncio.CancelledError:
+                logger.warning("Email skill cancelled; delivery may have completed trace=%s", trace)
+                raise
+            except (EmailDeliveryError, RedisError, OSError) as exc:
+                logger.warning(
+                    "Email skill delivery uncertain trace=%s error_type=%s",
+                    trace,
+                    type(exc).__name__,
+                )
+                obs.update(output={"status": "unknown"}, level="WARNING")
+                return EmailSendResult(status="unknown")
+            logger.info("Email skill sent trace=%s", trace)
+            obs.update(output={"status": "sent"})
+            return EmailSendResult(status="sent")
 
     async def process_due(self) -> int:
         processed = 0
@@ -248,7 +298,18 @@ class EmailSkillService:
             processed += 1
             if job is not None and recipient is not None:
                 logger.info("Scheduled email due trace=%s", trace)
-                await self._deliver(recipient, job.content, "email_skill:request:" + digest, trace)
+                with langfuse_observation(
+                    "email.scheduled_due",
+                    as_type="tool",
+                    enabled=settings.LANGFUSE_TRACE_ASYNC_JOBS,
+                    user_id=job.user_id,
+                    tags=["skill:email", "email:scheduler"],
+                    metadata={"trace_key": trace, "send_at": job.send_at.isoformat()},
+                ) as obs:
+                    result = await self._deliver(
+                        recipient, job.content, "email_skill:request:" + digest, trace
+                    )
+                    obs.update(output={"status": result.status})
         return processed
 
     async def run_scheduler(self) -> None:

@@ -46,6 +46,50 @@ def test_langfuse_settings_prefer_nacos_observability_group(monkeypatch) -> None
     assert config.LANGFUSE_SECRET_KEY == SecretStr("example-secret")
 
 
+def test_langfuse_extended_and_evaluations_nacos_settings() -> None:
+    config = Settings(_env_file=None, USE_FAKE_MODEL=True)
+    nacos.apply_remote_settings(
+        config,
+        """observability:
+  langfuse:
+    enabled: true
+    base_url: http://127.0.0.1:3000
+    public_key: example-public
+    secret_key: example-secret
+    environment: staging
+    trace_voice: false
+    trace_memory: true
+    trace_async_jobs: false
+    prompt_metadata_enabled: false
+    online_scoring: false
+evaluations:
+  enabled: true
+  dataset_prefix: voice-eval
+  judge_model: qwen3.8-flash
+  vlm_judge_model: qwen-vl-max
+  max_concurrency: 6
+  upload_to_langfuse: false
+  allow_live_media_generation: false
+  pass_k: 3
+""",
+    )
+
+    assert config.LANGFUSE_ENVIRONMENT == "staging"
+    assert config.LANGFUSE_TRACE_VOICE is False
+    assert config.LANGFUSE_TRACE_MEMORY is True
+    assert config.LANGFUSE_TRACE_ASYNC_JOBS is False
+    assert config.LANGFUSE_PROMPT_METADATA_ENABLED is False
+    assert config.LANGFUSE_ONLINE_SCORING is False
+    assert config.EVAL_ENABLED is True
+    assert config.EVAL_DATASET_PREFIX == "voice-eval"
+    assert config.EVAL_JUDGE_MODEL == "qwen3.8-flash"
+    assert config.EVAL_VLM_JUDGE_MODEL == "qwen-vl-max"
+    assert config.EVAL_MAX_CONCURRENCY == 6
+    assert config.EVAL_UPLOAD_TO_LANGFUSE is False
+    assert config.EVAL_ALLOW_LIVE_MEDIA_GENERATION is False
+    assert config.EVAL_PASS_K == 3
+
+
 def test_image_settings_follow_nacos_provider_and_feature_sections() -> None:
     config = nacos.Settings(_env_file=None, USE_FAKE_MODEL=True)
     nacos.apply_remote_settings(

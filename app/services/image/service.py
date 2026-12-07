@@ -9,7 +9,8 @@ from datetime import UTC, datetime
 from psycopg import Error as PostgresError
 from psycopg_pool import PoolTimeout
 
-from app.core.settings import Settings
+from app.core.observability import langfuse_observation
+from app.core.settings import Settings, settings
 from app.models.image import ImageClaim, ImageEditLimitError, ImageInputError, ImageProgress
 from app.repositories.image import ImageRepository
 from app.schemas.image import (
@@ -72,6 +73,42 @@ class ImageService:
         self.wake = asyncio.Event()
 
     async def create(
+        self,
+        user_id: int,
+        key: str,
+        body: ImageCreate,
+        *,
+        source_image_id: int | None = None,
+        loop: bool = False,
+    ) -> ImageTask:
+        with langfuse_observation(
+            "image.submit",
+            as_type="tool",
+            enabled=settings.LANGFUSE_TRACE_ASYNC_JOBS,
+            user_id=str(user_id),
+            tags=["media:image", "image:edit" if source_image_id is not None else "image:create"],
+            input={
+                "model": self.model,
+                "prompt_chars": len(body.prompt),
+                "source_image_id": source_image_id,
+                "source_file_count": len(body.source_file_ids),
+                "loop": loop,
+            },
+        ) as obs:
+            task = await self._create(
+                user_id, key, body, source_image_id=source_image_id, loop=loop
+            )
+            obs.update(
+                output={
+                    "image_id": task.id,
+                    "status": task.status.value,
+                    "loop_root_image_id": task.loop_root_image_id,
+                    "loop_version": task.loop_version,
+                }
+            )
+            return task
+
+    async def _create(
         self,
         user_id: int,
         key: str,
@@ -219,24 +256,63 @@ class ImageService:
                 await asyncio.sleep(_IDLE_SECONDS)
 
     async def _advance(self, task: ImageClaim) -> None:
-        try:
-            if task.previous_status == ImageStatus.QUEUED:
-                progress = self._provider_progress(await self.provider.create(task))
-            elif task.status == ImageStatus.SUBMITTING:
+        with langfuse_observation(
+            "image.worker_advance",
+            as_type="tool",
+            enabled=settings.LANGFUSE_TRACE_ASYNC_JOBS,
+            tags=["media:image", "image:worker"],
+            metadata={
+                "image_id": task.id,
+                "previous_status": task.previous_status.value,
+                "claimed_status": task.status.value,
+                "loop_root_image_id": task.loop_root_image_id,
+                "loop_version": task.loop_version,
+                "failure_count": task.failure_count,
+            },
+        ) as obs:
+            try:
+                if task.previous_status == ImageStatus.QUEUED:
+                    progress = self._provider_progress(await self.provider.create(task))
+                elif task.status == ImageStatus.SUBMITTING:
+                    progress = ImageProgress(
+                        status=ImageStatus.SUBMISSION_UNKNOWN,
+                        error_code="SUBMISSION_UNCONFIRMED",
+                    )
+                elif task.status == ImageStatus.STORING:
+                    progress = await self._store(task)
+                else:
+                    progress = await self._poll(task)
+            except ImageProviderError as exc:
                 progress = ImageProgress(
-                    status=ImageStatus.SUBMISSION_UNKNOWN, error_code="SUBMISSION_UNCONFIRMED"
+                    status=ImageStatus.SUBMISSION_UNKNOWN if exc.uncertain else ImageStatus.FAILED,
+                    error_code="SUBMISSION_UNCONFIRMED" if exc.uncertain else "PROVIDER_REJECTED",
                 )
-            elif task.status == ImageStatus.STORING:
-                progress = await self._store(task)
-            else:
-                progress = await self._poll(task)
-        except ImageProviderError as exc:
-            progress = ImageProgress(
-                status=ImageStatus.SUBMISSION_UNKNOWN if exc.uncertain else ImageStatus.FAILED,
-                error_code="SUBMISSION_UNCONFIRMED" if exc.uncertain else "PROVIDER_REJECTED",
+            settled = await self.repo.settle(task, progress, self.service_account)
+            obs.update(
+                output={
+                    "settled": settled,
+                    "status": progress.status.value,
+                    "error_code": progress.error_code,
+                    "has_image_url": bool(progress.image_url),
+                },
+                level=(
+                    "ERROR"
+                    if progress.status in {ImageStatus.FAILED, ImageStatus.SUBMISSION_UNKNOWN}
+                    else "DEFAULT"
+                ),
             )
-        if await self.repo.settle(task, progress, self.service_account):
-            if progress.error_code or task.previous_status != progress.status:
+            if progress.status in {
+                ImageStatus.SUCCEEDED,
+                ImageStatus.FAILED,
+                ImageStatus.SUBMISSION_UNKNOWN,
+                ImageStatus.CANCELED,
+            }:
+                obs.online_score(
+                    "image_job_succeeded",
+                    progress.status == ImageStatus.SUCCEEDED,
+                    trace_level=True,
+                )
+            if settled and (progress.error_code or task.previous_status != progress.status):
                 level = (
                     logging.ERROR
                     if progress.status in {ImageStatus.FAILED, ImageStatus.SUBMISSION_UNKNOWN}

@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from app.agents import AgentGraph
 from app.core.exceptions import ServiceError
-from app.core.observability import langfuse_callbacks
+from app.core.observability import langfuse_callbacks, langfuse_trace_metadata
 from app.repositories.voice import VoiceRepository
 from app.schemas import ChatMessage, UserInput
 from app.schemas.execution import MemoryConfirmation
@@ -31,6 +31,7 @@ async def build_run_input(
     *,
     auto_resume: bool = True,
     authenticated_user_id: str | None = None,
+    channel: str = "http",
 ) -> tuple[dict[str, Any], UUID]:
     """
     Parse user input and handle any required interrupt resumption.
@@ -77,7 +78,14 @@ async def build_run_input(
 
     config = RunnableConfig(
         configurable=configurable,
-        metadata={"user_id": user_id, "agent_id": agent_id, "execution_run_id": str(run_id)},
+        metadata=langfuse_trace_metadata(
+            user_id=user_id,
+            session_id=thread_id,
+            agent_id=agent_id,
+            channel=channel,
+            trace_name=f"{channel}.{agent_id}",
+            extra={"execution_run_id": str(run_id)},
+        ),
         run_id=run_id,
         callbacks=langfuse_callbacks(),
     )

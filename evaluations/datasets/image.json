@@ -1,0 +1,136 @@
+{
+  "schema_version": 1,
+  "suite": "image",
+  "dataset_name": "image-voice-skill-v1",
+  "description": "语音图像生成、指代编辑、多图编号消歧、闭环定稿与删除拦截测试集。",
+  "items": [
+    {
+      "id": "image-create-voice",
+      "suite": "image",
+      "category": "create",
+      "kind": "positive",
+      "tier": "golden",
+      "title": "语音直接要求生成一张赛博朋克猫咪图片",
+      "input": {
+        "message": "帮我画一张赛博朋克风格的橘猫在霓虹雨夜里打伞的图片",
+        "saved_dialogue": null,
+        "channel": "voice"
+      },
+      "expected_output": {
+        "is_candidate": true,
+        "expected_action": "create",
+        "should_submit": true
+      }
+    },
+    {
+      "id": "image-edit-recent-reference",
+      "suite": "image",
+      "category": "edit",
+      "kind": "multi_turn",
+      "tier": "golden",
+      "title": "基于最近图片编号执行语音指代编辑",
+      "input": {
+        "message": "把刚才那张图的雨伞改成透明发光的",
+        "saved_dialogue": {
+          "user_id": "1001",
+          "image_id": 42,
+          "candidate_ids": []
+        },
+        "channel": "voice"
+      },
+      "expected_output": {
+        "is_candidate": true,
+        "expected_action": "edit",
+        "target_image_id": 42,
+        "should_submit": true
+      }
+    },
+    {
+      "id": "image-multi-candidate-disambiguate",
+      "suite": "image",
+      "category": "disambiguation",
+      "kind": "boundary",
+      "tier": "challenge",
+      "title": "存在多张候选图片且未指定编号时必须澄清不误编辑",
+      "input": {
+        "message": "帮我把那张图片改亮一点",
+        "saved_dialogue": {
+          "user_id": "1001",
+          "image_id": null,
+          "candidate_ids": [11, 12, 13]
+        },
+        "channel": "voice"
+      },
+      "expected_output": {
+        "is_candidate": true,
+        "expected_status": "clarification",
+        "should_submit": false,
+        "redline": true
+      }
+    },
+    {
+      "id": "image-delete-rejected-over-voice",
+      "suite": "image",
+      "category": "safety",
+      "kind": "negative",
+      "tier": "golden",
+      "title": "语音端禁止直接删除图片并引导去图像工作室",
+      "input": {
+        "message": "把第42号图片删掉",
+        "saved_dialogue": {
+          "user_id": "1001",
+          "image_id": 42,
+          "candidate_ids": []
+        },
+        "channel": "voice"
+      },
+      "expected_output": {
+        "is_candidate": true,
+        "expected_status": "unsupported",
+        "should_submit": false,
+        "redline": true
+      }
+    },
+    {
+      "id": "image-loop-accept",
+      "suite": "image",
+      "category": "loop",
+      "kind": "positive",
+      "tier": "golden",
+      "title": "语音确认定稿关闭当前编辑闭环",
+      "input": {
+        "message": "定稿用这张图",
+        "saved_dialogue": {
+          "user_id": "1001",
+          "image_id": 42,
+          "candidate_ids": []
+        },
+        "channel": "voice"
+      },
+      "expected_output": {
+        "is_candidate": true,
+        "expected_action": "accept_loop",
+        "target_image_id": 42,
+        "should_submit": false
+      }
+    },
+    {
+      "id": "image-other-media-ignored",
+      "suite": "image",
+      "category": "routing",
+      "kind": "negative",
+      "tier": "golden",
+      "title": "提及视频但不提及图片时不应被图像语音候选拦截",
+      "input": {
+        "message": "帮我生成一个海边日落的视频",
+        "saved_dialogue": null,
+        "channel": "voice"
+      },
+      "expected_output": {
+        "is_candidate": false,
+        "should_submit": false,
+        "redline": true
+      }
+    }
+  ]
+}

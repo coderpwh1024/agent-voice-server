@@ -5,6 +5,8 @@ import hashlib
 import json
 import logging
 
+from app.core.observability import langfuse_observation
+from app.core.settings import settings
 from app.models.video import VideoRecord, derive_video_title
 from app.repositories.video import VideoRepository
 from app.schemas.video import (
@@ -123,6 +125,43 @@ class VideoService:
         return await self._submit(user_id, key, body)
 
     async def _submit(self, user_id: int, key: str, body: VideoCreate | VideoEdit) -> VideoTask:
+        with langfuse_observation(
+            "video.submit",
+            as_type="tool",
+            enabled=settings.LANGFUSE_TRACE_ASYNC_JOBS,
+            user_id=str(user_id),
+            tags=[
+                "media:video",
+                "video:edit" if isinstance(body, VideoEdit) else "video:create",
+            ],
+            input={
+                "model": body.model,
+                "duration": body.duration,
+                "prompt_chars": len(body.prompt),
+                "has_first_frame": isinstance(body, VideoCreate)
+                and body.first_frame_url is not None,
+                "has_last_frame": isinstance(body, VideoCreate) and body.last_frame_url is not None,
+            },
+        ) as obs:
+            task = await self._submit_inner(user_id, key, body)
+            obs.update(
+                output={
+                    "record_id": task.id,
+                    "status": task.status.value,
+                    "storage_status": task.storage_status.value,
+                    "error_code": task.error_code,
+                },
+                level=(
+                    "ERROR"
+                    if task.status in {VideoStatus.FAILED, VideoStatus.SUBMISSION_UNKNOWN}
+                    else "DEFAULT"
+                ),
+            )
+            return task
+
+    async def _submit_inner(
+        self, user_id: int, key: str, body: VideoCreate | VideoEdit
+    ) -> VideoTask:
         payload = body.model_dump(mode="json")
         for field in (
             "title",
@@ -272,6 +311,49 @@ class VideoService:
             record.storage_status = VideoStorageStatus.PENDING
 
     async def _refresh(self, record: VideoRecord, actor: int) -> VideoRecord:
+        with langfuse_observation(
+            "video.worker_refresh",
+            as_type="tool",
+            enabled=settings.LANGFUSE_TRACE_ASYNC_JOBS,
+            user_id=str(record.user_id),
+            tags=["media:video", "video:worker"],
+            metadata={
+                "record_id": record.id,
+                "model": record.request_payload.model,
+                "previous_status": record.status.value,
+                "previous_storage_status": record.storage_status.value,
+            },
+        ) as obs:
+            updated = await self._refresh_inner(record, actor)
+            obs.update(
+                output={
+                    "status": updated.status.value,
+                    "storage_status": updated.storage_status.value,
+                    "error_code": updated.error_code,
+                    "has_video_url": bool(updated.qiniu_video_url),
+                    "has_cover_url": bool(updated.cover_url),
+                },
+                level=(
+                    "ERROR"
+                    if updated.status in {VideoStatus.FAILED, VideoStatus.SUBMISSION_UNKNOWN}
+                    or updated.storage_status == VideoStorageStatus.FAILED
+                    else "DEFAULT"
+                ),
+            )
+            if updated.status in {
+                VideoStatus.FAILED,
+                VideoStatus.SUBMISSION_UNKNOWN,
+                VideoStatus.CANCELED,
+            } or updated.storage_status in {VideoStorageStatus.STORED, VideoStorageStatus.FAILED}:
+                obs.online_score(
+                    "video_job_succeeded",
+                    updated.status == VideoStatus.SUCCEEDED
+                    and updated.storage_status == VideoStorageStatus.STORED,
+                    trace_level=True,
+                )
+            return updated
+
+    async def _refresh_inner(self, record: VideoRecord, actor: int) -> VideoRecord:
         if (
             record.storage_status == VideoStorageStatus.STORED
             and record.title

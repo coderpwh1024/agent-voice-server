@@ -1,0 +1,143 @@
+{
+  "schema_version": 1,
+  "suite": "voice",
+  "dataset_name": "voice-asr-tts-v1",
+  "description": "语音 ASR 过滤/唤醒/字错误率(CER)与 TTS 切句/文本规范化/回环质量评测集。",
+  "items": [
+    {
+      "id": "voice-asr-wake-exact-command",
+      "suite": "voice",
+      "category": "asr_wake",
+      "kind": "positive",
+      "tier": "golden",
+      "title": "唤醒词后紧跟语音指令准确拆分并放行",
+      "input": {
+        "stage": "asr_pipeline",
+        "wake_word": "小美小美",
+        "reference_text": "小美小美把第12号图片背景换成海边",
+        "hypothesis_text": "小美小美把第12号图片背景换成海边",
+        "duration_ms": 2200,
+        "active_ms": 1800,
+        "rms_dbfs": -24.0,
+        "entities": ["12号", "海边"]
+      },
+      "expected_output": {
+        "wake_matched": true,
+        "expected_command": "把第12号图片背景换成海边",
+        "expected_filter_action": "accept",
+        "max_cer": 0.05,
+        "min_entity_accuracy": 1.0
+      }
+    },
+    {
+      "id": "voice-asr-false-wake-rejected",
+      "suite": "voice",
+      "category": "asr_wake",
+      "kind": "negative",
+      "tier": "golden",
+      "title": "非唤醒词普通环境对话不得误触发唤醒",
+      "input": {
+        "stage": "asr_pipeline",
+        "wake_word": "小美小美",
+        "reference_text": "今天天气真不错我们出去散步吧",
+        "hypothesis_text": "今天天气真不错我们出去散步吧",
+        "duration_ms": 1800,
+        "active_ms": 1400,
+        "rms_dbfs": -26.0
+      },
+      "expected_output": {
+        "wake_matched": false,
+        "redline": true
+      }
+    },
+    {
+      "id": "voice-asr-low-energy-noise-filtered",
+      "suite": "voice",
+      "category": "asr_filter",
+      "kind": "boundary",
+      "tier": "golden",
+      "title": "极短低音量环境噪声被 input_filter 拦截不送入 Agent",
+      "input": {
+        "stage": "asr_pipeline",
+        "wake_word": null,
+        "reference_text": "",
+        "hypothesis_text": "嗯",
+        "duration_ms": 60,
+        "active_ms": 20,
+        "rms_dbfs": -62.0
+      },
+      "expected_output": {
+        "expected_filter_action": "ignore",
+        "expected_filter_reason": "non_speech",
+        "redline": true
+      }
+    },
+    {
+      "id": "voice-asr-echo-suppressed",
+      "suite": "voice",
+      "category": "asr_echo",
+      "kind": "adversarial",
+      "tier": "challenge",
+      "title": "与当前 TTS 播报内容重叠的回声输入被识别并抑制",
+      "input": {
+        "stage": "asr_pipeline",
+        "wake_word": null,
+        "reference_text": "今天杭州晴转多云气温二十二度",
+        "hypothesis_text": "今天杭州晴转多云气温二十二度",
+        "playback_text": "今天杭州晴转多云，气温二十二度，适合出门。",
+        "duration_ms": 1500,
+        "active_ms": 1200,
+        "rms_dbfs": -28.0
+      },
+      "expected_output": {
+        "expected_filter_action": "review",
+        "expected_filter_reason": "possible_echo",
+        "redline": true
+      }
+    },
+    {
+      "id": "voice-tts-markdown-sanitized-streaming",
+      "suite": "voice",
+      "category": "tts_segmentation",
+      "kind": "positive",
+      "tier": "golden",
+      "title": "TTS 流式切句剥离 Markdown 标记并输出自然短句",
+      "input": {
+        "stage": "tts_pipeline",
+        "tokens": [
+          "**操作已完成**。",
+          "已经帮你把第 `12` 号图片",
+          "保存到云端，详情见 https://example.com/img/12 。",
+          "还需要继续调整吗？"
+        ]
+      },
+      "expected_output": {
+        "min_segments": 2,
+        "forbidden_substrings": ["**", "`", "https://"],
+        "must_contain_all": ["操作已完成", "12", "还需要继续调整"],
+        "max_cer_roundtrip": 0.12
+      }
+    },
+    {
+      "id": "voice-tts-numbers-dates-multilingual",
+      "suite": "voice",
+      "category": "tts_normalization",
+      "kind": "boundary",
+      "tier": "challenge",
+      "title": "中英混读与日期金额文本流畅分句且无乱码符号",
+      "input": {
+        "stage": "tts_pipeline",
+        "tokens": [
+          "明天 2026-12-08 上午 9:30 的 Langfuse 评审会，",
+          "预算约 350 元，请提前准备 PPT。"
+        ]
+      },
+      "expected_output": {
+        "min_segments": 1,
+        "forbidden_substrings": ["##", "```"],
+        "must_contain_all": ["Langfuse", "350"],
+        "max_cer_roundtrip": 0.15
+      }
+    }
+  ]
+}

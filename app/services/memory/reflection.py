@@ -1,6 +1,7 @@
 """Background debounced reflection and consolidation for cloud hierarchical memories."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -9,10 +10,16 @@ from contextlib import asynccontextmanager, suppress
 from time import monotonic
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_openai.chat_models.base import BaseChatOpenAI
 from langgraph.store.base import BaseStore
 
 from app.core import get_model, settings
+from app.core.observability import (
+    langfuse_callbacks,
+    langfuse_observation,
+    langfuse_trace_metadata,
+)
 from app.schemas.layered_memory import (
     LayeredMemoryCreate,
     MemoryTopic,
@@ -75,6 +82,7 @@ class MemoryReflectionService:
         messages: list[BaseMessage],
         store: BaseStore,
         model_name: str | None = None,
+        parent_trace_id: str | None = None,
     ) -> bool:
         """Schedule debounced background reflection without adding latency to the current response."""
         if not settings.LAYERED_MEMORY_ENABLED or not settings.LAYERED_MEMORY_REFLECTION_ENABLED:
@@ -106,6 +114,7 @@ class MemoryReflectionService:
                         messages=snapshot,
                         store=store,
                         model_name=model_name,
+                        parent_trace_id=parent_trace_id,
                     )
             except asyncio.CancelledError:
                 raise
@@ -138,6 +147,52 @@ class MemoryReflectionService:
         messages: list[BaseMessage],
         store: BaseStore,
         model_name: str | None = None,
+        parent_trace_id: str | None = None,
+    ) -> ReflectionRunResult:
+        reflection_prompt_digest = hashlib.sha256(REFLECTION_SYSTEM_PROMPT.encode()).hexdigest()[
+            :12
+        ]
+        with langfuse_observation(
+            "memory.reflection",
+            as_type="chain",
+            enabled=settings.LANGFUSE_TRACE_MEMORY,
+            user_id=user_id,
+            session_id=thread_id,
+            tags=["memory:reflection"],
+            metadata={
+                "parent_trace_id": parent_trace_id,
+                "prompt_digest": reflection_prompt_digest,
+                "message_count": len(messages),
+            },
+        ) as obs:
+            result = await self._reflect_now(
+                user_id=user_id,
+                thread_id=thread_id,
+                messages=messages,
+                store=store,
+                model_name=model_name,
+                parent_trace_id=parent_trace_id,
+                prompt_digest=reflection_prompt_digest,
+            )
+            obs.update(
+                output=result.model_dump(mode="json"),
+                level="WARNING" if result.status == "failed" else "DEFAULT",
+            )
+            obs.online_score("memory_reflection_ok", result.status != "failed", trace_level=True)
+            obs.online_score("memory_reflection_ms", result.duration_ms, trace_level=True)
+            obs.online_score("memory_items_promoted", result.promoted, trace_level=True)
+            return result
+
+    async def _reflect_now(
+        self,
+        *,
+        user_id: str,
+        thread_id: str,
+        messages: list[BaseMessage],
+        store: BaseStore,
+        model_name: str | None = None,
+        parent_trace_id: str | None = None,
+        prompt_digest: str = "",
     ) -> ReflectionRunResult:
         if not settings.LAYERED_MEMORY_ENABLED or not settings.LAYERED_MEMORY_REFLECTION_ENABLED:
             return ReflectionRunResult(status="disabled")
@@ -207,11 +262,26 @@ class MemoryReflectionService:
             if resolved_model is None:
                 raise ValueError("No default model configured")
             model = get_model(resolved_model, enable_thinking=False)
+            reflection_callbacks = langfuse_callbacks(enabled=settings.LANGFUSE_TRACE_MEMORY)
+            reflection_config = RunnableConfig(
+                callbacks=reflection_callbacks,
+                tags=["skip_stream", "memory:reflection"],
+                metadata=langfuse_trace_metadata(
+                    user_id=user_id,
+                    session_id=thread_id,
+                    channel="memory_reflection",
+                    trace_name="memory.reflection.extract",
+                    extra={
+                        "parent_trace_id": parent_trace_id,
+                        "prompt_digest": prompt_digest,
+                    },
+                ),
+            )
             structured = (
                 model.with_structured_output(ReflectionProposalBatch, method="function_calling")
                 if isinstance(model, BaseChatOpenAI)
                 else model.with_structured_output(ReflectionProposalBatch)
-            ).with_config(tags=["skip_stream"], callbacks=[])
+            ).with_config(tags=["skip_stream"])
             async with asyncio.timeout(settings.LAYERED_MEMORY_REFLECTION_TIMEOUT_SECONDS):
                 raw_batch = await structured.ainvoke(
                     [
@@ -226,7 +296,7 @@ class MemoryReflectionService:
                             )
                         ),
                     ],
-                    {"callbacks": [], "tags": ["skip_stream"]},
+                    reflection_config,
                 )
             batch = ReflectionProposalBatch.model_validate(raw_batch)
         except TimeoutError:
@@ -385,8 +455,24 @@ class MemoryReflectionService:
                 if resolved_model is None:
                     raise ValueError("No default model configured")
                 model = get_model(resolved_model, enable_thinking=False)
+                digest_config = RunnableConfig(
+                    callbacks=langfuse_callbacks(enabled=settings.LANGFUSE_TRACE_MEMORY),
+                    tags=["skip_stream", "memory:digest"],
+                    metadata=langfuse_trace_metadata(
+                        user_id=user_id,
+                        channel="memory_digest",
+                        trace_name="memory.reflection.digest",
+                        extra={
+                            "scope": scope,
+                            "topic": topic,
+                            "prompt_digest": hashlib.sha256(
+                                DIGEST_SYSTEM_PROMPT.encode()
+                            ).hexdigest()[:12],
+                        },
+                    ),
+                )
                 async with asyncio.timeout(settings.LAYERED_MEMORY_REFLECTION_TIMEOUT_SECONDS):
-                    summary = await model.with_config(tags=["skip_stream"], callbacks=[]).ainvoke(
+                    summary = await model.with_config(tags=["skip_stream"]).ainvoke(
                         [
                             SystemMessage(content=DIGEST_SYSTEM_PROMPT),
                             HumanMessage(
@@ -404,7 +490,8 @@ class MemoryReflectionService:
                                     ensure_ascii=False,
                                 )
                             ),
-                        ]
+                        ],
+                        digest_config,
                     )
                 digest_text = convert_message_content_to_string(summary.content).strip()
                 if digest_text:

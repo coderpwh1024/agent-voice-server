@@ -14,6 +14,7 @@ from langsmith import Client as LangsmithClient
 from app.agents import DEFAULT_AGENT, AgentGraph, get_all_agent_info
 from app.api.dependencies import get_agent, repository
 from app.core import settings
+from app.core.observability import record_langfuse_feedback
 from app.repositories.voice import VoiceRepository
 from app.schemas import (
     ApiResponse,
@@ -252,14 +253,27 @@ async def feedback(feedback: Feedback, request: Request) -> ApiResponse[Feedback
         if repo is None or not await repo.owns_run(feedback.run_id, identity.user_id):
             raise HTTPException(403, "Run belongs to another user")
 
-    client = LangsmithClient()
     kwargs = feedback.kwargs or {}
-    client.create_feedback(
+    comment = kwargs.get("comment") if isinstance(kwargs.get("comment"), str) else None
+    recorded_langfuse = record_langfuse_feedback(
         run_id=feedback.run_id,
         key=feedback.key,
         score=feedback.score,
-        **kwargs,
+        comment=comment,
+        metadata={k: v for k, v in kwargs.items() if k != "comment"} or None,
     )
+    if (
+        settings.LANGCHAIN_TRACING_V2
+        or settings.LANGCHAIN_API_KEY is not None
+        or not recorded_langfuse
+    ):
+        client = LangsmithClient()
+        client.create_feedback(
+            run_id=feedback.run_id,
+            key=feedback.key,
+            score=feedback.score,
+            **kwargs,
+        )
     return api_success(FeedbackResponse())
 
 

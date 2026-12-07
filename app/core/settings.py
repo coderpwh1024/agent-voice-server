@@ -286,6 +286,21 @@ class Settings(BaseSettings):
     )
     LANGFUSE_PUBLIC_KEY: SecretStr | None = None
     LANGFUSE_SECRET_KEY: SecretStr | None = None
+    LANGFUSE_ENVIRONMENT: str | None = None
+    LANGFUSE_TRACE_VOICE: bool = True
+    LANGFUSE_TRACE_MEMORY: bool = True
+    LANGFUSE_TRACE_ASYNC_JOBS: bool = True
+    LANGFUSE_PROMPT_METADATA_ENABLED: bool = True
+    LANGFUSE_ONLINE_SCORING: bool = True
+
+    EVAL_ENABLED: bool = False
+    EVAL_DATASET_PREFIX: str = Field(default="agent-voice", min_length=1, pattern=r"\S")
+    EVAL_JUDGE_MODEL: str | None = None
+    EVAL_VLM_JUDGE_MODEL: str | None = None
+    EVAL_MAX_CONCURRENCY: int = Field(default=4, ge=1, le=32)
+    EVAL_UPLOAD_TO_LANGFUSE: bool = True
+    EVAL_ALLOW_LIVE_MEDIA_GENERATION: bool = False
+    EVAL_PASS_K: int = Field(default=1, ge=1, le=5)
 
     # PostgreSQL is required for both checkpoints and cross-thread memory.
     DATABASE_TYPE: DatabaseType = DatabaseType.POSTGRES
@@ -305,6 +320,7 @@ class Settings(BaseSettings):
     RAG_TOP_K: int = Field(default=5, ge=1, le=50)
 
     _chat_prompts: ChatPrompts | None = PrivateAttr(default=None)
+    _chat_prompt_versions: dict[str, str] = PrivateAttr(default_factory=dict)
     CHAT_PROMPT_KEYS: ChatPromptKeys = Field(default_factory=ChatPromptKeys)
     CHAT_PROMPT_LABEL: str = Field(default="latest", min_length=1, pattern=r"\S")
 
@@ -467,6 +483,14 @@ class Settings(BaseSettings):
     @chat_prompts.setter
     def chat_prompts(self, value: ChatPrompts) -> None:
         self._chat_prompts = value
+
+    @property
+    def chat_prompt_versions(self) -> dict[str, str]:
+        return dict(self._chat_prompt_versions)
+
+    @chat_prompt_versions.setter
+    def chat_prompt_versions(self, value: dict[str, str]) -> None:
+        self._chat_prompt_versions = dict(value)
 
     def _provider_flags(self) -> dict[Provider, Any]:
         return {

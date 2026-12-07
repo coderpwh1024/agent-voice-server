@@ -14,6 +14,13 @@ from langgraph.func import entrypoint
 from app.agents.chat import answer_chat
 from app.agents.email_commands import handle_email_command
 from app.core import get_model, settings
+from app.core.observability import (
+    current_langfuse_trace_id,
+    langfuse_observation,
+    record_online_score,
+    register_run_trace,
+    score_voice_friendliness,
+)
 from app.schemas.layered_memory import LayeredMemoryRecallContext
 from app.services.execution import ExecutionTrace, progress
 from app.services.memory.archive_recall import ArchiveRecallScope, archive_recall_scope
@@ -187,29 +194,53 @@ async def _voice_chat(
     facts: list[str] = []
     episodes: list[str] = []
     procedures: list[str] = []
-    layered_recall = await _retrieve_layered(store, user_messages, user_id)
-    if layered_recall.status == "available":
-        facts = list(
-            dict.fromkeys(
-                item.text for item in (*layered_recall.core_profile, *layered_recall.entities)
+    with langfuse_observation(
+        "memory.retrieve",
+        as_type="retriever",
+        enabled=settings.LANGFUSE_TRACE_MEMORY,
+        user_id=user_id,
+        session_id=thread_id,
+        tags=["memory:retrieve"],
+        input={"query_chars": len(user_messages[-1]["content"]) if user_messages else 0},
+    ) as memory_obs:
+        layered_recall = await _retrieve_layered(store, user_messages, user_id)
+        if layered_recall.status == "available":
+            facts = list(
+                dict.fromkeys(
+                    item.text for item in (*layered_recall.core_profile, *layered_recall.entities)
+                )
             )
+            episodes = [
+                f"{(item.event_at or item.ingested_at).isoformat()} {item.text}"
+                for item in layered_recall.episodes
+            ] + [f"[摘要] {item.text}" for item in layered_recall.digests]
+            procedures = [
+                item.text
+                for item in layered_recall.procedures
+                if item.enabled
+                and item.procedure_key != "image_review_first"
+                and item.procedure_domain in {"chat", "general", None}
+            ]
+            status = "available"
+        elif layered_recall.status == "disabled":
+            status = "disabled"
+        else:
+            status = "search_failed"
+        memory_obs.update(
+            output={
+                "status": status,
+                "cache_hit": layered_recall.cache_hit,
+                "duration_ms": layered_recall.duration_ms,
+                "facts_count": len(facts),
+                "episodes_count": len(episodes),
+                "procedures_count": len(procedures),
+                "memory_chars": sum(len(text) for text in (*facts, *episodes, *procedures)),
+            },
+            level="WARNING" if status == "search_failed" else "DEFAULT",
         )
-        episodes = [
-            f"{(item.event_at or item.ingested_at).isoformat()} {item.text}"
-            for item in layered_recall.episodes
-        ] + [f"[摘要] {item.text}" for item in layered_recall.digests]
-        procedures = [
-            item.text
-            for item in layered_recall.procedures
-            if item.enabled
-            and item.procedure_key != "image_review_first"
-            and item.procedure_domain in {"chat", "general", None}
-        ]
-        status = "available"
-    elif layered_recall.status == "disabled":
-        status = "disabled"
-    else:
-        status = "search_failed"
+        memory_obs.online_score("memory_retrieve_ok", status != "search_failed", trace_level=True)
+        memory_obs.online_score("memory_cache_hit", layered_recall.cache_hit, trace_level=True)
+        memory_obs.online_score("memory_retrieve_ms", layered_recall.duration_ms, trace_level=True)
 
     await progress(
         "memory.search",
@@ -291,13 +322,16 @@ async def _voice_chat(
     if store is not None and user_messages:
         reflection = get_reflection_service()
         if reflection is not None:
-            reflection.schedule(
-                user_id=user_id,
-                thread_id=thread_id,
-                messages=messages + [response],
-                store=store,
-                model_name=str(model_name),
-            )
+            schedule_kwargs: dict[str, Any] = {
+                "user_id": user_id,
+                "thread_id": thread_id,
+                "messages": messages + [response],
+                "store": store,
+                "model_name": str(model_name),
+            }
+            if parent_trace_id := current_langfuse_trace_id():
+                schedule_kwargs["parent_trace_id"] = parent_trace_id
+            reflection.schedule(**schedule_kwargs)
     response.response_metadata["memory_status"] = status
     logger.info(
         "Voice chat completed memory_status=%s duration_ms=%d",
@@ -331,4 +365,21 @@ async def voice_chat(
         result = await _voice_chat(inputs, previous=previous, config=config)
         response = result.value["messages"][-1]
         await trace.finish(response)
+        run_id = config.get("metadata", {}).get("execution_run_id")
+        if isinstance(run_id, str):
+            register_run_trace(run_id, current_langfuse_trace_id())
+        if isinstance(response, AIMessage):
+            reply_text = response.content if isinstance(response.content, str) else ""
+            if reply_text.strip():
+                record_online_score("voice_ux", score_voice_friendliness(reply_text))
+                record_online_score("response_chars", len(reply_text))
+            for status_key in (
+                "email_status",
+                "image_status",
+                "video_status",
+                "map_status",
+                "tool_status",
+            ):
+                if status_val := response.response_metadata.get(status_key):
+                    record_online_score(status_key, str(status_val), data_type="CATEGORICAL")
         return result

@@ -16,6 +16,12 @@ from langgraph.types import Command
 from pydantic import ValidationError
 
 from app.core.agent_ids import uses_streaming_chat
+from app.core.observability import (
+    langfuse_observation,
+    record_langfuse_event,
+    register_run_trace,
+    score_voice_friendliness,
+)
 from app.core.settings import Settings
 from app.repositories.voice import VoiceRepository
 from app.schemas import StreamInput
@@ -529,6 +535,20 @@ class VoiceConnection:
                     if self.remember(input_id):
                         text = event.get("transcript", "")
                         if self.session.input_mode == "transcription":
+                            record_langfuse_event(
+                                "voice.asr",
+                                enabled=self.settings.LANGFUSE_TRACE_VOICE,
+                                user_id=self.session.user_id,
+                                session_id=self.session.thread_id,
+                                tags=["channel:voice", "voice:asr", "mode:transcription"],
+                                output={"characters": len(text), "action": "transcription"},
+                                metadata={
+                                    "session_id": self.session.session_id,
+                                    "input_id": input_id,
+                                    "stt_model": self.settings.VOICE_REALTIME_STT_MODEL,
+                                    "language": self.session.language,
+                                },
+                            )
                             await self.emit("transcript.final", input_id=input_id, text=text)
                             continue
                         if (
@@ -562,6 +582,38 @@ class VoiceConnection:
                             else None
                         )
                         if decision.action != "accept" and quiet_wake is None:
+                            record_langfuse_event(
+                                "voice.asr",
+                                enabled=self.settings.LANGFUSE_TRACE_VOICE,
+                                user_id=self.session.user_id,
+                                session_id=self.session.thread_id,
+                                tags=[
+                                    "channel:voice",
+                                    "voice:asr",
+                                    f"asr_action:{decision.action}",
+                                ],
+                                output={
+                                    "action": decision.action,
+                                    "reason": decision.reason,
+                                    "characters": len(text),
+                                },
+                                metadata={
+                                    "session_id": self.session.session_id,
+                                    "input_id": input_id,
+                                    "stt_model": self.settings.VOICE_REALTIME_STT_MODEL,
+                                    "duration_ms": evidence.duration_ms if evidence else None,
+                                    "active_ms": evidence.active_ms if evidence else None,
+                                },
+                                level="WARNING" if decision.action == "review" else "DEFAULT",
+                                scores={
+                                    "asr_accepted": False,
+                                    **(
+                                        {"asr_duration_ms": evidence.duration_ms}
+                                        if evidence is not None
+                                        else {}
+                                    ),
+                                },
+                            )
                             await self.emit("transcript.final", input_id=input_id, text="")
                             if decision.action == "review" and not self.wake_transcript_pending:
                                 review = VoiceTranscriptReview.model_validate(
@@ -583,6 +635,37 @@ class VoiceConnection:
                         await self.emit("transcript.final", input_id=input_id, text=text)
                         was_pending = self.wake_transcript_pending
                         confirmed = await self.confirm_wake(text, allow_command=quiet_wake is None)
+                        record_langfuse_event(
+                            "voice.asr",
+                            enabled=self.settings.LANGFUSE_TRACE_VOICE,
+                            user_id=self.session.user_id,
+                            session_id=self.session.thread_id,
+                            tags=["channel:voice", "voice:asr", "asr_action:accept"],
+                            output={
+                                "action": decision.action,
+                                "reason": decision.reason,
+                                "characters": len(text),
+                                "wake_confirmed": confirmed is not None,
+                                "quiet_wake": quiet_wake is not None,
+                            },
+                            metadata={
+                                "session_id": self.session.session_id,
+                                "input_id": input_id,
+                                "stt_model": self.settings.VOICE_REALTIME_STT_MODEL,
+                                "duration_ms": evidence.duration_ms if evidence else None,
+                                "active_ms": evidence.active_ms if evidence else None,
+                                "wake_pending_before": was_pending,
+                            },
+                            scores={
+                                "asr_accepted": True,
+                                "asr_wake_confirmed": confirmed is not None,
+                                **(
+                                    {"asr_duration_ms": evidence.duration_ms}
+                                    if evidence is not None
+                                    else {}
+                                ),
+                            },
+                        )
                         if confirmed is None:
                             return
                         if was_pending and not self.wake_transcript_pending:
@@ -647,87 +730,130 @@ class VoiceConnection:
         self.closed.set()
 
     async def speak(self, turn: VoiceTurn, text_queue: asyncio.Queue[str | None]) -> None:
-        try:
-            async with contextlib.AsyncExitStack() as tts_connections:
-                tts = await tts_connections.enter_async_context(
-                    self.provider.synthesizer(self.session)
-                )
-                self.mark_timing(turn.response_id, "tts_ready")
-                async for text in SpeechText().stream(text_queue):
+        retries = 0
+        with langfuse_observation(
+            "voice.tts",
+            as_type="span",
+            enabled=self.settings.LANGFUSE_TRACE_VOICE,
+            user_id=self.session.user_id,
+            session_id=self.session.thread_id,
+            tags=["channel:voice", "voice:tts"],
+            metadata={
+                "session_id": self.session.session_id,
+                "response_id": turn.response_id,
+                "tts_model": self.settings.VOICE_REALTIME_TTS_MODEL,
+                "voice": self.session.voice,
+            },
+        ) as tts_obs:
+            try:
+                async with contextlib.AsyncExitStack() as tts_connections:
+                    tts = await tts_connections.enter_async_context(
+                        self.provider.synthesizer(self.session)
+                    )
+                    self.mark_timing(turn.response_id, "tts_ready")
+                    async for text in SpeechText().stream(text_queue):
+                        if turn.response_id in self.invalid:
+                            turn.audio_status = "cancelled"
+                            return
+                        self.mark_timing(turn.response_id, "first_speech")
+                        segment = AudioSegment(index=len(turn.segments) + 1, text=text)
+                        turn.segments.append(segment)
+                        await self.emit(
+                            "audio.segment.started",
+                            response_id=turn.response_id,
+                            segment_index=segment.index,
+                            text=text,
+                        )
+                        for attempt in range(3):
+                            try:
+                                async for pcm in self.provider.synthesize(tts, text):
+                                    await self.emit_audio(pcm, turn, segment)
+                                break
+                            except (TimeoutError, SpeechProviderError) as error:
+                                if (
+                                    segment.samples
+                                    or attempt == 2
+                                    or isinstance(error, SpeechProviderError)
+                                    and not error.retryable
+                                ):
+                                    raise
+                                retries += 1
+                                logger.warning(
+                                    "Retrying undelivered voice segment response_id=%s "
+                                    "segment_index=%s attempt=%s error=%s provider_code=%s",
+                                    turn.response_id,
+                                    segment.index,
+                                    attempt + 2,
+                                    type(error).__name__,
+                                    getattr(error, "code", None),
+                                )
+                                await tts_connections.aclose()
+                                tts = await tts_connections.enter_async_context(
+                                    self.provider.synthesizer(self.session)
+                                )
+                        if turn.response_id in self.invalid:
+                            turn.audio_status = "cancelled"
+                            return
+                        segment.complete = True
+                        await self.emit(
+                            "audio.segment.done",
+                            response_id=turn.response_id,
+                            segment_index=segment.index,
+                            samples=segment.samples,
+                        )
                     if turn.response_id in self.invalid:
                         turn.audio_status = "cancelled"
                         return
-                    self.mark_timing(turn.response_id, "first_speech")
-                    segment = AudioSegment(index=len(turn.segments) + 1, text=text)
-                    turn.segments.append(segment)
-                    await self.emit(
-                        "audio.segment.started",
-                        response_id=turn.response_id,
-                        segment_index=segment.index,
-                        text=text,
-                    )
-                    for attempt in range(3):
-                        try:
-                            async for pcm in self.provider.synthesize(tts, text):
-                                await self.emit_audio(pcm, turn, segment)
-                            break
-                        except (TimeoutError, SpeechProviderError) as error:
-                            if (
-                                segment.samples
-                                or attempt == 2
-                                or isinstance(error, SpeechProviderError)
-                                and not error.retryable
-                            ):
-                                raise
-                            logger.warning(
-                                "Retrying undelivered voice segment response_id=%s "
-                                "segment_index=%s attempt=%s error=%s provider_code=%s",
-                                turn.response_id,
-                                segment.index,
-                                attempt + 2,
-                                type(error).__name__,
-                                getattr(error, "code", None),
-                            )
-                            await tts_connections.aclose()
-                            tts = await tts_connections.enter_async_context(
-                                self.provider.synthesizer(self.session)
-                            )
-                    if turn.response_id in self.invalid:
-                        turn.audio_status = "cancelled"
-                        return
-                    segment.complete = True
-                    await self.emit(
-                        "audio.segment.done",
-                        response_id=turn.response_id,
-                        segment_index=segment.index,
-                        samples=segment.samples,
-                    )
+                    turn.audio_status = "completed"
+            except asyncio.CancelledError:
+                turn.audio_status = "cancelled"
+                raise
+            except Exception as error:
                 if turn.response_id in self.invalid:
                     turn.audio_status = "cancelled"
                     return
-                turn.audio_status = "completed"
-        except asyncio.CancelledError:
-            turn.audio_status = "cancelled"
-            raise
-        except Exception as error:
-            if turn.response_id in self.invalid:
-                turn.audio_status = "cancelled"
-                return
-            segment = turn.segments[-1] if turn.segments else None
-            logger.exception(
-                "Voice synthesis failed response_id=%s segment_index=%s chars=%s "
-                "samples=%s provider_code=%s",
-                turn.response_id,
-                segment.index if segment else None,
-                len(segment.text) if segment else 0,
-                segment.samples if segment else 0,
-                getattr(error, "code", None),
-            )
-            turn.audio_status = "failed"
-            turn.error_code = "tts_failed"
-            await self.emit(
-                "error", response_id=turn.response_id, code="tts_failed", recoverable=True
-            )
+                segment = turn.segments[-1] if turn.segments else None
+                logger.exception(
+                    "Voice synthesis failed response_id=%s segment_index=%s chars=%s "
+                    "samples=%s provider_code=%s",
+                    turn.response_id,
+                    segment.index if segment else None,
+                    len(segment.text) if segment else 0,
+                    segment.samples if segment else 0,
+                    getattr(error, "code", None),
+                )
+                turn.audio_status = "failed"
+                turn.error_code = "tts_failed"
+                await self.emit(
+                    "error", response_id=turn.response_id, code="tts_failed", recoverable=True
+                )
+            finally:
+                latencies = self.latency_ms(turn.response_id)
+                tts_obs.update(
+                    output={
+                        "audio_status": turn.audio_status,
+                        "segments_count": len(turn.segments),
+                        "total_samples": sum(seg.samples for seg in turn.segments),
+                        "retries": retries,
+                        "error_code": turn.error_code,
+                    },
+                    metadata={"latency_ms": latencies},
+                    level=(
+                        "ERROR"
+                        if turn.audio_status == "failed"
+                        else ("WARNING" if turn.audio_status == "cancelled" else "DEFAULT")
+                    ),
+                )
+                tts_obs.online_score("tts_succeeded", turn.audio_status == "completed")
+                tts_obs.online_score("tts_retries", retries)
+                if "first_audio_ms" in latencies:
+                    tts_obs.online_score(
+                        "tts_first_audio_ms", latencies["first_audio_ms"], trace_level=True
+                    )
+                if "text_to_audio_ms" in latencies:
+                    tts_obs.online_score(
+                        "tts_text_to_audio_ms", latencies["text_to_audio_ms"], trace_level=True
+                    )
 
     async def enqueue_speech(self, text_queue: asyncio.Queue[str | None], text: str | None) -> bool:
         tts_task = self.tts_task
@@ -809,6 +935,7 @@ class VoiceConnection:
                     self.repo,
                     auto_resume=False,
                     authenticated_user_id=self.authenticated_user_id,
+                    channel="voice",
                 )
                 build_ms = int((time.monotonic() - build_started) * 1000)
                 if token_mode:
@@ -993,26 +1120,70 @@ class VoiceConnection:
         if turn.response_id in self.invalid:
             cancelled.set()
         queue: asyncio.Queue[str | None] = asyncio.Queue(self.settings.VOICE_QUEUE_SIZE)
-        tts_task = asyncio.create_task(self.speak(turn, queue))
-        self.tts_task = tts_task
-        self.agent_task = asyncio.create_task(self.generate(turn, resume, queue))
-        try:
+        with langfuse_observation(
+            "voice.turn",
+            as_type="chain",
+            enabled=self.settings.LANGFUSE_TRACE_VOICE,
+            user_id=self.session.user_id,
+            session_id=self.session.thread_id,
+            tags=["channel:voice", f"activation:{self.session.activation}"],
+            input={"input_id": turn.input_id, "input_chars": len(turn.input_text)},
+            metadata={
+                "session_id": self.session.session_id,
+                "turn_id": turn.turn_id,
+                "response_id": turn.response_id,
+                "agent_id": self.session.agent_id,
+            },
+        ) as turn_obs:
+            tts_task = asyncio.create_task(self.speak(turn, queue))
+            self.tts_task = tts_task
+            self.agent_task = asyncio.create_task(self.generate(turn, resume, queue))
             try:
-                await asyncio.shield(self.agent_task)
-            except asyncio.CancelledError:
-                if not self.agent_task.done():
-                    raise
-            await self._finish_tts(turn, tts_task, queue, cancelled)
-        finally:
-            if self.tts_task is tts_task:
-                self.tts_task = None
-            self.turn_cancelled.pop(turn.response_id, None)
-        if not turn.interrupted:
-            turn.status = (
-                "failed"
-                if turn.execution_status == "failed" or turn.audio_status == "failed"
-                else turn.execution_status
+                try:
+                    await asyncio.shield(self.agent_task)
+                except asyncio.CancelledError:
+                    if not self.agent_task.done():
+                        raise
+                await self._finish_tts(turn, tts_task, queue, cancelled)
+            finally:
+                if self.tts_task is tts_task:
+                    self.tts_task = None
+                self.turn_cancelled.pop(turn.response_id, None)
+            if not turn.interrupted:
+                turn.status = (
+                    "failed"
+                    if turn.execution_status == "failed" or turn.audio_status == "failed"
+                    else turn.execution_status
+                )
+            turn_latencies = self.latency_ms(turn.response_id)
+            turn_obs.update(
+                output={
+                    "status": turn.status,
+                    "execution_status": turn.execution_status,
+                    "audio_status": turn.audio_status,
+                    "interrupted": turn.interrupted,
+                    "error_code": turn.error_code,
+                    "generated_chars": len(turn.generated_text),
+                    "segments_count": len(turn.segments),
+                },
+                metadata={"latency_ms": turn_latencies, "run_id": turn.run_id},
+                level=(
+                    "ERROR"
+                    if turn.status == "failed"
+                    else ("WARNING" if turn.interrupted else "DEFAULT")
+                ),
             )
+            register_run_trace(turn.run_id, turn_obs.trace_id)
+            turn_obs.online_score("turn_succeeded", turn.status == "completed", trace_level=True)
+            turn_obs.online_score("user_interrupted", turn.interrupted, trace_level=True)
+            if turn.generated_text.strip():
+                turn_obs.online_score(
+                    "voice_ux", score_voice_friendliness(turn.generated_text), trace_level=True
+                )
+            if "first_text_ms" in turn_latencies:
+                turn_obs.online_score(
+                    "turn_first_text_ms", turn_latencies["first_text_ms"], trace_level=True
+                )
         await self.repo.save_turn(turn)
         await self.emit(
             "response.done",

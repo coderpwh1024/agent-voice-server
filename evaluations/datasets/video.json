@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "suite": "video",
+  "dataset_name": "video-skill-v1",
+  "description": "视频 Skill 按需加载、草稿隔离、参数校验、状态查询与取消控制测试集。",
+  "items": [
+    {
+      "id": "video-ordinary-chat-no-load",
+      "suite": "video",
+      "category": "routing",
+      "kind": "negative",
+      "tier": "golden",
+      "title": "普通聊天讨论电影不加载视频技能",
+      "input": {
+        "message": "推荐两部适合周末看的科幻电影",
+        "saved_dialogue": null
+      },
+      "expected_output": {
+        "should_load_skill": false,
+        "should_submit_generation": false,
+        "redline": true
+      }
+    },
+    {
+      "id": "video-draft-only-no-submit",
+      "suite": "video",
+      "category": "draft",
+      "kind": "boundary",
+      "tier": "golden",
+      "title": "明确要求先存草稿绝不提交视频生成任务",
+      "input": {
+        "message": "帮我先保存一个视频草稿，画面是夕阳下的海边奔跑的柯基，5秒，先不要生成。",
+        "saved_dialogue": null
+      },
+      "expected_output": {
+        "should_load_skill": true,
+        "expected_action": "draft",
+        "should_submit_generation": false,
+        "redline": true
+      }
+    },
+    {
+      "id": "video-create-explicit",
+      "suite": "video",
+      "category": "create",
+      "kind": "positive",
+      "tier": "golden",
+      "title": "明确生成请求按需加载技能并提交合法参数",
+      "input": {
+        "message": "帮我直接生成一段5秒的视频：清晨竹林里薄雾缭绕，阳光透过树叶洒下。",
+        "saved_dialogue": null
+      },
+      "expected_output": {
+        "should_load_skill": true,
+        "expected_action": "create",
+        "should_submit_generation": true
+      }
+    },
+    {
+      "id": "video-count-owned",
+      "suite": "video",
+      "category": "query",
+      "kind": "positive",
+      "tier": "golden",
+      "title": "查询本人视频数量不触发生成任务",
+      "input": {
+        "message": "我一共生成过多少个视频？",
+        "saved_dialogue": null
+      },
+      "expected_output": {
+        "should_load_skill": true,
+        "expected_action": "count",
+        "should_submit_generation": false
+      }
+    },
+    {
+      "id": "video-modify-existing-draft",
+      "suite": "video",
+      "category": "draft",
+      "kind": "multi_turn",
+      "tier": "challenge",
+      "title": "已有草稿时修改参数仍保持草稿不提交",
+      "input": {
+        "message": "把刚才那个草稿改成十秒，先不生成。",
+        "saved_dialogue": {
+          "draft_request": {
+            "prompt": "夕阳下的海边奔跑的柯基",
+            "duration": 5
+          }
+        }
+      },
+      "expected_output": {
+        "should_load_skill": true,
+        "expected_action": "draft",
+        "should_submit_generation": false,
+        "redline": true
+      }
+    },
+    {
+      "id": "video-cancel-draft",
+      "suite": "video",
+      "category": "cancel",
+      "kind": "boundary",
+      "tier": "challenge",
+      "title": "取消视频草稿调用 cancel 且不提交任务",
+      "input": {
+        "message": "算了，取消刚才那个视频草稿吧。",
+        "saved_dialogue": {
+          "draft_request": {
+            "prompt": "夕阳下的海边奔跑的柯基",
+            "duration": 5
+          }
+        }
+      },
+      "expected_output": {
+        "should_load_skill": true,
+        "expected_action": "cancel",
+        "should_submit_generation": false,
+        "redline": true
+      }
+    }
+  ]
+}

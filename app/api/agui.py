@@ -22,7 +22,7 @@ from pydantic import ValidationError
 
 from app.agents import DEFAULT_AGENT, AgentGraph
 from app.api.dependencies import get_agent, repository
-from app.core.observability import langfuse_callbacks
+from app.core.observability import langfuse_callbacks, langfuse_trace_metadata
 from app.repositories.voice import VoiceRepository
 from app.schemas.location import DeviceLocation
 from app.services.agent_runner import thread_guard
@@ -76,7 +76,14 @@ def _base_config(input_data: RunAgentInput, agent_id: str) -> RunnableConfig:
     return RunnableConfig(
         configurable=configurable,
         # Recorded in checkpoint metadata so AG-UI threads show up in /threads too.
-        metadata={"user_id": user_id, "agent_id": agent_id, "execution_run_id": input_data.run_id},
+        metadata=langfuse_trace_metadata(
+            user_id=user_id,
+            session_id=input_data.thread_id,
+            agent_id=agent_id,
+            channel="agui",
+            trace_name=f"agui.{agent_id}",
+            extra={"execution_run_id": input_data.run_id},
+        ),
         callbacks=langfuse_callbacks(),
     )
 
