@@ -29,7 +29,7 @@ CI 覆盖的任何内容。
 
 | 变更内容 | 运行目标 |
 | --- | --- |
-| `app/services/memory/*`、`app/core/database.py`、`initialize_database`、存储器类或检查点存储器接线 | `postgres` |
+| `app/services/memory/*`、`app/services/video/*`、`app/services/image/*`、`app/services/files.py`、`app/repositories/*`、`app/core/database.py`、`initialize_database`、存储器或检查点存储器接线 | `postgres`（涉及业务表时同时运行对应 `tests/smoke/test_*_postgres.py`） |
 | `langgraph-checkpoint-postgres`、`psycopg` 版本 | `postgres` |
 | `app/api/agui.py`、AG-UI 适配器或 `ag-ui-*` 依赖项 | `agui` |
 | LangFuse 追踪（`CallbackHandler` 接线、`/health` 认证检查）或 `langfuse` 依赖项 | `langfuse` |
@@ -73,13 +73,13 @@ LangFuse 技术栈的 `all`，不要习惯性地运行它。
 
 阅读失败信息时，还应了解以下保护措施：
 
-- **端口已被占用：** 如果已有进程监听 `:8080`，`start_service` 会拒绝运行，避免健康
-  检查意外地对无关进程返回成功。
+- **端口已被占用：** 脚本默认使用隔离端口 `:18080`（可通过 `SMOKE_SERVICE_PORT` 覆盖）。
+  如果已有进程监听目标端口，`start_service` 会拒绝运行，避免健康检查意外地对无关进程返回成功。
 - **服务启动时退出：** 脚本会立即失败并输出服务日志，而不是等待完整超时时间结束。
 - **LangFuse 异步摄取：** 追踪数据经由 worker → ClickHouse 管道传递，因此脚本会短暂
   轮询追踪 API（通常只需几秒）后再判定结果。
 
-## 云环境注意事项（Codex cloud / 沙箱）
+## 云环境注意事项（远程 / 沙箱环境）
 
 该脚本支持智能体在沙箱化云环境中运行。以下问题在这类环境中尤其常见：
 
@@ -121,6 +121,5 @@ LangFuse 技术栈的 `all`，不要习惯性地运行它。
    大型外部技术栈，优先获取上游固定到特定标签的 compose 文件（如 `langfuse` 目标通过
    `LANGFUSE_REF` 所做的那样），不要将其复制进仓库。
 
-不要将这些测试放入 CI docker 作业：它们位于 `tests/smoke/`（而非 CI 的
-`test-docker` 作业所限定的 `tests/integration/`）并标记为 `@pytest.mark.docker`，
-因此除非传入 `--run-docker`，否则会被跳过。
+这些真实依赖项测试位于 `tests/smoke/`（与 `tests/integration/` 区分）并标记为
+`@pytest.mark.docker`，默认运行 `uv run pytest` 时会被跳过，除非显式传入 `--run-docker`。

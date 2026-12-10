@@ -40,10 +40,13 @@ description: >-
      `gemini-2.5-flash`），因此要检查两列。Ollama 在运行时使用用户提供的模型名称，
      无需为它添加任何模型；只需确认 `llm.py` 中的通用透传仍然有效。
    - **`docs.aws.amazon.com` 可能会向直接网页抓取返回 HTTP 403**（它会拦截抓取工具的
-     user agent，这并非出口策略拒绝）。改用 Codex 的网页搜索查找 Bedrock 模型 ID；搜索
+     user agent，这并非出口策略拒绝）。改用联网搜索工具查找 Bedrock 模型 ID；搜索
      结果可以显示模型卡片和推理配置文件支持页面。每个模型的
      卡片页面（`.../model-card-anthropic-claude-<model>.html`）会列出准确的
      `modelId` 和配置文件 ID。
+   - **阿里云百炼（`Provider.ALIBABA`）**当前通过 Nacos / 环境变量动态提供模型列表
+     （见 `app/core/settings.py` 中的 `dashscope_models()`），不在 `app/schemas/llm.py`
+     中维护静态枚举；刷新目录时只需确认动态加载和默认模型回退逻辑未受破坏。
 2. **对每项差异进行分类：**
    - *新模型，已正式发布* → 添加。
    - *新模型，预览版或实验版* → 视情况判断；当没有正式发布的替代模型时，本仓库曾
@@ -105,9 +108,9 @@ description: >-
   认证错误而失败。
 - **Azure OpenAI** 是真正需要较多工作的提供商，因为它基于部署，且目录与更多位置耦合：
   - `settings.py` 的 `model_post_init` 硬编码了 `required_models` 集合（目前为
-    `{"gpt-4o", "gpt-4o-mini"}`），并用它验证 `AZURE_OPENAI_DEPLOYMENT_MAP`。
+    `{"gpt-5", "gpt-5-mini"}`），并用它验证 `AZURE_OPENAI_DEPLOYMENT_MAP`。
     更新枚举也意味着要更新该集合、`.env.example` 中的部署映射示例，以及
-    `tests/core/test_settings.py` 中约 7 个 Azure 测试用例。
+    `tests/core/test_settings.py` 中对应的 Azure 测试用例。
   - `llm.py` 为 Azure 路径硬编码了 `temperature=0.5`，但 Azure 的 GPT-5 时代
     **推理**变体会拒绝 `temperature`（400）。如果将 Azure 迁移到此类模型，应添加
     一个类似 Anthropic/Bedrock Sonnet 5 处理方式的不传 `temperature` 分支。

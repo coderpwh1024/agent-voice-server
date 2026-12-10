@@ -16,7 +16,9 @@
 - **重新锁定会再次获取索引元数据，** 因此即使版本没有变化，无关的 wheel 条目也可能
   从 `uv.lock` 中移除。对于支持的平台没有影响。
 
-## GitHub Actions
+## GitHub Actions（若仓库启用 CI）
+
+> 当前仓库未跟踪 `.github/workflows/`；以下约束在后续新增或维护 GitHub Actions 工作流时适用。
 
 - **Node 运行时弃用会表现为 CI 警告，而非锁文件冲突，** 固定的 `@vN` 引用也不会
   自动升级。检查每个 action 的 `runs.using`，包括组合式 action 中嵌套的 `uses:` 行，

@@ -2,11 +2,10 @@
 name: dependency-refresh
 description: >-
   为本仓库执行依赖项与版本刷新：更新 pyproject.toml/uv.lock 中的 Python 库、Docker
-  基础镜像、GitHub Actions 固定版本、uv CLI 版本（CI + README + Dockerfile）、支持的
-  Python 版本范围，以及 compose 和冒烟测试使用的基础设施镜像
-  （postgres/LangFuse）。当用户要求“更新依赖项”“提升版本”或“执行依赖项刷新”，
-  或每月定时执行 dependency-refresh 时使用。此操作手册自成一体；历史状态（暂缓的
-  主版本、冷却日期）记录在上一次刷新 PR 中，步骤 0 会说明如何找到它。
+  基础镜像、固定 uv CLI 版本（deploy/uv-version + Dockerfile）、支持的 Python 版本范围，
+  以及 compose 和冒烟测试使用的基础设施镜像（postgres/LangFuse）。当用户要求“更新依赖项”
+  “提升版本”或“执行依赖项刷新”，或定期执行 dependency-refresh 时使用。此操作手册自成一体；
+  历史状态（暂缓的主版本、冷却日期）记录在上一次刷新 PR 中，步骤 0 会说明如何找到它。
 ---
 
 # 依赖项与版本刷新
@@ -27,7 +26,7 @@ description: >-
 
 每次刷新只生成一个 PR，它既交付变更，也记录下一次刷新所需的初始状态：
 
-- **分支：** `codex/dependency-refresh-YYYY-MM-DD`
+- **分支：** `chore/dependency-refresh-YYYY-MM-DD`
 - **标题：** `chore(deps): dependency refresh YYYY-MM-DD`
 - **正文部分**（模板）：
 
@@ -57,7 +56,7 @@ description: >-
 
 1. 在本仓库范围内搜索所有状态的 PR，按时间从新到旧排列，查询条件为
    `"dependency refresh" in:title`。
-2. 备用方案：按源分支前缀 `head:codex/dependency-refresh` 搜索。
+2. 备用方案：按源分支前缀 `head:chore/dependency-refresh`（或历史 `codex/dependency-refresh`、`claude/dependency-refresh`）搜索。
 3. 最后手段：在 `main` 上通过 `git log` 查找修改 `uv.lock` 的提交，再查询对应 PR。
 
 从最新的 PR（如果最新一次范围很窄，则查看最近两个）中提取：暂缓主版本表、所有
@@ -119,11 +118,9 @@ somepkg = "0 days"  # 安全修复 CVE-XXXX；发布超过 14 天后删除
 | 完整解析后的版本（实际安装内容的唯一事实来源） | `uv.lock` |
 | 解析器冷却期 | `pyproject.toml` → `[tool.uv] exclude-newer` |
 | lint/格式化所用的目标 Python | `pyproject.toml` → `[tool.ruff] target-version` |
-| CI 测试矩阵 | `.github/workflows/test.yml`（`python-version`） |
 | 容器基础镜像 | `docker/Dockerfile.app`、`docker/Dockerfile.service` |
 | 支持的 Python 范围与分类器 | `pyproject.toml` → `requires-python`、`classifiers` |
-| GitHub Actions 版本（`actions/checkout`、`setup-python`、`setup-uv`、`docker/*`、`codecov-action` 等） | `.github/workflows/*.yml`（`uses:`） |
-| `uv` CLI 版本：**共四处，需保持同步** | `.github/workflows/test.yml`（两个 `setup-uv` 步骤的 `version:`）、`docker/Dockerfile.app` + `docker/Dockerfile.service`（`pip install uv==`）、`README.md` 快速入门（`curl .../uv/<version>/install.sh`） |
+| `uv` CLI 版本：**共三处，需保持同步** | `deploy/uv-version`、`docker/Dockerfile.app` + `docker/Dockerfile.service`（`pip install uv==`）；若后续启用 `.github/workflows/*.yml` 则同步更新 |
 | compose 与冒烟测试使用的基础设施镜像 | `compose.yaml`（`postgres:` 标签）、`scripts/smoke_test.sh`（`LANGFUSE_REF`） |
 
 ## 工作流程
@@ -133,7 +130,7 @@ somepkg = "0 days"  # 安全修复 CVE-XXXX；发布超过 14 天后删除
    （`https://pypi.org/pypi/<package>/json` → `info.version`、
    `info.requires_dist`、`info.requires_python`；每个版本文件的
    `upload_time_iso_8601` 可用于检查冷却期）。还要盘点上表中的非 Python 部分：
-   Actions 固定版本、uv CLI、Docker 基础镜像、基础设施镜像标签和 `LANGFUSE_REF`。
+   `deploy/uv-version` 与 Dockerfile 中的 uv CLI、Docker 基础镜像、基础设施镜像标签和 `LANGFUSE_REF`（若存在 `.github/workflows/` 则一并盘点 Actions 固定版本）。
 3. **分类处理**每个候选项（原则见下文），遵守两层冷却期。关键依赖项的新主版本应添加
    到暂缓表，而不是直接升级。
 4. **应用安全升级：** 编辑 `pyproject.toml` 中的固定版本。保持现有风格：应用依赖项
@@ -171,8 +168,8 @@ somepkg = "0 days"  # 安全修复 CVE-XXXX；发布超过 14 天后删除
 ## Python 版本策略
 
 遵循 CPython 的发布周期：每年 10 月发布一个新次版本，支持约 5 年（约 18 个月的
-缺陷修复期，之后仅提供安全修复）。保持声明的范围（`requires-python`）、分类器、CI
-矩阵、ruff `target-version` 和 Docker 基础镜像相互一致，所有位置均列于上表。依赖项
+缺陷修复期，之后仅提供安全修复）。保持声明的范围（`requires-python`）、分类器、
+ruff `target-version` 和 Docker 基础镜像相互一致（若启用 CI 测试矩阵也同步更新），所有位置均列于上表。依赖项
 技术栈能在新次版本上成功解析并通过测试后，即可采用该版本；旧次版本接近仅安全支持
 结束日期，或必要依赖项率先停止支持时，应放弃该版本（numpy 通常是首要指标）。使用该
 版本的真实解释器验证支持情况（运行 `uv python install 3.X`，然后执行完整检查流程），
