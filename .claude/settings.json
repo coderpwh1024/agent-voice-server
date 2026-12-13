@@ -6,9 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/bin/bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/ensure-pinned-uv.sh\"",
-            "timeout": 120,
-            "statusMessage": "Checking the pinned uv version"
+            "command": "/bin/bash \"${CLAUDE_PROJECT_DIR:?}/scripts/ensure-pinned-uv.sh\" claude",
+            "timeout": 120
           }
         ]
       }

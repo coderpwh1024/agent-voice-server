@@ -294,16 +294,28 @@ App 首次启动时请求前台定位权限，并在前台更新位置。支持�
 同轮独立查询并行执行。
 周边或关键词搜索返回配额错误时明确说明，不重试耗尽的配额或编造地点。
 
+## 编码助手
+
+项目约定见 [AGENTS.md](AGENTS.md)。Codex 从 [研发技能目录](.agents/skills/) 按需加载流程。
+Claude Code 通过 `CLAUDE.md` 和 `.claude/skills` 复用这两处内容，Gemini CLI 也读取 `AGENTS.md`。
+服务端的 [业务技能](skills/) 独立维护。选择 Codex 编码模型不需要更改服务端的 `DEFAULT_MODEL`。
+
+Codex 与 Claude Code 在启动和恢复会话时共用 [uv 检查脚本](scripts/ensure-pinned-uv.sh)。
+本地默认不安装。仅在需要自动安装的 Codex 沙箱设置 `CODEX_ENSURE_PINNED_UV=true`，
+Claude Code 则沿用 `CLAUDE_CODE_REMOTE=true`。版本不符时脚本通过 `python3 -m pip install --user`
+安装固定版本，并复查 PATH。Codex 的项目钩子首次使用或定义变更后，需在受信任项目中用
+[`/hooks`](https://learn.chatgpt.com/docs/hooks) 审阅并信任该命令。
+
 ## 验证
 
 ```sh
-uv run ruff format --check .
-uv run ruff check .
-uv run pyrefly check
-uv run pytest
-./scripts/smoke_test.sh postgres agui
+uv run --frozen ruff format --check .
+uv run --frozen ruff check .
+uv run --frozen pyrefly check
+uv run --frozen pytest
 ```
 
 pytest 默认使用 `importlib` 收集模式，避免不同测试目录内同名文件发生模块冲突。Docker 集成测试需显式传入 `--run-docker`；真实模型、SMTP、视频与对象存储仍需相应外部服务和凭据。
 
+按变更范围运行 `./scripts/smoke_test.sh postgres agui` 或 `./scripts/smoke_test.sh langfuse`。
 冒烟脚本使用 `tests/smoke/server.py` 注入测试专用 Prompt，并关闭外部业务能力，只对接隔离的测试数据库和所选追踪服务。正式启动入口仍从 Nacos 加载 Prompt，不提供本地替代规则。

@@ -47,7 +47,7 @@ import sys
 import time
 import urllib.parse
 
-from playwright.sync_api import Browser, Page, sync_playwright
+from playwright.sync_api import Browser, Locator, Page, sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 DEFAULT_URL = "http://localhost:8501"
@@ -55,12 +55,7 @@ DEFAULT_URL = "http://localhost:8501"
 # used as a fallback when the installed playwright's own browser build is absent.
 CLOUD_CHROMIUM = "/opt/pw-browsers/chromium"
 
-# A simple, no-tool agent keeps the message thread deterministic (exactly one
-# assistant message per turn) so count-based waits are reliable regardless of the
-# model behind it. Scenarios that specifically test agent selection override this.
 CHAT_AGENT = "voice-chat"
-
-HISTORY_AGENT = "voice-chat"
 
 WAKE_TIMEOUT_S = 180
 RESPONSE_TIMEOUT_S = 120
@@ -177,9 +172,9 @@ def open_settings(page: Page) -> None:
     page.locator('[data-testid="stSelectbox"]').first.wait_for(state="visible", timeout=15_000)
 
 
-def selectbox_value(page: Page, label: str) -> str | None:
+def selectbox(page: Page, label: str) -> Locator:
     box = page.locator('[data-testid="stSelectbox"]').filter(has_text=label)
-    return box.get_by_role("combobox").get_attribute("value")
+    return box.get_by_role("combobox")
 
 
 # --------------------------------------------------------------------------- #
@@ -201,7 +196,7 @@ def scenario_multi_turn_resume(browser: Browser, base_url: str) -> None:
     """
     turn1 = "First turn: remember the number 7"
     turn2 = "Second turn: what number did I mention?"
-    page = open_app(browser, base_url, agent=HISTORY_AGENT)
+    page = open_app(browser, base_url, agent=CHAT_AGENT)
     thread_id = query_param(page, "thread_id")
     if not thread_id:
         raise E2EError("thread_id was not published to the URL on load")
@@ -219,7 +214,7 @@ def scenario_multi_turn_resume(browser: Browser, base_url: str) -> None:
     resume_url = build_url(
         base_url,
         thread_id=thread_id,
-        agent=HISTORY_AGENT,
+        agent=CHAT_AGENT,
         user_id=user_id,
     )
     log(f"resume URL: {resume_url}")
@@ -239,35 +234,38 @@ def scenario_multi_turn_resume(browser: Browser, base_url: str) -> None:
 
 
 def scenario_settings_selectors(browser: Browser, base_url: str) -> None:
-    """Settings popover: the model + agent selectboxes render, and switching the
-    agent to a non-default one syncs it into the ?agent= URL param."""
-    page = open_app(browser, base_url)  # default agent, so ?agent= starts absent
+    """Only voice-chat is advertised. A legacy chatbot URL can switch back to it."""
+    page = open_app(browser, base_url)
     open_settings(page)
 
-    model = selectbox_value(page, "选择大语言模型")
+    model = selectbox(page, "选择大语言模型").get_attribute("value")
     if not model:
         raise E2EError("LLM selectbox rendered without a selected model")
     log(f"model selectbox shows: {model!r}")
 
-    default_agent = selectbox_value(page, "选择智能体")
-    agents = page.locator('[data-testid="stSelectbox"]').filter(has_text="选择智能体")
-    agents.get_by_role("combobox").click()
+    agents = selectbox(page, "选择智能体")
+    default_agent = agents.get_attribute("value")
+    agents.click()
     options = page.locator('[role="option"]')
     options.first.wait_for(state="visible", timeout=10_000)
-    all_agents = [options.nth(i).inner_text().strip() for i in range(options.count())]
-    if len(all_agents) < 2:
-        raise E2EError(f"expected multiple agents to choose from, saw {all_agents}")
-    # Pick any agent other than the default; the default is dropped from the URL,
-    # so switching to a non-default is what proves the query-param binding works.
-    target = next(a for a in all_agents if a != default_agent)
-    options.filter(has_text=target).first.click()
-    page.wait_for_timeout(1_500)
+    all_agents = [label.strip() for label in options.all_inner_texts()]
+    if default_agent != CHAT_AGENT or all_agents != [CHAT_AGENT]:
+        raise E2EError(f"unexpected default agent {default_agent!r} or options {all_agents!r}")
 
-    if selectbox_value(page, "选择智能体") != target:
-        raise E2EError(f"agent selectbox did not switch to {target!r}")
-    if query_param(page, "agent") != target:
-        raise E2EError(f"?agent= URL param is {query_param(page, 'agent')!r}, expected {target!r}")
-    log(f"agent switched {default_agent!r} -> {target!r} and synced to the URL")
+    legacy = open_app(browser, base_url, agent="chatbot")
+    open_settings(legacy)
+    legacy_agents = selectbox(legacy, "选择智能体")
+    if legacy_agents.get_attribute("value") != "chatbot":
+        raise E2EError("legacy ?agent=chatbot was not restored")
+    legacy_agents.click()
+    legacy.get_by_role("option", name=CHAT_AGENT, exact=True).click()
+    legacy.wait_for_url(
+        lambda url: "agent" not in urllib.parse.parse_qs(urllib.parse.urlsplit(url).query),
+        timeout=10_000,
+    )
+    if legacy_agents.get_attribute("value") != CHAT_AGENT:
+        raise E2EError("switching back to the default agent failed")
+    log("voice-chat is the only default option and switching back clears the legacy URL parameter")
 
 
 def scenario_feedback(browser: Browser, base_url: str) -> None:
@@ -351,8 +349,7 @@ def scenario_live_model(browser: Browser, base_url: str) -> None:
         raise E2EError("live_model needs a model - pass --model=<name> or set E2E_LIVE_MODEL")
     page = open_app(browser, base_url, agent=CHAT_AGENT)
     open_settings(page)
-    box = page.locator('[data-testid="stSelectbox"]').filter(has_text="选择大语言模型")
-    box.get_by_role("combobox").click()
+    selectbox(page, "选择大语言模型").click()
     option = page.get_by_role("option", name=model, exact=True)
     if not option.count():
         available = page.locator('[role="option"]').all_inner_texts()

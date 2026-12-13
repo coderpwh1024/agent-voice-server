@@ -113,6 +113,8 @@ addopts = ["--import-mode=importlib"]
 OPENAI_API_KEY = "sk-fake-openai-key"
 
 [tool.pymarkdown]
+# Parse SKILL.md metadata as YAML front matter.
+extensions.front-matter.enabled = true
 # Docs use long, unwrapped prose lines rather than hard-wrapping at a fixed
 # column, so line length isn't enforced.
 plugins.md013.enabled = false

@@ -1,11 +1,7 @@
-[features]
-hooks = true
-
 [[hooks.SessionStart]]
 matcher = "^(startup|resume)$"
 
 [[hooks.SessionStart.hooks]]
 type = "command"
-command = '/bin/bash "$(git rev-parse --show-toplevel)/.codex/hooks/ensure-pinned-uv.sh"'
+command = 'root=$(git rev-parse --show-toplevel) && /bin/bash "$root/scripts/ensure-pinned-uv.sh" codex'
 timeout = 120
-statusMessage = "Checking the pinned uv version"
