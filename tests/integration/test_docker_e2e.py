@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from streamlit.testing.v1 import AppTest
 
@@ -10,7 +12,7 @@ def test_service_with_fake_model():
 
     This test requires the service container to be running with USE_FAKE_MODEL=true
     """
-    client = AgentClient("http://0.0.0.0", agent="chatbot")
+    client = AgentClient(os.environ.get("AGENT_URL", "http://localhost:8080"), agent="chatbot")
     response = client.invoke("Tell me a joke?", model="fake")
     assert response.type == "ai"
     assert response.content == "This is a test response from the fake model."
@@ -33,5 +35,6 @@ def test_service_with_app():
     assert at.chat_message[0].avatar == "user"
     assert at.chat_message[0].markdown[0].value == "What is the weather in Tokyo?"
     assert at.chat_message[1].avatar == "assistant"
-    assert at.chat_message[1].markdown[0].value == "This is a test response from the fake model."
+    # Execution steps can precede the final reply in the same chat bubble.
+    assert at.chat_message[1].markdown[-1].value == "This is a test response from the fake model."
     assert not at.exception

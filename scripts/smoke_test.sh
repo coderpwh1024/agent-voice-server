@@ -145,7 +145,8 @@ smoke_postgres() {
   PYTHONDONTWRITEBYTECODE=1 uv run pytest \
     tests/smoke/test_persistence.py tests/smoke/test_postgres_memory.py \
     tests/smoke/test_video_postgres.py \
-    tests/smoke/test_file_uploads_postgres.py tests/smoke/test_image_postgres.py -v --run-docker
+    tests/smoke/test_file_uploads_postgres.py tests/smoke/test_image_postgres.py \
+    tests/integration/test_docker_e2e.py -v --run-docker
   local n
   n="$(docker exec -e PGPASSWORD=postgres "$cid" psql -U postgres -d agent_service -tAc \
     "select count(*) from checkpoints where thread_id='$SMOKE_THREAD_ID'" 2>/dev/null | tr -d '[:space:]')" || true
