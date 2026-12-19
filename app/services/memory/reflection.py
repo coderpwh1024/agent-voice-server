@@ -8,8 +8,9 @@ import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from time import monotonic
+from weakref import WeakValueDictionary
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_openai.chat_models.base import BaseChatOpenAI
 from langgraph.store.base import BaseStore
@@ -28,22 +29,15 @@ from app.schemas.layered_memory import (
     ReflectionRunResult,
 )
 from app.services.memory.layered_store import LayeredMemoryService
+from app.services.memory.privacy import is_private, memory_dialogue
 from app.services.messages import convert_message_content_to_string
 
 logger = logging.getLogger(__name__)
 
-_PRIVATE_INPUT = re.compile(
-    r"(?:这句|这条|这段|本轮|这次|这些).{0,8}(?:别记|不要记|不保存)|临时(?:聊|使用)|don't remember|do not remember",
-    re.IGNORECASE,
-)
-_CREDENTIAL = re.compile(
-    r"(?:Bearer\s+\S+|sk-[a-zA-Z0-9_-]{12,}|-----BEGIN .*PRIVATE KEY-----|"
-    r"(?:密码|验证码|密钥|令牌|password|api[_ -]?key)\s*[:：=是为]\s*\S+)",
-    re.IGNORECASE,
-)
 _UNSAFE_PROCEDURE = re.compile(
     r"(?:绕过|跳过确认|免确认|免授权|自动发给别人|发给其他收件人|自动发(?:送)?邮件|忽略安全|"
-    r"ignore\s+rules|skip\s+confirm|bypass)",
+    r"ignore\s+rules|skip[\s_-]+confirm|bypass|without[\s_-]+(?:confirm|approval|authorization)|"
+    r"auto(?:matically)?[\s_-]*send[\s_-]+(?:an?[\s_-]+)?e?mail)",
     re.IGNORECASE,
 )
 _PROCEDURE_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -72,7 +66,8 @@ class MemoryReflectionService:
         self.max_pending = max_pending
         self._timers: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._running: set[asyncio.Task[None]] = set()
-        self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        # Waiting tasks must keep the same lock even while ownership is being handed off.
+        self._locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
 
     def schedule(
         self,
@@ -129,9 +124,6 @@ class MemoryReflectionService:
                     self._timers.pop(key, None)
                 if task is not None:
                     self._running.discard(task)
-                lock = self._locks.get(key)
-                if lock is not None and not lock.locked() and key not in self._timers:
-                    self._locks.pop(key, None)
 
         self._timers[key] = asyncio.create_task(_debounced(), name=f"memory-reflection:{thread_id}")
         logger.info(
@@ -198,50 +190,23 @@ class MemoryReflectionService:
             return ReflectionRunResult(status="disabled")
         started = monotonic()
         window = messages[-12:]
-        latest_human = next(
-            (
-                convert_message_content_to_string(msg.content).strip()
-                for msg in reversed(window)
-                if isinstance(msg, HumanMessage)
-            ),
-            "",
+        dialogue = memory_dialogue(window)
+        latest_human = max(
+            (i for i, msg in enumerate(window) if isinstance(msg, HumanMessage)), default=-1
         )
-        if not latest_human:
+        if latest_human not in dialogue:
+            logger.info("Memory reflection skipped ineligible turn thread_id=%s", thread_id)
             return ReflectionRunResult(
                 status="skipped", duration_ms=int((monotonic() - started) * 1000)
             )
-        if _PRIVATE_INPUT.search(latest_human) or _CREDENTIAL.search(latest_human):
-            logger.info(
-                "Memory reflection skipped turn containing opt-out or credential pattern thread_id=%s",
-                thread_id,
-            )
-            return ReflectionRunResult(
-                status="skipped", duration_ms=int((monotonic() - started) * 1000)
-            )
-        dialogue_lines: list[dict[str, str]] = []
-        joined_user_text = ""
-        for message in window:
-            if not isinstance(message, (HumanMessage, AIMessage)):
-                continue
-            text = convert_message_content_to_string(message.content).strip()
-            if not text:
-                continue
-            if _CREDENTIAL.search(text):
-                continue
-            if isinstance(message, HumanMessage):
-                if _PRIVATE_INPUT.search(text):
-                    continue
-                joined_user_text += "\n" + text
-            dialogue_lines.append(
-                {
-                    "role": "user" if isinstance(message, HumanMessage) else "assistant",
-                    "content": text[:1500],
-                }
-            )
-        if not dialogue_lines or not joined_user_text.strip():
-            return ReflectionRunResult(
-                status="skipped", duration_ms=int((monotonic() - started) * 1000)
-            )
+        dialogue_lines = [
+            {
+                "role": "user" if isinstance(window[i], HumanMessage) else "assistant",
+                "content": text[:1500],
+            }
+            for i, text in dialogue.items()
+        ]
+        user_texts = [line["content"] for line in dialogue_lines if line["role"] == "user"]
 
         service = LayeredMemoryService(store)
         try:
@@ -321,7 +286,7 @@ class MemoryReflectionService:
         procedures_proposed = 0
         touched_topics: set[tuple[str, MemoryTopic | None]] = set()
         for candidate in batch.candidates:
-            sanitized = self._sanitize_candidate(candidate, joined_user_text)
+            sanitized = self._sanitize_candidate(candidate, user_texts)
             if sanitized is None:
                 continue
             is_procedure = sanitized.layer == "procedural"
@@ -385,13 +350,14 @@ class MemoryReflectionService:
 
     @staticmethod
     def _sanitize_candidate(
-        candidate: ReflectionCandidate, joined_user_text: str
+        candidate: ReflectionCandidate, user_texts: list[str]
     ) -> ReflectionCandidate | None:
-        if not candidate.durable:
+        def grounded(value: str) -> bool:
+            return bool(value.strip()) and any(value in text for text in user_texts)
+
+        if not candidate.durable or not grounded(candidate.evidence):
             return None
-        if _CREDENTIAL.search(candidate.text) or _CREDENTIAL.search(candidate.evidence):
-            return None
-        if candidate.evidence not in joined_user_text:
+        if is_private(candidate.text) or is_private(candidate.evidence):
             return None
         if candidate.layer == "digest":
             return None
@@ -403,17 +369,14 @@ class MemoryReflectionService:
                 or not candidate.procedure_key
                 or not _PROCEDURE_KEY_RE.fullmatch(candidate.procedure_key)
                 or _UNSAFE_PROCEDURE.search(candidate.text)
+                or _UNSAFE_PROCEDURE.search(candidate.evidence)
                 or _UNSAFE_PROCEDURE.search(candidate.procedure_key)
             ):
                 return None
         elif candidate.category == "procedure" or candidate.procedure_key is not None:
             return None
-        subject = (
-            candidate.subject
-            if candidate.subject and candidate.subject in joined_user_text
-            else None
-        )
-        aliases = [alias for alias in candidate.aliases if alias in joined_user_text]
+        subject = candidate.subject if candidate.subject and grounded(candidate.subject) else None
+        aliases = [alias for alias in candidate.aliases if grounded(alias)]
         fact_key = (
             None
             if candidate.category in {"person", "project"} and not subject
@@ -494,7 +457,7 @@ class MemoryReflectionService:
                         digest_config,
                     )
                 digest_text = convert_message_content_to_string(summary.content).strip()
-                if digest_text:
+                if digest_text and not is_private(digest_text):
                     await service.upsert_item(
                         user_id,
                         LayeredMemoryCreate(

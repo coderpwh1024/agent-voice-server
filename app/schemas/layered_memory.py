@@ -1,10 +1,18 @@
 """Schemas for cloud hierarchical long-term memory, procedures, recall and reflection."""
 
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 MemoryLayer = Literal["core_profile", "semantic_entity", "episodic", "procedural", "digest"]
 LayeredCategory = Literal["profile", "person", "project", "episode", "procedure", "digest"]
@@ -241,6 +249,24 @@ class ReflectionCandidate(BaseModel):
     event_at: AwareDatetime | None = None
     confidence: float = Field(default=0.85, ge=0.0, le=1.0)
     durable: bool = True
+
+    @field_validator("event_at", mode="before")
+    @classmethod
+    def _normalize_event_at(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        if isinstance(value, str):
+            text = value.strip()
+            if not text or text.lower() in {"none", "null"}:
+                return None
+            try:
+                parsed = datetime.fromisoformat(text)
+            except ValueError:
+                return value
+            return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+        return value
 
 
 class ReflectionProposalBatch(BaseModel):

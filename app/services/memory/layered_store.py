@@ -243,13 +243,8 @@ class _HotTierCache:
             oldest = next(iter(self._versions))
             self._versions.pop(oldest, None)
 
-    def clear(self) -> None:
-        self._entries.clear()
-        self._versions.clear()
-
 
 _store_caches: WeakKeyDictionary[BaseStore, _HotTierCache] = WeakKeyDictionary()
-_fallback_hot_cache = _HotTierCache()
 
 
 def _hot_cache_for(store: BaseStore) -> _HotTierCache:
@@ -260,12 +255,12 @@ def _hot_cache_for(store: BaseStore) -> _HotTierCache:
             _store_caches[store] = cache
         return cache
     except TypeError:
-        return _fallback_hot_cache
+        # Stores without weak-key support must not share user entries across backends.
+        return _HotTierCache()
 
 
 def reset_hot_cache() -> None:
     _store_caches.clear()
-    _fallback_hot_cache.clear()
 
 
 _active_layered_context: ContextVar[tuple[str, LayeredMemoryRecallContext] | None] = ContextVar(
@@ -292,6 +287,7 @@ def active_layered_procedures(
         item
         for item in current[1].procedures
         if item.enabled
+        and not item.requires_confirmation
         and item.is_active
         and (domain is None or item.procedure_domain in {domain, "general", None})
     ]
@@ -343,7 +339,11 @@ class LayeredMemoryService:
             reverse=True,
         )
         active_procs = sorted(
-            (item for item in proc_rows if item.is_active and item.enabled),
+            (
+                item
+                for item in proc_rows
+                if item.is_active and item.enabled and not item.requires_confirmation
+            ),
             key=lambda item: item.updated_at,
             reverse=True,
         )
@@ -579,31 +579,38 @@ class LayeredMemoryService:
         for old in existing:
             if not old.is_active:
                 continue
-            same_identity = False
-            if payload.layer == "procedural" and old.procedure_key == payload.procedure_key:
-                same_identity = True
-            elif (
-                payload.layer in {"core_profile", "semantic_entity"}
-                and payload.fact_key is not None
-                and old.fact_key == payload.fact_key
-                and old.scope == payload.scope
-                and (old.subject or "") == (payload.subject or "")
-            ):
-                same_identity = True
-            elif (
-                payload.layer == "digest"
-                and old.scope == payload.scope
-                and (old.subject or "") == (payload.subject or "")
-                and old.topic == payload.topic
-            ):
-                same_identity = True
-            elif old.text == payload.text and old.scope == payload.scope:
-                same_identity = True
+            same_state = old.enabled == payload.enabled
+            if payload.layer == "procedural":
+                same_identity = old.procedure_key == payload.procedure_key
+                same_flags = (
+                    same_state and old.requires_confirmation == payload.requires_confirmation
+                )
+                # Repeated extraction must preserve the user's activation decision.
+                same_state = (
+                    old.scope == payload.scope
+                    and old.procedure_domain == payload.procedure_domain
+                    and (payload.attribution == "reflection" or same_flags)
+                )
+            elif payload.layer in {"core_profile", "semantic_entity"}:
+                same_identity = (
+                    old.scope == payload.scope
+                    and old.subject == payload.subject
+                    and old.fact_key == payload.fact_key
+                    and (payload.fact_key is not None or old.text == payload.text)
+                )
+            elif payload.layer == "digest":
+                same_identity = (
+                    old.scope == payload.scope
+                    and old.subject == payload.subject
+                    and old.topic == payload.topic
+                )
+            else:
+                same_identity = old.text == payload.text and old.scope == payload.scope
 
             if not same_identity:
                 continue
 
-            if old.text == payload.text and old.enabled == payload.enabled:
+            if old.text == payload.text and same_state:
                 reinforced = old.model_copy(
                     update={
                         "reinforcement_count": old.reinforcement_count + 1,
@@ -770,7 +777,7 @@ class LayeredMemoryService:
                     latest_updated_at = item.updated_at
                 if item.valid_to is None:
                     active_count += 1
-                    if item.requires_confirmation or (layer == "procedural" and not item.enabled):
+                    if item.requires_confirmation:
                         pending_confirmation_count += 1
                 else:
                     inactive_count += 1
@@ -895,6 +902,8 @@ class LayeredMemoryService:
                 if item.is_deleted:
                     continue
                 if not include_superseded and item.valid_to is not None:
+                    continue
+                if item.layer in {"core_profile", "semantic_entity"} and item.is_active:
                     continue
                 if scope and item.scope not in {"global", scope}:
                     continue

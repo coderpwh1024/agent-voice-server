@@ -11,7 +11,6 @@ from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any
 
-from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from langgraph.store.base import BaseStore
 
@@ -23,7 +22,8 @@ from app.services.memory.layered_store import (
     _cjk_chars,
     _lexical_terms,
 )
-from app.services.messages import convert_message_content_to_string, messages_from_checkpoint
+from app.services.memory.privacy import memory_dialogue
+from app.services.messages import messages_from_checkpoint
 
 logger = logging.getLogger(__name__)
 
@@ -137,12 +137,7 @@ async def _search_cloud_chat_records(
             except ValueError:
                 pass
         messages = messages_from_checkpoint(row.checkpoint)
-        for index, msg in enumerate(messages[-30:]):
-            if not isinstance(msg, (HumanMessage, AIMessage)):
-                continue
-            text = convert_message_content_to_string(msg.content).strip()
-            if not text:
-                continue
+        for index, text in memory_dialogue(messages[-30:]).items():
             score = _text_match_score(text, query_terms, query_cjk)
             if query_terms and score <= 0.0:
                 continue

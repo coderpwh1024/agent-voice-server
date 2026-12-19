@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.agents import DEFAULT_AGENT
 from app.api.dependencies import get_agent, repository
 from app.core import settings
+from app.core.exceptions import ServiceError
 from app.schemas.api import ApiResponse, api_success
 from app.schemas.layered_memory import (
     LayeredCategory,
@@ -25,7 +26,7 @@ from app.schemas.layered_memory import (
     MemoryUserId,
     ReflectionRunResult,
 )
-from app.services.auth import authorize_thread, bind_user
+from app.services.auth import Principal, authorize_thread, bind_user
 from app.services.memory.layered_store import LayeredMemoryService
 from app.services.memory.reflection import MemoryReflectionService, get_reflection_service
 from app.services.messages import messages_from_checkpoint
@@ -175,18 +176,18 @@ async def trigger_reflection(
         raise HTTPException(503, "Memory reflection is disabled")
     agent = get_agent(DEFAULT_AGENT)
     repo = repository(request)
-    await authorize_thread(
-        repo,
-        agent,
-        body.thread_id,
-        DEFAULT_AGENT,
-        request.state.principal,
-        user_id,
-    )
+    # Even a trusted caller may only extract from the target user's own thread.
+    target = Principal(user_id=user_id) if repo is not None else request.state.principal
+    await authorize_thread(repo, agent, body.thread_id, DEFAULT_AGENT, target)
     saver = getattr(agent, "checkpointer", None)
     if saver is None:
         raise HTTPException(503, "Conversation checkpointer is unavailable")
     checkpoint = await saver.aget_tuple(RunnableConfig(configurable={"thread_id": body.thread_id}))
+    if checkpoint:
+        metadata = checkpoint.metadata or {}
+        if repo is None or "user_id" in metadata or "agent_id" in metadata:
+            if metadata.get("user_id") != user_id or metadata.get("agent_id") != DEFAULT_AGENT:
+                raise ServiceError(403, "Thread ownership cannot be verified")
     messages = messages_from_checkpoint(checkpoint.checkpoint) if checkpoint else []
     reflection = get_reflection_service() or MemoryReflectionService()
     result = await reflection.reflect_now(

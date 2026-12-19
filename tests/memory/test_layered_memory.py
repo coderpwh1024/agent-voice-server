@@ -79,8 +79,8 @@ async def test_layered_store_hot_cache_and_bitemporal_supersession():
     assert await service.get_item("bob", second.id) is None
 
     # Archive search can recall historical facts when include_superseded=True.
-    archive = await service.search_archive("alice", "以前住杭州", include_superseded=True)
-    assert any("杭州" in item.text for item, _ in archive)
+    archive = await service.search_archive("alice", "以前住在哪", include_superseded=True)
+    assert [item.id for item, _ in archive] == [first.id]
 
 
 @pytest.mark.asyncio
@@ -301,6 +301,43 @@ async def test_p2_archive_recall_tool_in_voice_chat(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_reflection_serializes_new_work_during_lock_handoff(monkeypatch):
+    service = MemoryReflectionService()
+    store = InMemoryStore()
+    monkeypatch.setattr(settings, "LAYERED_MEMORY_REFLECTION_DEBOUNCE_SECONDS", 0)
+    entered = []
+    release = [asyncio.Event() for _ in range(3)]
+
+    async def reflect(**kwargs):
+        index = len(entered)
+        entered.append(index)
+        await release[index].wait()
+
+    monkeypatch.setattr(service, "reflect_now", reflect)
+
+    async def submit():
+        assert service.schedule(user_id="alice", thread_id="t", messages=[], store=store)
+        while service._timers:
+            await asyncio.sleep(0)
+
+    try:
+        async with asyncio.timeout(2):
+            await submit()
+            await submit()  # Queued behind the first extraction.
+            release[0].set()
+            while len(entered) < 2:
+                await asyncio.sleep(0)
+            await submit()  # Must wait for the second extraction on the same lock.
+            assert entered == [0, 1]
+            release[1].set()
+            release[2].set()
+            await asyncio.gather(*service._running)
+            assert entered == [0, 1, 2]
+    finally:
+        await service.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_p3_reflection_debounce_perception_gate_and_digest(monkeypatch):
     store = InMemoryStore()
     reflection = MemoryReflectionService()
@@ -495,9 +532,14 @@ async def test_p3_reflection_consolidates_digest_when_episodes_reach_threshold(m
 
 
 @pytest.mark.asyncio
-async def test_layered_store_blocks_unrelated_high_prior_and_isolates_store_caches():
-    store_a = InMemoryStore()
-    store_b = InMemoryStore()
+@pytest.mark.parametrize("hashable", [True, False])
+async def test_layered_store_blocks_unrelated_high_prior_and_isolates_store_caches(hashable):
+    class UnhashableStore(InMemoryStore):
+        __hash__ = None
+
+    store_type = InMemoryStore if hashable else UnhashableStore
+    store_a = store_type()
+    store_b = store_type()
     service_a = LayeredMemoryService(store_a)
     service_b = LayeredMemoryService(store_b)
 
@@ -693,3 +735,146 @@ async def test_retrieve_for_turn_matches_topic_evidence_and_recent_recap_without
     unrelated = await service.retrieve_for_turn("alice", "明天午饭吃面条吗")
     assert unrelated.episodes == []
     assert unrelated.digests == []
+
+
+def test_reflection_candidate_normalizes_naive_and_null_event_at():
+    from app.schemas.layered_memory import ReflectionCandidate, ReflectionProposalBatch
+
+    batch = ReflectionProposalBatch.model_validate(
+        {
+            "candidates": [
+                {
+                    "layer": "episodic",
+                    "category": "episode",
+                    "text": "2014年入学",
+                    "evidence": "我是2014年9月1日入学的",
+                    "event_at": "2014-09-01T00:00:00",
+                },
+                {
+                    "layer": "episodic",
+                    "category": "episode",
+                    "text": "计划复盘",
+                    "evidence": "之后抽空复盘一下",
+                    "event_at": "None",
+                },
+            ]
+        }
+    )
+    assert batch.candidates[0].event_at == datetime(2014, 9, 1, 0, 0, tzinfo=UTC)
+    assert batch.candidates[1].event_at is None
+    aware = ReflectionCandidate.model_validate(
+        {
+            "layer": "episodic",
+            "category": "episode",
+            "text": "参加评审",
+            "evidence": "上午九点半参加评审",
+            "event_at": "2026-11-10T09:30:00+08:00",
+        }
+    )
+    assert aware.event_at is not None
+    assert aware.event_at.utcoffset() is not None
+
+
+@pytest.fixture
+def proposed_procedure():
+    return LayeredMemoryCreate(
+        layer="procedural",
+        category="procedure",
+        text="生成图片前先确认方案",
+        procedure_key="image_review_first",
+        procedure_domain="image",
+        attribution="reflection",
+        enabled=False,
+        requires_confirmation=True,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_repeated_procedure_proposal_preserves_user_decision(proposed_procedure, enabled):
+    service = LayeredMemoryService(InMemoryStore())
+    item, _ = await service.upsert_item("alice", proposed_procedure)
+    await service.update_item("alice", item.id, LayeredMemoryUpdate(enabled=True))
+    if not enabled:
+        await service.update_item("alice", item.id, LayeredMemoryUpdate(enabled=False))
+
+    repeated, count = await service.upsert_item("alice", proposed_procedure)
+    assert count == 0 and repeated.id == item.id
+    assert repeated.enabled is enabled and not repeated.requires_confirmation
+    assert (await service.get_summary("alice")).pending_procedures == 0
+    assert bool((await service.load_hot_recall("alice")).procedures) is enabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change", [{"text": "先给两个方案"}, {"scope": "work"}, {"procedure_domain": "general"}]
+)
+async def test_changed_procedure_needs_fresh_confirmation(proposed_procedure, change):
+    service = LayeredMemoryService(InMemoryStore())
+    item, _ = await service.upsert_item("alice", proposed_procedure)
+    await service.update_item("alice", item.id, LayeredMemoryUpdate(enabled=True))
+    assert (await service.load_hot_recall("alice")).procedures
+    changed, count = await service.upsert_item(
+        "alice", proposed_procedure.model_copy(update=change)
+    )
+    assert count == 1 and changed.id != item.id
+    assert changed.requires_confirmation and not changed.enabled
+    assert not (await service.load_hot_recall("alice")).procedures
+
+
+@pytest.mark.asyncio
+async def test_confirmation_required_blocks_enabled_procedure(proposed_procedure):
+    from app.schemas.layered_memory import LayeredMemoryRecallContext
+    from app.services.memory.layered_store import active_layered_procedures, layered_memory_scope
+
+    service = LayeredMemoryService(InMemoryStore())
+    item, _ = await service.upsert_item(
+        "alice",
+        proposed_procedure.model_copy(update={"enabled": True, "attribution": "user_explicit"}),
+    )
+    assert (await service.get_summary("alice")).pending_procedures == 1
+    assert not (await service.load_hot_recall("alice")).procedures
+    assert not (await service.retrieve_for_turn("alice", "画图")).procedures
+    with layered_memory_scope("alice", LayeredMemoryRecallContext(procedures=[item])):
+        assert not active_layered_procedures("alice", domain="image")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("layer", "category", "original", "change"),
+    [
+        (
+            "semantic_entity",
+            "project",
+            {"subject": "海棠", "fact_key": "decision"},
+            {"subject": "星河"},
+        ),
+        ("semantic_entity", "project", {"subject": "海棠"}, {"subject": "星河"}),
+        ("core_profile", "profile", {"fact_key": "preference"}, {"fact_key": "decision"}),
+        ("core_profile", "profile", {}, {"fact_key": "preference"}),
+        ("digest", "digest", {"topic": "project"}, {"topic": "image"}),
+        ("digest", "digest", {"subject": "海棠"}, {"subject": "星河"}),
+        ("procedural", "procedure", {"procedure_key": "a"}, {"procedure_key": "b"}),
+    ],
+)
+async def test_identical_text_does_not_merge_distinct_memories(layer, category, original, change):
+    service = LayeredMemoryService(InMemoryStore())
+    payload = LayeredMemoryCreate(layer=layer, category=category, text="选用乙版", **original)
+    first, _ = await service.upsert_item("alice", payload)
+    second, count = await service.upsert_item("alice", payload.model_copy(update=change))
+    assert count == 0 and first.id != second.id
+    assert (await service.list_items("alice")).total == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("layer", "category"), [("episodic", "episode"), ("semantic_entity", "project")]
+)
+async def test_unkeyed_memory_still_reinforces_same_text_in_scope(layer, category):
+    service = LayeredMemoryService(InMemoryStore())
+    payload = LayeredMemoryCreate(layer=layer, category=category, text="选用乙版", subject="海棠")
+    first, _ = await service.upsert_item("alice", payload)
+    repeated, count = await service.upsert_item("alice", payload)
+    assert count == 0 and repeated.id == first.id and repeated.reinforcement_count == 2
+    other, count = await service.upsert_item("alice", payload.model_copy(update={"scope": "work"}))
+    assert count == 0 and other.id != first.id

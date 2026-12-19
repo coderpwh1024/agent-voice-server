@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -6,9 +8,11 @@ from langgraph.store.memory import InMemoryStore
 from pydantic import SecretStr
 
 from app.agents import DEFAULT_AGENT, get_agent
+from app.api.layered_memories import ReflectRequest, trigger_reflection
 from app.core import settings
-from app.services.auth import create_access_token
-from app.services.memory.layered_store import reset_hot_cache
+from app.core.exceptions import ServiceError
+from app.services.auth import Principal, create_access_token
+from app.services.memory.layered_store import LayeredMemoryService, reset_hot_cache
 
 
 @pytest.fixture
@@ -36,6 +40,39 @@ def layered_api(monkeypatch, test_client):
         agent.store = prev_store
         agent.checkpointer = prev_cp
         reset_hot_cache()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["registered", "checkpoint", "no_repository"])
+async def test_manual_reflection_checks_service_target_against_thread_owner(
+    layered_api, monkeypatch, source
+):
+    _, store, *_ = layered_api
+    repo = AsyncMock()
+    repo.owner.return_value = ("alice", DEFAULT_AGENT) if source == "registered" else None
+    request = SimpleNamespace(
+        state=SimpleNamespace(principal=Principal(admin=True)),
+        app=SimpleNamespace(
+            state=SimpleNamespace(voice_repository=None if source == "no_repository" else repo)
+        ),
+    )
+    checkpoint = SimpleNamespace(
+        metadata={"user_id": "alice", "agent_id": DEFAULT_AGENT}, checkpoint={}
+    )
+    monkeypatch.setattr(
+        get_agent(DEFAULT_AGENT).checkpointer, "aget_tuple", AsyncMock(return_value=checkpoint)
+    )
+    body = ReflectRequest(thread_id="reflection-test")
+    service = LayeredMemoryService(store)
+    with pytest.raises(ServiceError) as exc:
+        await trigger_reflection(body, request, (service, "bob"))
+    assert exc.value.status_code == 403
+    result = await trigger_reflection(body, request, (service, "alice"))
+    assert result.data.status == "skipped"
+    checkpoint.metadata["user_id"] = "bob"
+    with pytest.raises(ServiceError) as conflict:
+        await trigger_reflection(body, request, (service, "alice"))
+    assert conflict.value.status_code == 403
 
 
 def test_layered_memory_crud_lineage_and_user_isolation(layered_api):
