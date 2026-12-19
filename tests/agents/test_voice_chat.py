@@ -565,6 +565,41 @@ def test_chat_window_keeps_stable_history_prefix_within_cache_epoch():
 
 
 @pytest.mark.asyncio
+async def test_voice_channel_uses_tighter_history_window_without_losing_checkpoint(agent_setup):
+    graph, _, reflection, model = agent_setup
+    voice_cfg = {
+        "configurable": {
+            "user_id": "alice",
+            "thread_id": "voice-window-thread",
+            "voice_enable_thinking": False,
+        },
+        "metadata": {"langfuse_tags": ["channel:voice", "agent:voice-chat"]},
+    }
+    for turn in range(8):
+        model.ainvoke.return_value = AIMessage(content=f"a-{turn}")
+        await graph.ainvoke({"messages": [HumanMessage(content=f"q-{turn}")]}, voice_cfg)
+
+    prompt = model.ainvoke.await_args.args[0]
+    window = [
+        (message.type, message.content)
+        for message in prompt
+        if isinstance(message, (HumanMessage, AIMessage)) and message.name != "retrieved_memories"
+    ]
+    assert (
+        agent_module.VOICE_CHAT_MESSAGE_LIMIT
+        <= len(window)
+        < agent_module.VOICE_CHAT_MESSAGE_LIMIT + agent_module.VOICE_CHAT_WINDOW_STRIDE
+    )
+    assert window[0] == ("human", "q-2")
+    assert window[-1] == ("human", "q-7")
+    # Full dialogue history remains intact in the checkpoint and reflection payload.
+    assert len(reflection.schedule.call_args.kwargs["messages"]) == 16
+    checkpoint = await graph.checkpointer.aget_tuple(voice_cfg)
+    assert checkpoint is not None
+    assert len(messages_from_checkpoint(checkpoint.checkpoint)) == 16
+
+
+@pytest.mark.asyncio
 async def test_long_memories_cannot_displace_recent_dialogue(agent_setup, monkeypatch):
     graph, _, _, model = agent_setup
     question = "什么是上下文？"

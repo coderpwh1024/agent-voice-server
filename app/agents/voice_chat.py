@@ -34,16 +34,32 @@ logger = logging.getLogger(__name__)
 
 CHAT_MESSAGE_LIMIT = 20
 CHAT_WINDOW_STRIDE = 10
+# Real-time voice sessions use a tighter sliding window to cut LLM TTFT while preserving
+# batched prefix stability for provider KV-cache reuse; older context stays in layered memory.
+VOICE_CHAT_MESSAGE_LIMIT = 8
+VOICE_CHAT_WINDOW_STRIDE = 4
 
 
-def _recent_dialogue(messages: list[BaseMessage]) -> list[HumanMessage | AIMessage]:
+def _is_voice_channel(config: RunnableConfig) -> bool:
+    if "voice_enable_thinking" in config.get("configurable", {}):
+        return True
+    tags = config.get("metadata", {}).get("langfuse_tags")
+    return isinstance(tags, list) and "channel:voice" in tags
+
+
+def _recent_dialogue(
+    messages: list[BaseMessage],
+    *,
+    limit: int = CHAT_MESSAGE_LIMIT,
+    stride: int = CHAT_WINDOW_STRIDE,
+) -> list[HumanMessage | AIMessage]:
     dialogue = [message for message in messages if isinstance(message, (HumanMessage, AIMessage))]
-    if len(dialogue) <= CHAT_MESSAGE_LIMIT:
+    if len(dialogue) <= limit:
         return dialogue
     # Advance the cutoff in fixed batches so consecutive turns keep an identical history prefix
     # for provider KV-cache reuse instead of invalidating the prefix on every turn.
-    overflow = len(dialogue) - CHAT_MESSAGE_LIMIT
-    start = (overflow // CHAT_WINDOW_STRIDE) * CHAT_WINDOW_STRIDE
+    overflow = len(dialogue) - limit
+    start = (overflow // stride) * stride
     return dialogue[start:]
 
 
@@ -60,11 +76,14 @@ def _chat_prompt(
     status: str,
     episodes: list[str] | None = None,
     procedures: list[str] | None = None,
+    *,
+    limit: int = CHAT_MESSAGE_LIMIT,
+    stride: int = CHAT_WINDOW_STRIDE,
 ) -> list[BaseMessage]:
     prefix: list[BaseMessage] = [
         SystemMessage(content=settings.chat_prompts.chat_system),
     ]
-    recent_messages = _recent_dialogue(messages)
+    recent_messages = _recent_dialogue(messages, limit=limit, stride=stride)
     prefix.extend(recent_messages[:-1])
     prefix.append(
         SystemMessage(
@@ -254,7 +273,20 @@ async def _voice_chat(
             else ("已找到相关记忆" if facts or episodes or procedures else "未找到相关记忆")
         ),
     )
-    prompt = _chat_prompt(messages, facts, status, episodes, procedures)
+    limit, stride = (
+        (VOICE_CHAT_MESSAGE_LIMIT, VOICE_CHAT_WINDOW_STRIDE)
+        if _is_voice_channel(config)
+        else (CHAT_MESSAGE_LIMIT, CHAT_WINDOW_STRIDE)
+    )
+    prompt = _chat_prompt(
+        messages,
+        facts,
+        status,
+        episodes,
+        procedures,
+        limit=limit,
+        stride=stride,
+    )
     history_messages = sum(
         1
         for message in prompt
