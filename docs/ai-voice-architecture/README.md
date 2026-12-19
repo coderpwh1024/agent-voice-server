@@ -7,6 +7,10 @@
 - [图像、视频与邮件业务流程](04-media-and-email.md)
 - [会话与长期记忆](05-memory.md)
 - [大模型的分层记忆：五层架构、存取与检索深度解析](06-layered-memory-deep-dive.md)
+- [记忆提取｜一句话说完，语音助手会记住什么？](07-layered-memory-extraction-guide.md)
+- [记忆检索｜AI 语音助手如何找回你说过的话？](08-layered-memory-retrieval-guide.md)
+- [手机对话图解 · 记忆提取｜说完一句话，怎样知道它存下来了？](09-mobile-memory-extraction.md)
+- [手机对话图解 · 记忆检索｜换段对话，助手怎样找回你说过的话？](10-mobile-memory-retrieval.md)
 - [数据库表设计与字段关系图](database/README.md)
 
 本文对应后端 `8bcff3c`、Flutter App `069a5ca`，配置观察范围为 2026-11-25 本机 Nacos `public / DEFAULT_GROUP`。代码路径描述当前实现，生产部署的启用项、版本和容量由目标环境决定。
