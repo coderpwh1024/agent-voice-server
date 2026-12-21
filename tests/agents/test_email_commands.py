@@ -157,6 +157,17 @@ async def test_ordinary_mailbox_fact_does_not_trigger_skill(email_runtime):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["帮我写一封邮件", "Compose an email for me"])
+async def test_writing_alone_cannot_authorize_delivery(email_runtime, text):
+    service, model, _ = email_runtime
+    assert await handle_email_command(HumanMessage(content=text), None, model, config()) == (
+        None,
+        None,
+    )
+    service.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("agent_name", ["voice_chat"])
 async def test_both_streaming_agents_execute_skill_and_checkpoint_result(
     email_runtime, monkeypatch, agent_name
@@ -294,3 +305,62 @@ async def test_pending_delivery_time_cannot_be_silently_dropped(email_runtime, c
     )
     assert response.response_metadata["email_status"] == ("sent" if clear_time else "scheduled")
     assert service.send.await_args.kwargs == ({} if clear_time else {"send_at": target})
+
+
+def test_email_intent_normalizes_string_none_and_ignores_echoed_prompt_keys():
+    intent = EmailIntent.model_validate(
+        {
+            "action": "send",
+            "subject": None,
+            "body": None,
+            "send_at": "None",
+            "pending": "null",
+            "user_input": "取消",
+            "current_time": "2026-12-16T18:00:00+08:00",
+            "timezone": "Asia/Shanghai",
+        }
+    )
+    assert intent.subject == ""
+    assert intent.body == ""
+    assert intent.send_at is None
+    assert EmailIntent.model_validate({"action": "none", "send_at": ""}).send_at is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["to", "bcc", "attachments", "user_id", "unknown"])
+async def test_unexpected_intent_fields_cannot_authorize_delivery(email_runtime, key):
+    service, model, structured = email_runtime
+    structured.ainvoke.return_value = {
+        "action": "send",
+        "subject": "提醒",
+        "body": "开会",
+        key: "other",
+    }
+    response, _ = await handle_email_command(
+        HumanMessage(content="给我发邮件"), None, model, config()
+    )
+    assert response.response_metadata["email_status"] == "invalid"
+    service.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unclear_time_change_does_not_reuse_previous_schedule(email_runtime):
+    service, model, structured = email_runtime
+    structured.ainvoke.return_value = EmailIntent(
+        action="draft",
+        subject="提醒",
+        timing="scheduled",
+        send_at=datetime.now(UTC) + timedelta(hours=1),
+    )
+    _, draft = await handle_email_command(
+        HumanMessage(content="一小时后给我发邮件，主题是提醒"), None, model, config()
+    )
+    structured.ainvoke.return_value = EmailIntent(
+        action="send", subject="提醒", body="开会", timing="unclear"
+    )
+    response, draft = await handle_email_command(
+        HumanMessage(content="正文是开会，改晚些时候再发"), draft, model, config()
+    )
+    assert response.response_metadata["email_status"] == "draft"
+    assert draft["send_at"] is None
+    service.send.assert_not_awaited()

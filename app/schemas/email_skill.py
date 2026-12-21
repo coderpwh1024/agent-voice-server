@@ -1,10 +1,10 @@
 """Validated inputs for the current-user email skill."""
 
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class EmailScheduleError(ValueError):
@@ -61,6 +61,26 @@ class EmailIntent(BaseModel):
     timing: Literal["immediate", "scheduled", "unclear"] = "immediate"
     send_at: AwareDatetime | None = None
     clear_send_at: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def discard_echoed_context(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        echoed = {"pending", "user_input", "current_time", "timezone"}
+        return {key: item for key, item in value.items() if key not in echoed}
+
+    @field_validator("subject", "body", mode="before")
+    @classmethod
+    def normalize_none_text(cls, value: Any) -> Any:
+        return "" if value is None else value
+
+    @field_validator("send_at", mode="before")
+    @classmethod
+    def normalize_empty_send_at(cls, value: Any) -> Any:
+        if isinstance(value, str) and value.strip().lower() in {"", "none", "null"}:
+            return None
+        return value
 
 
 class EmailDialogue(BaseModel):
