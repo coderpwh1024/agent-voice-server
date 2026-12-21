@@ -739,6 +739,101 @@ def test_input_modes_preserve_default_and_session_ownership(voice_env):
         assert client.post("/voice/sessions", headers=headers("bob"), json=body).status_code == 403
 
 
+def test_voice_trace_follows_asr_through_late_playback_and_cancellation(voice_env, monkeypatch):
+    import app.api.voice as voice_routes
+    import app.api.voice_connection as voice
+    import app.services.chat as chat
+
+    class TimedSpeech(FakeSpeech):
+        async def append_audio(self, ws, pcm):
+            await self.events.put(
+                {"type": "input_audio_buffer.speech_stopped", "item_id": "speech-1"}
+            )
+            await self.events.put(
+                {
+                    "type": "conversation.item.input_audio_transcription.completed",
+                    "item_id": "speech-1",
+                    "transcript": "请介绍一下你自己",
+                }
+            )
+
+    client, _, _, headers = voice_env
+    monkeypatch.setattr(settings, "LANGFUSE_TRACING", False)
+    monkeypatch.setattr(settings, "LANGFUSE_TRACE_VOICE", True)
+    monkeypatch.setattr(voice_routes, "AlibabaRealtime", TimedSpeech)
+    spans = Mock(wraps=voice.langfuse_observation)
+    scores, events, callbacks = Mock(), Mock(), Mock(return_value=[])
+    monkeypatch.setattr(voice, "langfuse_observation", spans)
+    monkeypatch.setattr(voice, "record_online_score", scores)
+    monkeypatch.setattr(voice, "record_langfuse_event", events)
+    monkeypatch.setattr(chat, "langfuse_callbacks", callbacks)
+    auth = headers()
+    session = create(client, auth)
+    with connect(client, session, auth) as ws:
+        ready = configure(ws)
+        ws.send_bytes(
+            encode_audio(b"\0\0" * 320, ready["connection_id"], str(ZERO_UUID), 0, 0, kind=1)
+        )
+        done = read_until(ws, "response.done")[-1]
+        response_id = done["response_id"]
+        for played in (0, 1, 2):
+            event(
+                ws,
+                "playback.progress",
+                response_id=response_id,
+                segment_index=1,
+                played_samples=played,
+            )
+        event(ws, "response.cancel", response_id=response_id)
+        read_until(ws, "response.cancelled")
+        event(ws, "session.close")
+        read_until(ws, "session.closed")
+
+    asr, cancelled = events.call_args_list
+    assert asr.args == ("voice.asr",)
+    trace_id = asr.kwargs["trace_id"]
+    assert trace_id and "请介绍一下你自己" not in str(asr.kwargs)
+    assert asr.kwargs["scores"]["asr_endpoint_ms"] == done["latency_ms"]["asr_endpoint_ms"]
+    callbacks.assert_called_once_with(enabled=True, trace_id=trace_id)
+    assert [call.args[0] for call in spans.call_args_list] == ["voice.turn", "voice.tts"]
+    for call in [asr, *spans.call_args_list, cancelled]:
+        assert call.kwargs["trace_id"] == trace_id
+        assert call.kwargs["user_id"] == session["user_id"]
+        assert call.kwargs["session_id"] == session["thread_id"]
+        assert "speech-1" not in str(call.kwargs)
+    first_audio, playback = scores.call_args_list
+    assert first_audio.args == ("turn_e2e_ttfa_ms", done["latency_ms"]["e2e_first_audio_ms"])
+    assert playback.args[0] == "first_playback_ack_ms"
+    assert first_audio.kwargs == playback.kwargs == {"trace_id": trace_id}
+    assert cancelled.args == ("voice.barge_in",)
+    assert cancelled.kwargs["scores"]["barge_in_overrun_ms"] > 0
+
+
+@pytest.mark.asyncio
+async def test_cancelled_queued_turn_never_runs_or_synthesizes():
+    from app.api.voice_connection import VoiceConnection
+    from app.schemas.voice import VoiceSession
+
+    session = VoiceSession(
+        user_id="synthetic", voice="Cherry", expires_at=datetime.now(UTC) + timedelta(minutes=1)
+    )
+    repo = MemoryRepository()
+    connection = VoiceConnection(Mock(), session, repo, Mock(), Mock(), settings)
+    connection.generate = AsyncMock()
+    connection.speak = AsyncMock()
+    await connection.submit("我现在在哪里？", "queued", request_location=True)
+    turn, resume = connection.inputs.get_nowait()
+    pending = connection.location_requests[turn.response_id]
+    await connection.cancel_response(turn.response_id, "client")
+    await connection.execute(turn, resume)
+    connection.generate.assert_not_awaited()
+    connection.speak.assert_not_awaited()
+    saved = repo.records[turn.turn_id]
+    assert saved.status == saved.audio_status == saved.execution_status == "cancelled"
+    assert pending.cancelled()
+    assert not connection.location_requests
+
+
 def test_voice_roundtrip_streams_and_persists(voice_env):
     client, repo, agents, headers = voice_env
     auth = headers()

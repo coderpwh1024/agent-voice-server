@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import Mock
 
 import pytest
@@ -74,8 +75,6 @@ def test_langfuse_trace_metadata_includes_v4_keys_and_compact_prompt_lineage(mon
 
 @pytest.mark.asyncio
 async def test_langfuse_observation_is_fail_open_and_preserves_business_logic(monkeypatch) -> None:
-    import asyncio
-
     monkeypatch.setattr(observability.settings, "LANGFUSE_TRACING", True)
     monkeypatch.setattr(observability.settings, "LANGFUSE_PUBLIC_KEY", SecretStr("pk"))
     monkeypatch.setattr(observability.settings, "LANGFUSE_SECRET_KEY", SecretStr("sk"))
@@ -139,3 +138,42 @@ def test_online_scoring_respects_toggle_and_feedback_bridge(monkeypatch) -> None
     assert last_call["comment"] == "great"
     assert observability.score_voice_friendliness("简明清晰的语音回复。") == 1.0
     assert observability.score_voice_friendliness("**粗体** https://example.com") < 0.5
+
+
+def test_langfuse_callbacks_binds_shared_trace_id_when_provided(monkeypatch) -> None:
+    monkeypatch.setattr(observability.settings, "LANGFUSE_TRACING", True)
+    monkeypatch.setattr(observability.settings, "LANGFUSE_PUBLIC_KEY", SecretStr("pk-shared"))
+    monkeypatch.setattr(observability.settings, "LANGFUSE_SECRET_KEY", SecretStr("sk-shared"))
+    created = Mock()
+    monkeypatch.setattr(observability, "CallbackHandler", created)
+    monkeypatch.setattr(observability, "current_langfuse_trace_id", lambda: None)
+
+    tid = observability.new_langfuse_trace_id()
+    assert len(tid) == 32
+    observability.langfuse_callbacks(trace_id=tid)
+
+    created.assert_called_once()
+    kwargs = created.call_args.kwargs
+    assert kwargs["public_key"] == "pk-shared"
+    assert kwargs["trace_context"]["trace_id"] == tid
+    monkeypatch.setattr(observability, "current_langfuse_trace_id", lambda: tid)
+    for trace_id in (tid, "0" * 32):
+        created.reset_mock()
+        observability.langfuse_callbacks(trace_id=trace_id)
+        created.assert_called_once_with(public_key="pk-shared")
+
+
+def test_langfuse_callback_handler_downgrades_cancellation_to_warning() -> None:
+    handler = observability.CallbackHandler.__new__(observability.CallbackHandler)
+
+    assert handler._get_error_level_and_status_message(asyncio.CancelledError()) == (
+        "WARNING",
+        "cancelled",
+    )
+    assert handler._get_error_level_and_status_message(asyncio.CancelledError(object())) == (
+        "WARNING",
+        "cancelled",
+    )
+    level, message = handler._get_error_level_and_status_message(RuntimeError("private input"))
+    assert level == "ERROR"
+    assert message == "RuntimeError"

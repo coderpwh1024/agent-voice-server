@@ -18,7 +18,9 @@ from pydantic import ValidationError
 from app.core.agent_ids import uses_streaming_chat
 from app.core.observability import (
     langfuse_observation,
+    new_langfuse_trace_id,
     record_langfuse_event,
+    record_online_score,
     register_run_trace,
     score_voice_friendliness,
 )
@@ -98,10 +100,13 @@ class VoiceConnection:
         self.input_samples = 0
         self.audio_activity = AudioActivity(settings.VOICE_INPUT_RMS_DBFS)
         self.speech_boundaries: OrderedDict[str, tuple[int | None, int | None]] = OrderedDict()
+        self.speech_stopped_at: OrderedDict[str, float] = OrderedDict()
         self.started = time.monotonic()
         self.activity = self.started
         self.seen: OrderedDict[str, None] = OrderedDict()
         self.turns: dict[str, VoiceTurn] = {}
+        self.turn_traces: dict[str, str] = {}
+        self.pending_cancellations: dict[str, tuple[float, int]] = {}
         self.timings: dict[str, dict[str, float]] = {}
         self.invalid: set[str] = set()
         self.current: VoiceTurn | None = None
@@ -170,7 +175,7 @@ class VoiceConnection:
                     response_id, frame = item
                     if response_id not in self.invalid:
                         await self.ws.send_bytes(frame)
-                        self.mark_timing(response_id, "first_audio_sent")
+                        self._mark_delivery(response_id, "first_audio_sent")
                 else:
                     if item.get("response_id") in self.invalid and item["type"] in {
                         "text.delta",
@@ -187,9 +192,28 @@ class VoiceConnection:
                             item["latency_ms"],
                         )
                     await self.ws.send_json(item)
+                    if item["type"] == "response.cancelled":
+                        self._record_cancellation(item["response_id"], item["reason"])
 
     def mark_timing(self, response_id: str, stage: str) -> None:
         self.timings.setdefault(response_id, {}).setdefault(stage, time.monotonic())
+
+    def _mark_delivery(self, response_id: str, stage: str) -> None:
+        # The sender and the phone can both finish after the turn span has closed.
+        if stage in self.timings.get(response_id, {}):
+            return
+        self.mark_timing(response_id, stage)
+        trace_id = self.turn_traces.get(response_id)
+        if trace_id and self.settings.LANGFUSE_TRACE_VOICE:
+            latencies = self.latency_ms(response_id)
+            if stage == "first_audio_sent" and "e2e_first_audio_ms" in latencies:
+                record_online_score(
+                    "turn_e2e_ttfa_ms", latencies["e2e_first_audio_ms"], trace_id=trace_id
+                )
+            elif stage == "first_playback_ack" and "first_playback_ack_ms" in latencies:
+                record_online_score(
+                    "first_playback_ack_ms", latencies["first_playback_ack_ms"], trace_id=trace_id
+                )
 
     def latency_ms(self, response_id: str) -> dict[str, int]:
         timings = self.timings.get(response_id, {})
@@ -199,11 +223,18 @@ class VoiceConnection:
         result = {
             f"{stage}_ms": round((value - accepted) * 1000)
             for stage, value in timings.items()
-            if stage != "accepted"
+            if stage not in {"accepted", "speech_stopped", "asr_completed"}
         }
         if "first_audio" in timings and "first_text" in timings:
             result["text_to_audio_ms"] = round(
                 (timings["first_audio"] - timings["first_text"]) * 1000
+            )
+        start = timings.get("speech_stopped", accepted)
+        if "asr_completed" in timings:
+            result["asr_endpoint_ms"] = max(0, round((timings["asr_completed"] - start) * 1000))
+        if "first_audio_sent" in timings:
+            result["e2e_first_audio_ms"] = max(
+                0, round((timings["first_audio_sent"] - start) * 1000)
             )
         return result
 
@@ -213,16 +244,20 @@ class VoiceConnection:
         turn = self.turns.get(response_id)
         if turn is None:
             return
-        if (
-            turn.segments
-            and all(
-                s.complete and s.samples > 0 and s.played_samples == s.samples
-                for s in turn.segments
-            )
-            and turn.status == "completed"
+        if turn.status not in {"queued", "running"} and all(
+            s.played_samples == s.samples for s in turn.segments
         ):
             return
+        self.pending_cancellations[response_id] = (
+            time.monotonic(),
+            sum(max(0, s.samples - s.played_samples) for s in turn.segments),
+        )
         self.invalid.add(response_id)
+        if turn.status == "queued":
+            turn.execution_status = "cancelled"
+            self.turn_locations.pop(response_id, None)
+            if request := self.location_requests.pop(response_id, None):
+                request.cancel()
         turn.interrupted = True
         turn.status = "cancelled"
         turn.audio_status = "cancelled"
@@ -246,6 +281,30 @@ class VoiceConnection:
         )
         await self.repo.save_turn(turn)
 
+    def _record_cancellation(self, response_id: str, reason: str) -> None:
+        pending = self.pending_cancellations.pop(response_id, None)
+        if pending is None:
+            return
+        started, unplayed_samples = pending
+        cutoff_ms = max(0, round((time.monotonic() - started) * 1000))
+        overrun_ms = round(unplayed_samples / 24000 * 1000)
+        record_langfuse_event(
+            "voice.barge_in",
+            enabled=self.settings.LANGFUSE_TRACE_VOICE,
+            trace_id=self.turn_traces.get(response_id),
+            user_id=self.session.user_id,
+            session_id=self.session.thread_id,
+            tags=["channel:voice", "voice:barge_in", f"barge_in:{reason}"],
+            output={
+                "reason": reason,
+                "cutoff_ms": cutoff_ms,
+                "overrun_ms": overrun_ms,
+                "unplayed_samples": unplayed_samples,
+            },
+            level="WARNING",
+            scores={"barge_in_cutoff_ms": cutoff_ms, "barge_in_overrun_ms": overrun_ms},
+        )
+
     async def submit(
         self,
         text: str,
@@ -256,6 +315,9 @@ class VoiceConnection:
         wake_greeting: bool = False,
         device_location: DeviceLocation | None = None,
         request_location: bool = False,
+        trace_id: str | None = None,
+        speech_stopped_at: float | None = None,
+        asr_completed_at: float | None = None,
     ) -> None:
         if self.session.input_mode == "transcription":
             await self.emit("error", code="transcription_only", recoverable=True)
@@ -282,6 +344,12 @@ class VoiceConnection:
             input_text=text.strip(),
         )
         self.mark_timing(turn.response_id, "accepted")
+        if speech_stopped_at is not None and asr_completed_at is not None:
+            self.timings[turn.response_id].update(
+                speech_stopped=speech_stopped_at, asr_completed=asr_completed_at
+            )
+        if self.settings.LANGFUSE_TRACE_VOICE:
+            self.turn_traces[turn.response_id] = trace_id or new_langfuse_trace_id()
         await self.repo.save_turn(turn)
         self.turns[turn.response_id] = turn
         if needs_device_location(turn.input_text):
@@ -412,6 +480,8 @@ class VoiceConnection:
                     if turn and event.segment_index <= len(turn.segments):
                         segment = turn.segments[event.segment_index - 1]
                         if segment.played_samples <= event.played_samples <= segment.samples:
+                            if event.played_samples > 0:
+                                self._mark_delivery(turn.response_id, "first_playback_ack")
                             segment.played_samples = event.played_samples
                             if segment.complete and segment.samples == segment.played_samples:
                                 await self.repo.save_turn(turn)
@@ -422,6 +492,8 @@ class VoiceConnection:
                         and turn.status == "completed"
                         and all(s.complete for s in turn.segments)
                     ):
+                        if any(segment.samples for segment in turn.segments):
+                            self._mark_delivery(turn.response_id, "first_playback_ack")
                         for segment in turn.segments:
                             segment.played_samples = segment.samples
                         await self.repo.save_turn(turn)
@@ -514,6 +586,9 @@ class VoiceConnection:
                     self.speech_boundaries[item_id] = (start, event.get("audio_end_ms"))
                     if len(self.speech_boundaries) > 128:
                         self.speech_boundaries.popitem(last=False)
+                    self.speech_stopped_at[item_id] = time.monotonic()
+                    if len(self.speech_stopped_at) > 128:
+                        self.speech_stopped_at.popitem(last=False)
                     await self.emit("input.ended", input_id=item_id)
                 case "conversation.item.input_audio_transcription.text":
                     text = event.get("text", "") + event.get("stash", "")
@@ -531,6 +606,8 @@ class VoiceConnection:
                         ),
                     )
                 case "conversation.item.input_audio_transcription.completed":
+                    asr_completed_at = time.monotonic()
+                    speech_stopped_at = self.speech_stopped_at.pop(item_id, None)
                     input_id = f"{self.connection_id}:{item_id}"
                     if self.remember(input_id):
                         text = event.get("transcript", "")
@@ -544,7 +621,6 @@ class VoiceConnection:
                                 output={"characters": len(text), "action": "transcription"},
                                 metadata={
                                     "session_id": self.session.session_id,
-                                    "input_id": input_id,
                                     "stt_model": self.settings.VOICE_REALTIME_STT_MODEL,
                                     "language": self.session.language,
                                 },
@@ -599,7 +675,6 @@ class VoiceConnection:
                                 },
                                 metadata={
                                     "session_id": self.session.session_id,
-                                    "input_id": input_id,
                                     "stt_model": self.settings.VOICE_REALTIME_STT_MODEL,
                                     "duration_ms": evidence.duration_ms if evidence else None,
                                     "active_ms": evidence.active_ms if evidence else None,
@@ -635,9 +710,24 @@ class VoiceConnection:
                         await self.emit("transcript.final", input_id=input_id, text=text)
                         was_pending = self.wake_transcript_pending
                         confirmed = await self.confirm_wake(text, allow_command=quiet_wake is None)
+                        asr_endpoint_ms = (
+                            max(0, round((asr_completed_at - speech_stopped_at) * 1000))
+                            if speech_stopped_at is not None
+                            else None
+                        )
+                        will_submit = confirmed is not None and (
+                            (was_pending and not self.wake_transcript_pending)
+                            or (bool(confirmed) and not is_non_actionable_voice_text(confirmed))
+                        )
+                        turn_trace_id = (
+                            new_langfuse_trace_id()
+                            if will_submit and self.settings.LANGFUSE_TRACE_VOICE
+                            else None
+                        )
                         record_langfuse_event(
                             "voice.asr",
                             enabled=self.settings.LANGFUSE_TRACE_VOICE,
+                            trace_id=turn_trace_id,
                             user_id=self.session.user_id,
                             session_id=self.session.thread_id,
                             tags=["channel:voice", "voice:asr", "asr_action:accept"],
@@ -647,10 +737,10 @@ class VoiceConnection:
                                 "characters": len(text),
                                 "wake_confirmed": confirmed is not None,
                                 "quiet_wake": quiet_wake is not None,
+                                "asr_endpoint_ms": asr_endpoint_ms,
                             },
                             metadata={
                                 "session_id": self.session.session_id,
-                                "input_id": input_id,
                                 "stt_model": self.settings.VOICE_REALTIME_STT_MODEL,
                                 "duration_ms": evidence.duration_ms if evidence else None,
                                 "active_ms": evidence.active_ms if evidence else None,
@@ -662,6 +752,11 @@ class VoiceConnection:
                                 **(
                                     {"asr_duration_ms": evidence.duration_ms}
                                     if evidence is not None
+                                    else {}
+                                ),
+                                **(
+                                    {"asr_endpoint_ms": asr_endpoint_ms}
+                                    if asr_endpoint_ms is not None
                                     else {}
                                 ),
                             },
@@ -682,9 +777,19 @@ class VoiceConnection:
                                 "" if is_non_actionable_voice_text(confirmed) else confirmed,
                                 input_id,
                                 wake_greeting=True,
+                                trace_id=turn_trace_id,
+                                speech_stopped_at=speech_stopped_at,
+                                asr_completed_at=asr_completed_at,
                             )
                         elif confirmed and not is_non_actionable_voice_text(confirmed):
-                            await self.submit(confirmed, input_id, request_location=True)
+                            await self.submit(
+                                confirmed,
+                                input_id,
+                                request_location=True,
+                                trace_id=turn_trace_id,
+                                speech_stopped_at=speech_stopped_at,
+                                asr_completed_at=asr_completed_at,
+                            )
                 case "session.finished":
                     self.close_reason = "asr_finished"
                     return
@@ -735,6 +840,7 @@ class VoiceConnection:
             "voice.tts",
             as_type="span",
             enabled=self.settings.LANGFUSE_TRACE_VOICE,
+            trace_id=self.turn_traces.get(turn.response_id),
             user_id=self.session.user_id,
             session_id=self.session.thread_id,
             tags=["channel:voice", "voice:tts"],
@@ -780,12 +886,11 @@ class VoiceConnection:
                                 retries += 1
                                 logger.warning(
                                     "Retrying undelivered voice segment response_id=%s "
-                                    "segment_index=%s attempt=%s error=%s provider_code=%s",
+                                    "segment_index=%s attempt=%s error_type=%s",
                                     turn.response_id,
                                     segment.index,
                                     attempt + 2,
                                     type(error).__name__,
-                                    getattr(error, "code", None),
                                 )
                                 await tts_connections.aclose()
                                 tts = await tts_connections.enter_async_context(
@@ -813,14 +918,14 @@ class VoiceConnection:
                     turn.audio_status = "cancelled"
                     return
                 segment = turn.segments[-1] if turn.segments else None
-                logger.exception(
+                logger.error(
                     "Voice synthesis failed response_id=%s segment_index=%s chars=%s "
-                    "samples=%s provider_code=%s",
+                    "samples=%s error_type=%s",
                     turn.response_id,
                     segment.index if segment else None,
                     len(segment.text) if segment else 0,
                     segment.samples if segment else 0,
-                    getattr(error, "code", None),
+                    type(error).__name__,
                 )
                 turn.audio_status = "failed"
                 turn.error_code = "tts_failed"
@@ -829,11 +934,21 @@ class VoiceConnection:
                 )
             finally:
                 latencies = self.latency_ms(turn.response_id)
+                total_samples = sum(seg.samples for seg in turn.segments)
+                tts_audio_ms = round(total_samples / 24000 * 1000)
+                spoken_chars = sum(len(seg.text.strip()) for seg in turn.segments)
+                speech_rate_cps = (
+                    round(spoken_chars / (total_samples / 24000), 2)
+                    if turn.audio_status == "completed" and total_samples > 0 and spoken_chars > 0
+                    else None
+                )
                 tts_obs.update(
                     output={
                         "audio_status": turn.audio_status,
                         "segments_count": len(turn.segments),
-                        "total_samples": sum(seg.samples for seg in turn.segments),
+                        "total_samples": total_samples,
+                        "tts_audio_ms": tts_audio_ms,
+                        "speech_rate_cps": speech_rate_cps,
                         "retries": retries,
                         "error_code": turn.error_code,
                     },
@@ -846,6 +961,8 @@ class VoiceConnection:
                 )
                 tts_obs.online_score("tts_succeeded", turn.audio_status == "completed")
                 tts_obs.online_score("tts_retries", retries)
+                if speech_rate_cps is not None:
+                    tts_obs.online_score("tts_speech_rate_cps", speech_rate_cps, trace_level=True)
                 if "first_audio_ms" in latencies:
                     tts_obs.online_score(
                         "tts_first_audio_ms", latencies["first_audio_ms"], trace_level=True
@@ -936,6 +1053,7 @@ class VoiceConnection:
                     auto_resume=False,
                     authenticated_user_id=self.authenticated_user_id,
                     channel="voice",
+                    trace_id=self.turn_traces.get(turn.response_id),
                 )
                 build_ms = int((time.monotonic() - build_started) * 1000)
                 if token_mode:
@@ -943,6 +1061,7 @@ class VoiceConnection:
                         self.settings.VOICE_LLM_ENABLE_THINKING
                     )
                 turn.run_id = str(run_id)
+                register_run_trace(turn.run_id, self.turn_traces.get(turn.response_id))
                 kwargs["config"].setdefault("metadata", {})["execution_response_id"] = (
                     turn.response_id
                 )
@@ -1041,8 +1160,10 @@ class VoiceConnection:
             turn.execution_status = "cancelled"
             turn.interrupted = True
             raise
-        except Exception:
-            logger.exception("Voice agent run failed: %s", turn.turn_id)
+        except Exception as exc:
+            logger.error(
+                "Voice agent run failed turn_id=%s error_type=%s", turn.turn_id, type(exc).__name__
+            )
             turn.execution_status = "failed"
             turn.error_code = "agent_failed"
             await self.emit(
@@ -1111,23 +1232,26 @@ class VoiceConnection:
             self._detach_cleanup_task(tts_task)
 
     async def execute(self, turn: VoiceTurn, resume: dict | None) -> None:
+        if turn.response_id in self.invalid:
+            await self._emit_done(turn)
+            return
         self.current = turn
         self.mark_timing(turn.response_id, "accepted")
         turn.status = "running"
         turn.execution_status = "running"
         turn.audio_status = "running"
         cancelled = self.turn_cancelled.setdefault(turn.response_id, asyncio.Event())
-        if turn.response_id in self.invalid:
-            cancelled.set()
         queue: asyncio.Queue[str | None] = asyncio.Queue(self.settings.VOICE_QUEUE_SIZE)
+        turn_trace_id = self.turn_traces.get(turn.response_id)
         with langfuse_observation(
             "voice.turn",
             as_type="chain",
             enabled=self.settings.LANGFUSE_TRACE_VOICE,
+            trace_id=turn_trace_id,
             user_id=self.session.user_id,
             session_id=self.session.thread_id,
             tags=["channel:voice", f"activation:{self.session.activation}"],
-            input={"input_id": turn.input_id, "input_chars": len(turn.input_text)},
+            input={"input_chars": len(turn.input_text)},
             metadata={
                 "session_id": self.session.session_id,
                 "turn_id": turn.turn_id,
@@ -1144,6 +1268,9 @@ class VoiceConnection:
                 except asyncio.CancelledError:
                     if not self.agent_task.done():
                         raise
+                    # A task cancelled before its first step never enters generate().
+                    if self.agent_task.cancelled() and turn.execution_status == "running":
+                        turn.execution_status = "cancelled"
                 await self._finish_tts(turn, tts_task, queue, cancelled)
             finally:
                 if self.tts_task is tts_task:
@@ -1173,7 +1300,6 @@ class VoiceConnection:
                     else ("WARNING" if turn.interrupted else "DEFAULT")
                 ),
             )
-            register_run_trace(turn.run_id, turn_obs.trace_id)
             turn_obs.online_score("turn_succeeded", turn.status == "completed", trace_level=True)
             turn_obs.online_score("user_interrupted", turn.interrupted, trace_level=True)
             if turn.generated_text.strip():
@@ -1185,6 +1311,9 @@ class VoiceConnection:
                     "turn_first_text_ms", turn_latencies["first_text_ms"], trace_level=True
                 )
         await self.repo.save_turn(turn)
+        await self._emit_done(turn)
+
+    async def _emit_done(self, turn: VoiceTurn) -> None:
         await self.emit(
             "response.done",
             response_id=turn.response_id,
@@ -1279,8 +1408,12 @@ class VoiceConnection:
             pass
         except (ValueError, ValidationError):
             self.close_reason = "invalid_protocol"
-        except Exception:
-            logger.exception("Realtime voice connection failed: %s", self.session.session_id)
+        except Exception as exc:
+            logger.error(
+                "Realtime voice connection failed session_id=%s error_type=%s",
+                self.session.session_id,
+                type(exc).__name__,
+            )
             self.close_reason = "upstream_error"
         finally:
             self.closed.set()

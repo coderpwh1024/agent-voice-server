@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from app.agents import AgentGraph
 from app.core.exceptions import ServiceError
 from app.core.observability import langfuse_callbacks, langfuse_trace_metadata
+from app.core.settings import settings
 from app.repositories.voice import VoiceRepository
 from app.schemas import ChatMessage, UserInput
 from app.schemas.execution import MemoryConfirmation
@@ -32,6 +33,7 @@ async def build_run_input(
     auto_resume: bool = True,
     authenticated_user_id: str | None = None,
     channel: str = "http",
+    trace_id: str | None = None,
 ) -> tuple[dict[str, Any], UUID]:
     """
     Parse user input and handle any required interrupt resumption.
@@ -87,7 +89,9 @@ async def build_run_input(
             extra={"execution_run_id": str(run_id)},
         ),
         run_id=run_id,
-        callbacks=langfuse_callbacks(),
+        callbacks=langfuse_callbacks(
+            enabled=channel != "voice" or settings.LANGFUSE_TRACE_VOICE, trace_id=trace_id
+        ),
     )
 
     state_ms = 0
@@ -184,6 +188,6 @@ async def invoke_agent(
 
         output.run_id = str(run_id)
         return output
-    except Exception as e:
-        logger.error(f"An exception occurred: {e}")
-        raise ServiceError(status_code=500, detail="Unexpected error")
+    except Exception as exc:
+        logger.error("Agent invocation failed run_id=%s error_type=%s", run_id, type(exc).__name__)
+        raise ServiceError(status_code=500, detail="Unexpected error") from None

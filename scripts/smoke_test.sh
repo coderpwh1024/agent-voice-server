@@ -234,9 +234,14 @@ print('  traced invoke ok')
   echo "  waiting for the trace to land in LangFuse (ingestion is async)..."
   local n=0
   for _ in $(seq 1 20); do
-    n="$(curl -s -u "$pk:$sk" "http://localhost:3000/api/public/traces?limit=5" \
-      | python3 -c 'import sys, json; print(len(json.load(sys.stdin).get("data", [])))' 2>/dev/null || echo 0)"
-    [[ "$n" =~ ^[0-9]+$ ]] && (( n > 0 )) && break
+    # Event-only projects expose trace IDs on observations instead of the legacy trace list.
+    for endpoint in traces 'v2/observations'; do
+      n="$(curl -sf -u "$pk:$sk" "http://localhost:3000/api/public/$endpoint?limit=5" \
+        | python3 -c 'import json, sys
+field = "id" if sys.argv[1] == "traces" else "traceId"
+print(len({row[field] for row in json.load(sys.stdin)["data"] if row.get(field)}))' "$endpoint" 2>/dev/null || echo 0)"
+      [[ "$n" =~ ^[0-9]+$ ]] && (( n > 0 )) && break 2
+    done
     sleep 3
   done
   assert_positive_count "$n" "LangFuse traces recorded for this run"

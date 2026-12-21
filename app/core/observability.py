@@ -1,21 +1,38 @@
 """Fail-open Langfuse observability helpers across chat, voice, memory, and async jobs."""
 
 import asyncio
+import concurrent.futures
 import logging
 import re
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Iterator
 from contextlib import ExitStack, asynccontextmanager, contextmanager
 from typing import Any, Literal
+from uuid import uuid4
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langfuse import Langfuse, get_client, propagate_attributes
-from langfuse.langchain import CallbackHandler
+from langfuse.langchain import CallbackHandler as _LangfuseCallbackHandler
 from langfuse.types import TraceContext
 
 from app.core.settings import settings
 
 logger = logging.getLogger(__name__)
+
+
+class CallbackHandler(_LangfuseCallbackHandler):
+    """Downgrade expected stream/barge-in cancellations from ERROR to WARNING."""
+
+    def _get_error_level_and_status_message(self, error: BaseException) -> tuple[Any, str]:
+        if isinstance(
+            error,
+            (asyncio.CancelledError, concurrent.futures.CancelledError, GeneratorExit),
+        ):
+            return "WARNING", "cancelled"
+        # Provider errors and graph interrupts may contain the original request.
+        level, _ = super()._get_error_level_and_status_message(error)
+        return level, type(error).__name__
+
 
 ObservationType = Literal[
     "span",
@@ -137,7 +154,7 @@ def _normalized_trace_id(trace_id: str | None) -> str | None:
     if not trace_id:
         return None
     cleaned = trace_id.strip().lower()
-    if _OTEL_TRACE_ID.fullmatch(cleaned):
+    if _OTEL_TRACE_ID.fullmatch(cleaned) and cleaned != "0" * 32:
         return cleaned
     return None
 
@@ -191,13 +208,28 @@ async def langfuse_lifespan() -> AsyncIterator[None]:
             )
 
 
-def langfuse_callbacks(*, enabled: bool = True) -> list[BaseCallbackHandler]:
+def new_langfuse_trace_id() -> str:
+    """Return a valid 32-char lowercase hex OTEL trace ID for unified multi-stage traces."""
+    return uuid4().hex
+
+
+def langfuse_callbacks(
+    *, enabled: bool = True, trace_id: str | None = None
+) -> list[BaseCallbackHandler]:
     if not enabled:
         return []
     public_key = _langfuse_project_key()
     if not public_key:
         return []
     try:
+        valid_trace_id = _normalized_trace_id(trace_id)
+        if valid_trace_id is not None and current_langfuse_trace_id() != valid_trace_id:
+            return [
+                CallbackHandler(
+                    public_key=public_key,
+                    trace_context=TraceContext(trace_id=valid_trace_id),
+                )
+            ]
         return [CallbackHandler(public_key=public_key)]
     except Exception as exc:
         logger.warning("Langfuse callback creation failed error_type=%s", type(exc).__name__)
@@ -418,7 +450,7 @@ def langfuse_observation(
             "as_type": as_type,
         }
         valid_trace_id = _normalized_trace_id(trace_id)
-        if valid_trace_id is not None:
+        if valid_trace_id is not None and current_langfuse_trace_id() != valid_trace_id:
             obs_kwargs["trace_context"] = TraceContext(trace_id=valid_trace_id)
         if input is not None:
             obs_kwargs["input"] = input
@@ -452,7 +484,7 @@ def langfuse_observation(
     handle = ObservationHandle(observation, client)
     try:
         yield handle
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, concurrent.futures.CancelledError, GeneratorExit):
         handle.update(level="WARNING", status_message="cancelled")
         raise
     except Exception as exc:

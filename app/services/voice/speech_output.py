@@ -28,7 +28,7 @@ EMOJI_PATTERN = re.compile(
 class SpeechText:
     FIRST_CHUNK_CHARS = 24
     FIRST_COMMA_MIN_CHARS = 8
-    FIRST_CHUNK_DELAY = 0.12
+    FIRST_CHUNK_DELAY = 0.07
     CHUNK_DELAY = 0.4
 
     def __init__(self, max_chars: int = 160):
