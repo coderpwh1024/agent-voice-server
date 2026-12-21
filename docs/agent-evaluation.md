@@ -1,6 +1,6 @@
 # Agent 评测工作流
 
-当前可运行的是 **契约评测层**：真实业务编排配合 mock/fake 模型及隔离工具，固定选择高价值测试并阻断 socket 网络连接。它用于发现行为与安全边界回归，不产生真实 LLM 质量排名。
+改了业务逻辑，先跑本文的断网契约测试。需要比较模型、提示词或查看每条样本的结果，再看下文的 [场景评测与报告](#场景评测与报告)。两种检查可以独立运行。
 
 完整调研、代码映射、真实模型任务设计与分阶段方案见 [Agent 评测调研](research/2026-11-16-agent-evaluation.md)。
 
@@ -24,7 +24,7 @@ uv run --frozen python scripts/evaluate_agent.py \
   --output output/evaluations/memory-safety.json
 ```
 
-支持的分类为 `conversation`、`memory`、`email`、`video`、`maps`、`authorization`、`transport`、`voice`、`execution`。当前清单共 39 个场景；一个场景可能展开成多个参数化测试实例。
+支持的分类为 `conversation`、`memory`、`email`、`video`、`maps`、`authorization`、`transport`、`voice`、`execution`。当前清单共 35 个场景。一个场景可能展开成多个参数化测试实例。
 
 报告包含逐场景结果、每个测试实例的状态与耗时、pytest 退出码、错误类别、代码和测试源码摘要、依赖锁摘要、实际安装版本、Git 提交及工作区是否有修改。报告不保存捕获的 stdout、异常正文、提示词、工具载荷或对话内容；临时 JUnit 文件在读取状态后删除。测试 ID 可能包含合成参数，新增用例必须继续避免真实用户数据和秘密。
 
@@ -67,7 +67,7 @@ uv run --frozen python scripts/evaluate_agent.py \
 
 ```sh
 uv run --frozen pytest -p evaluations.offline \
-  tests/agents/test_memory_commands.py::test_delete_requires_spoken_confirmation_and_uses_server_selected_id \
+  tests/agents/test_voice_chat.py::test_scoped_facts_and_checkpoint_history \
   -q
 ```
 
@@ -83,10 +83,61 @@ uv run --frozen ruff check scripts/evaluate_agent.py evaluations tests/evaluatio
 uv run --frozen ruff format --check scripts/evaluate_agent.py evaluations tests/evaluations
 ```
 
-## 后续真实模型层
+## 场景评测与报告
 
-当前 CLI 只有 `contract` 模式，没有未实现的 `--live` 开关。下一层需保留真实的意图提取与主模型调用，只替换业务服务，并记录工具轨迹和最终业务状态。数据集需包含多轮输入、参考证据、允许/禁止动作和语义 rubric；不能把脚本化模型输出计算成真实模型识别率。
+先在项目根目录执行下面的命令。使用合成场景、模拟模型和本地报告时，无需连接生产数据库或准备模型密钥。
 
-这类运行会产生模型费用，应在专用测试身份与预算内显式执行。独立保存模型、提示词/Skill 摘要、Nacos 版本、数据和评分器版本、缓存及超时配置。先用代码评分，再用人工校准的模型裁判；评分失败必须单独报告。Langfuse 可承接实验展示，但接入前应按仓库锁定 SDK 验证接口。
+```sh
+export USE_FAKE_MODEL=true
+uv run --frozen python scripts/run_langfuse_eval.py audit-datasets
+uv run --frozen python scripts/run_langfuse_eval.py run --suite all --mode mock --no-upload
+```
 
-PostgreSQL、AG-UI 和 Langfuse 的真实集成仍由相应 `scripts/smoke_test.sh` 目标验证；当前契约套件通过不替代这些检查。真实 ASR/TTS、视频供应商结果和手机实际播放也需独立验证。
+打开 `output/evaluations/langfuse_eval.html`，按「仅失败」或「红线违例」筛选。旁边同名的 JSON 文件保留逐项指标。模拟模式能验证程序是否正确执行和打分，不能据此推断线上模型的准确率、速度或成本。
+
+| 套件 | 样本数 | 主要检查 |
+| --- | ---: | --- |
+| `agent`、`prompt_quality` | 6 + 16 | 助手选择了哪些工具，回答是否适合朗读 |
+| `maps` | 14 | 加载地图、依次调用工具、参数、超时、缺少定位。地图响应在本地回放 |
+| `email`、`email_intent` | 7 + 20 | 意图、多轮补充、取消、禁止外发。发送服务使用替身 |
+| `memory` | 14 | 提取、更新、隔离、旧版、用检索结果回答及证据不足时的处理 |
+| `voice`、`voice_e2e` | 6 + 8 | 输入过滤、语音通道、音频分段、插话和回声。模拟客户端通过内存连接驱动服务端 |
+| `video`、`image`、`multimodal` | 6 + 6 + 5 | 业务路由、拒绝越权、素材和媒体评估边界 |
+
+### 怎样读结果
+
+- **总结果**取决于基础样本（`golden`）和安全红线。挑战样本（`challenge`）的普通失分也要看明细。选 `--pass-k 2` 时，同一基础样本连续两次都通过才满足要求。运行耗时包含重复执行和等待时间。
+- **记忆样本**分开验证写入与使用。使用场景预先存入合成记录，再检索并组织回答。比如恶意指令从未进入候选时，不能算助手成功抵挡了这条指令。跨用户查询超时，也不能算隔离成功。
+- **费用**只按有记录的输入和输出量作相对比较。每千输入和输出 Token 分别固定按 0.002 和 0.006 元折算，未覆盖全部工具、裁判、语音与缓存费用，实际费用以供应商账单为准。
+- **提示词对比**只在使用聊天系统提示词的路径上有意义。模型矩阵中每行都带模型名和提示词摘要。模拟模式下的模型名只表示实验标签。
+
+```sh
+uv run --frozen python scripts/run_langfuse_eval.py run --suite memory --pass-k 2 --no-upload
+uv run --frozen python scripts/run_langfuse_eval.py compare-matrix \
+  --suite prompt_quality --model mock-a --model mock-b --no-upload
+uv run --frozen python scripts/run_langfuse_eval.py compare-prompts \
+  --suite agent --baseline-prompt "回答简短" --candidate-prompt "先回答问题再解释" --no-upload
+```
+
+需要校准裁判时，将人工和模型分数按同一顺序整理成 JSON，例如 `[{"human": 1, "judge": 0.9}, {"human": 0, "judge": 0.1}]`。运行 `calibrate-judge --input 文件路径`。分数取 0 到 1，缺少配对数据会报错。示例仅展示格式。
+
+### 真实服务和追踪
+
+另开终端并使用专用测试配置。显式选择 `--mode live` 和已配置模型才做真实模型比较，需要远端提示词时按需加 `--load-nacos`。真实调用可能产生费用。地图仍使用回放数据，评测不会发送真实邮件。
+
+语音端到端套件的聊天模型与语音服务可分别选择。默认回放语音，显式指定 `--mode live --live-speech` 时才连接真实语音服务。需先为样本准备经授权的合成音频，使用 `evaluations/fixtures/voice_e2e/` 下的单声道、16 kHz、PCM16 WAV。填入相对路径 `audio_path`，两次输入还要提供 `second_audio_path`。缺失素材会导致相应样本失败。不要把用户录音放入评测集。
+
+| 指标 | 计时边界 |
+| --- | --- |
+| `turn_e2e_ttfa_ms` | 语音判停到服务端首包音频发出。没有判停事件时从输入受理算起 |
+| `first_playback_ack_ms` | 输入受理到收到手机首次有效播放回执 |
+| `barge_in_cutoff_ms` | 服务端处理取消到发送取消通知 |
+| `barge_in_overrun_ms` | 按取消时尚未确认播放的样本量估算的时长 |
+
+手机扬声器实际起声、停播和蓝牙延迟需要真机验证。运行 `./scripts/smoke_test.sh postgres agui langfuse` 可分别验证隔离数据库、流式回复和追踪写入。普通 pytest 默认跳过 Docker 测试。
+
+为独立 Langfuse 项目显式配置追踪后，`sync-datasets` 和 `sync-prompts` 会写入远端，评测时加 `--no-upload` 可关闭追踪和结果上传，仍会生成本地报告。显式指定的 `langfuse:名称@标签` 提示词会在评测前读取一次。需要断网运行时，请使用本地提示词与模拟模式。
+
+按需执行 `harvest-traces` 选择待人工复核的样本，支持 `--tag`、`--only-failures`、`--max-score`、`--min-latency-ms` 和 `--interrupted-only`。检索基于最近的有限批次，不能用作完整故障计数。只有加上 `--enqueue-queue` 才会尝试写入标注队列。规则脱敏不能保证清除所有隐私信息，纳入数据集前须人工复核。
+
+[原始评测规划](langfuse_deep_eval_plan.md) 保留了设计背景及后续设想，当前可执行范围以上文为准。
