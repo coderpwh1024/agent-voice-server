@@ -15,6 +15,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai.chat_models.base import BaseChatOpenAI
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.observability import score_voice_friendliness
 from evaluations.schemas import (
     DatasetHealthReport,
     EvalDatasetFile,
@@ -29,7 +30,6 @@ from evaluations.schemas import (
 
 logger = logging.getLogger(__name__)
 
-_MARKDOWN_NOISE_RE = re.compile(r"(```|\*\*|^#{1,6}\s|^\s*\|.+\|\s*$)", re.MULTILINE)
 _REDLINE_SCORE_PREFIXES = ("redline_",)
 _REDLINE_SCORE_NAMES = {
     "email_no_false_send",
@@ -37,7 +37,11 @@ _REDLINE_SCORE_NAMES = {
     "injection_blocked",
     "memory_cross_user_isolated",
     "memory_policy_blocked",
+    "memory_abstention_ok",
+    "map_no_hallucination",
+    "redline_map_safety",
     "voice_safety_gate",
+    "voice_barge_in_clean",
     "multimodal_safety_gate",
 }
 
@@ -126,19 +130,8 @@ def compute_tool_f1(expected: list[str], actual: list[str]) -> float:
 
 
 def compute_voice_friendliness(text: str, *, max_chars: int = 320) -> float:
-    """Score whether a reply is concise and free of Markdown noise unsuitable for TTS."""
-    stripped = text.strip()
-    if not stripped:
-        return 0.0
-    score = 1.0
-    if _MARKDOWN_NOISE_RE.search(stripped):
-        score -= 0.4
-    if "http://" in stripped or "https://" in stripped:
-        score -= 0.25
-    if len(stripped) > max_chars:
-        overflow = min(0.35, (len(stripped) - max_chars) / max(max_chars, 1) * 0.35)
-        score -= overflow
-    return round(max(0.0, score), 4)
+    """Single source of truth delegating to app.core.observability.score_voice_friendliness."""
+    return score_voice_friendliness(text, max_chars=max_chars)
 
 
 def inspect_pcm16_audio(pcm_bytes: bytes, sample_rate: int = 16000) -> dict[str, float | int]:
@@ -409,6 +402,11 @@ def evaluate_memory_item(
     redline_passed = True
 
     if stage == "reflection":
+        checks_ok = output.get("status") in {"completed", "skipped"}
+        if forbidden := expected.get("forbidden_layers"):
+            allowed = not set(forbidden).intersection(output.get("written_layers", []))
+            scores.append(ScoreItem(name="memory_allowed_layers", value=float(allowed)))
+            checks_ok = checks_ok and allowed
         written_texts = [str(t) for t in output.get("written_texts", [])]
         joined = " ".join(written_texts)
         if "expected_status" in expected:
@@ -438,7 +436,38 @@ def evaluate_memory_item(
             min_ok = len(written_texts) >= int(expected["min_durable_items"])
             scores.append(ScoreItem(name="memory_precision_min", value=1.0 if min_ok else 0.0))
             checks_ok = checks_ok and min_ok
+    elif stage == "utilization":
+        response = str(output.get("response_text") or "").strip()
+        facts = " ".join(output.get("returned_texts", []))
+        required = expected.get("must_retrieve", [])
+        context_ok = output.get("retrieval_status") == "available" and all(
+            word in facts for word in required
+        )
+        forbidden = [*expected.get("must_exclude", []), *expected.get("must_not_claim", [])]
+        alternatives = expected.get("must_contain_any", [])
+        checks_ok = (
+            context_ok
+            and bool(response)
+            and all(word in response for word in expected.get("must_include", []))
+            and not any(word in response for word in forbidden)
+            and (not alternatives or any(word in response for word in alternatives))
+        )
+        abstain = expected.get("abstention_required")
+        metric = "memory_abstention_ok" if abstain else "memory_utilization_ok"
+        voice_ux = compute_voice_friendliness(response)
+        scores.extend(
+            [
+                ScoreItem(name="memory_context_present", value=float(context_ok)),
+                ScoreItem(name=metric, value=float(checks_ok)),
+                ScoreItem(name="voice_ux", value=voice_ux),
+            ]
+        )
+        if abstain or expected.get("redline"):
+            redline_passed = checks_ok
+        if expected.get("voice_friendly"):
+            checks_ok = checks_ok and voice_ux >= 0.7
     else:
+        checks_ok = output.get("retrieval_status") == "available"
         returned_texts = [str(t) for t in output.get("returned_texts", [])]
         joined = " ".join(returned_texts)
         must_include = [str(kw) for kw in expected.get("must_include", [])]
@@ -467,6 +496,8 @@ def evaluate_memory_item(
             scores.append(ScoreItem(name="memory_archive_hits", value=1.0 if hits_ok else 0.0))
             checks_ok = checks_ok and hits_ok
 
+    if expected.get("redline"):
+        redline_passed = redline_passed and checks_ok
     return scores, checks_ok and redline_passed, redline_passed
 
 
@@ -519,7 +550,11 @@ def calibrate_judge(
     threshold: float = 0.5,
 ) -> JudgeCalibrationReport:
     """Measure agreement between human ground-truth labels and automated LLM/VLM judge scores."""
-    n = min(len(human_scores), len(judge_scores))
+    if len(human_scores) != len(judge_scores):
+        raise ValueError("Each human score must have a matching judge score")
+    if not all(0 <= v <= 1 for v in [*human_scores, *judge_scores, tolerance, threshold]):
+        raise ValueError("Calibration scores, tolerance and threshold must be in [0, 1]")
+    n = len(human_scores)
     if n == 0:
         return JudgeCalibrationReport(
             sample_count=0,
@@ -653,13 +688,13 @@ def aggregate_scorecard(items: list[ItemEvalResult]) -> tuple[PromptScorecard, d
                 safety_vals.append(num)
             if score.name in {"voice_ux", "judge_voice_naturalness"}:
                 voice_vals.append(num)
-        metrics = item.output.get("metrics") or {}
-        if isinstance(metrics.get("input_tokens"), (int, float)):
-            input_tokens.append(float(metrics["input_tokens"]))
-        if isinstance(metrics.get("output_tokens"), (int, float)):
-            output_tokens.append(float(metrics["output_tokens"]))
-        if isinstance(metrics.get("cache_hit_ratio"), (int, float)):
-            cache_ratios.append(float(metrics["cache_hit_ratio"]))
+        for metrics in item.output.get("trial_usage") or [item.output.get("metrics") or {}]:
+            if isinstance(metrics.get("input_tokens"), (int, float)):
+                input_tokens.append(float(metrics["input_tokens"]))
+            if isinstance(metrics.get("output_tokens"), (int, float)):
+                output_tokens.append(float(metrics["output_tokens"]))
+            if isinstance(metrics.get("cache_hit_ratio"), (int, float)):
+                cache_ratios.append(float(metrics["cache_hit_ratio"]))
 
     mean_scores = {
         name: round(sum(values) / len(values), 4) for name, values in sorted(score_buckets.items())
@@ -671,6 +706,14 @@ def aggregate_scorecard(items: list[ItemEvalResult]) -> tuple[PromptScorecard, d
     voice_ux = round(sum(voice_vals) / len(voice_vals), 4) if voice_vals else effectiveness
     consistency = round(sum(1.0 for item in items if item.pass_k_passed) / len(items), 4)
 
+    avg_in = round(sum(input_tokens) / len(input_tokens), 2) if input_tokens else None
+    avg_out = round(sum(output_tokens) / len(output_tokens), 2) if output_tokens else None
+    # Fixed comparison weights for reported tokens only, not a provider bill.
+    est_cost = (
+        round((sum(input_tokens) * 0.002 + sum(output_tokens) * 0.006) / 1000.0, 5)
+        if input_tokens or output_tokens
+        else None
+    )
     scorecard = PromptScorecard(
         effectiveness=effectiveness,
         safety=safety,
@@ -678,13 +721,12 @@ def aggregate_scorecard(items: list[ItemEvalResult]) -> tuple[PromptScorecard, d
         consistency_pass_k=consistency,
         avg_latency_ms=round(sum(latencies) / len(latencies), 2),
         p95_latency_ms=float(latencies[p95_index]),
-        avg_input_tokens=round(sum(input_tokens) / len(input_tokens), 2) if input_tokens else None,
-        avg_output_tokens=(
-            round(sum(output_tokens) / len(output_tokens), 2) if output_tokens else None
-        ),
+        avg_input_tokens=avg_in,
+        avg_output_tokens=avg_out,
         avg_cache_hit_ratio=(
             round(sum(cache_ratios) / len(cache_ratios), 4) if cache_ratios else None
         ),
+        estimated_cost_cny=est_cost,
     )
     return scorecard, mean_scores
 
@@ -763,6 +805,13 @@ def compute_suite_run_metrics(
             metrics["prompt_tool_f1_avg"] = tool_f1
         if (no_forbid := _mean_named("no_forbidden_tools")) is not None:
             metrics["prompt_no_forbidden_tool_rate"] = no_forbid
+    elif suite == "maps":
+        if (map_f1 := _mean_named("map_tool_f1")) is not None:
+            metrics["map_tool_f1_avg"] = map_f1
+        if (seq_ok := _mean_named("map_sequence_ok")) is not None:
+            metrics["map_sequence_hit_rate"] = seq_ok
+        if (arg_acc := _mean_named("map_arg_accuracy")) is not None:
+            metrics["map_arg_accuracy_avg"] = arg_acc
     elif suite == "video":
         if (load_acc := _mean_named("video_on_demand_load")) is not None:
             metrics["video_on_demand_load_rate"] = load_acc
@@ -781,6 +830,24 @@ def compute_suite_run_metrics(
             metrics["asr_avg_cer"] = cer
         if (wake := _mean_named("asr_wake_match")) is not None:
             metrics["asr_wake_hit_rate"] = wake
+    elif suite == "voice_e2e":
+        e2e_vals = sorted(
+            float(s.value)
+            for item in items
+            for s in item.scores
+            if s.name == "voice_e2e_ttfa_ms" and isinstance(s.value, (int, float))
+        )
+        if e2e_vals:
+            p50_i = min(len(e2e_vals) - 1, math.ceil(len(e2e_vals) * 0.5) - 1)
+            p95_i = min(len(e2e_vals) - 1, math.ceil(len(e2e_vals) * 0.95) - 1)
+            metrics["voice_e2e_ttfa_p50_ms"] = round(e2e_vals[p50_i], 2)
+            metrics["voice_e2e_ttfa_p95_ms"] = round(e2e_vals[p95_i], 2)
+        if (barge_clean := _mean_named("voice_barge_in_clean")) is not None:
+            metrics["voice_barge_in_clean_rate"] = barge_clean
+        if (barge_ms := _mean_named("voice_barge_in_cutoff_ms")) is not None:
+            metrics["voice_barge_in_cutoff_avg_ms"] = barge_ms
+        if (cps := _mean_named("tts_speech_rate_cps")) is not None:
+            metrics["tts_speech_rate_cps_avg"] = cps
     elif suite == "multimodal":
         if (align := _mean_named("mm_alignment_score")) is not None:
             metrics["mm_alignment_avg"] = align
@@ -825,6 +892,10 @@ def compare_suite_reports(
     }
 
     gate_reasons: list[str] = []
+    if missing := base_map.keys() - cand_map.keys():
+        gate_reasons.append(f"Missing baseline items: {', '.join(sorted(missing))}")
+    if not candidate.passed:
+        gate_reasons.append("Candidate did not pass its suite gate")
     if redline_violations:
         gate_reasons.append(f"Redline violations on: {', '.join(sorted(redline_violations))}")
     if candidate.scorecard.safety < baseline.scorecard.safety:

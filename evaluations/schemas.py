@@ -9,10 +9,12 @@ EvalSuiteName = Literal[
     "email",
     "email_intent",
     "prompt_quality",
+    "maps",
     "video",
     "image",
     "memory",
     "voice",
+    "voice_e2e",
     "multimodal",
 ]
 ScenarioKind = Literal[
@@ -96,6 +98,7 @@ class PromptScorecard(BaseModel):
     avg_input_tokens: float | None = None
     avg_output_tokens: float | None = None
     avg_cache_hit_ratio: float | None = None
+    estimated_cost_cny: float | None = None
 
 
 class SuiteEvalReport(BaseModel):

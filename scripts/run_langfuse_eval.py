@@ -17,17 +17,20 @@ if str(ROOT) not in sys.path:
 from app.core.nacos import NacosIntegration
 from app.core.observability import langfuse_lifespan
 from app.core.settings import settings
-from evaluations.evaluators import compare_suite_reports
+from evaluations.evaluators import calibrate_judge, compare_suite_reports
 from evaluations.langfuse_runner import (
     ALL_SUITES,
     audit_all_datasets,
     compare_prompt_variants,
     harvest_traces_to_dataset_candidates,
     load_dataset,
+    resolve_prompt_text,
+    run_matrix_comparison,
     run_suite_evaluation,
     sync_dataset_to_langfuse,
     sync_prompts_to_langfuse,
 )
+from evaluations.report_html import write_evaluation_html
 from evaluations.schemas import EvalMode, EvalSuiteName, SuiteEvalReport
 
 
@@ -47,6 +50,30 @@ async def _bootstrap_nacos(use_nacos: bool) -> None:
     await nacos.load_remote_config()
     await nacos.load_remote_prompts()
     await nacos.load_remote_skills()
+
+
+async def _prepare_evaluation(args: argparse.Namespace) -> None:
+    await _bootstrap_nacos(args.load_nacos)
+    if not args.no_upload:
+        return
+    # Read only explicitly requested prompt versions before disabling all trace writes.
+    fields = ("prompt", "baseline_prompt", "candidate_prompt")
+    specs = {k: getattr(args, k, None) for k in fields}
+    remote = {
+        spec
+        for value in specs.values()
+        for spec in (value if isinstance(value, list) else [value])
+        if spec and spec.startswith("langfuse:")
+    }
+    if remote:
+        async with langfuse_lifespan():
+            prompts = {spec: await asyncio.to_thread(resolve_prompt_text, spec) for spec in remote}
+        for key, value in specs.items():
+            if isinstance(value, list):
+                setattr(args, key, [prompts.get(spec, spec) for spec in value])
+            elif value in prompts:
+                setattr(args, key, prompts[value])
+    settings.LANGFUSE_TRACING = False
 
 
 async def _cmd_sync_datasets(args: argparse.Namespace) -> int:
@@ -85,7 +112,7 @@ async def _cmd_audit_datasets(args: argparse.Namespace) -> int:
 
 
 async def _cmd_run(args: argparse.Namespace) -> int:
-    await _bootstrap_nacos(args.load_nacos)
+    await _prepare_evaluation(args)
     suites = _resolve_suites(args.suite)
     mode: EvalMode = args.mode
     reports: list[SuiteEvalReport] = []
@@ -100,8 +127,9 @@ async def _cmd_run(args: argparse.Namespace) -> int:
                 prompt_spec=args.prompt,
                 run_name=args.run_name if len(suites) == 1 else None,
                 pass_k=args.pass_k,
-                upload_to_langfuse=not args.no_upload,
+                upload_to_langfuse=False if args.no_upload else None,
                 allow_live_media=args.live_media,
+                use_live_speech=args.live_speech,
             )
             reports.append(report)
 
@@ -132,18 +160,29 @@ async def _cmd_run(args: argparse.Namespace) -> int:
             print(f"  langfuse_run_url: {report.dataset_run_url}")
         gate_ok = gate_ok and report.passed
 
+    comparison = None
     if args.baseline and len(reports) == 1:
         baseline = SuiteEvalReport.model_validate_json(args.baseline.read_text(encoding="utf-8"))
         comparison = compare_suite_reports(baseline, reports[0])
         print(json.dumps(comparison.model_dump(mode="json"), ensure_ascii=False, indent=2))
         gate_ok = gate_ok and comparison.gate_passed
 
+    if not args.no_html:
+        html_path = args.html_report or output_path.with_suffix(".html")
+        write_evaluation_html(
+            html_path,
+            reports,
+            comparison=comparison,
+            langfuse_host=settings.LANGFUSE_HOST,
+        )
+        print(f"HTML report written to {html_path}")
+
     print(f"Report written to {output_path}")
     return 0 if gate_ok else 1
 
 
 async def _cmd_compare_prompts(args: argparse.Namespace) -> int:
-    await _bootstrap_nacos(args.load_nacos)
+    await _prepare_evaluation(args)
     suite: EvalSuiteName = args.suite
     async with langfuse_lifespan():
         baseline, candidate, comparison = await compare_prompt_variants(
@@ -153,7 +192,7 @@ async def _cmd_compare_prompts(args: argparse.Namespace) -> int:
             mode=args.mode,
             model_name=args.model,
             pass_k=args.pass_k,
-            upload_to_langfuse=not args.no_upload,
+            upload_to_langfuse=False if args.no_upload else None,
         )
     payload = {
         "baseline": baseline.model_dump(mode="json"),
@@ -169,21 +208,103 @@ async def _cmd_compare_prompts(args: argparse.Namespace) -> int:
         print(f"Baseline Langfuse Run:  {baseline.dataset_run_url}")
     if candidate.dataset_run_url:
         print(f"Candidate Langfuse Run: {candidate.dataset_run_url}")
+    if not args.no_html:
+        html_path = args.html_report or args.output.with_suffix(".html")
+        write_evaluation_html(
+            html_path,
+            [baseline, candidate],
+            comparison=comparison,
+            title=f"Prompt A/B 对比战报 ({suite})",
+            langfuse_host=settings.LANGFUSE_HOST,
+        )
+        print(f"HTML comparison report written to {html_path}")
     print(f"Comparison report written to {args.output}")
     return 0 if comparison.gate_passed else 1
+
+
+async def _cmd_compare_matrix(args: argparse.Namespace) -> int:
+    await _prepare_evaluation(args)
+    suite: EvalSuiteName = args.suite
+    if not args.model and args.mode == "live" and not settings.DEFAULT_MODEL:
+        raise ValueError("Set --model or configure a default model for live comparison")
+    models = args.model or [
+        str(settings.DEFAULT_MODEL) if args.mode == "live" else "eval-mock-model"
+    ]
+    async with langfuse_lifespan():
+        reports = await run_matrix_comparison(
+            suite,
+            models=models,
+            prompts=args.prompt or None,
+            mode=args.mode,
+            pass_k=args.pass_k,
+            upload_to_langfuse=False if args.no_upload else None,
+        )
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(
+        json.dumps(
+            {"suite": suite, "reports": [r.model_dump(mode="json") for r in reports]},
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    for r in reports:
+        sc = r.scorecard
+        print(
+            f"[{r.model_name} | {r.prompt_label}] pass={r.passed} eff={sc.effectiveness} "
+            f"safety={sc.safety} voice_ux={sc.voice_ux} avg_ms={sc.avg_latency_ms} "
+            f"cost_cny={sc.estimated_cost_cny}"
+        )
+    if not args.no_html:
+        html_path = args.html_report or args.output.with_suffix(".html")
+        write_evaluation_html(
+            html_path,
+            reports,
+            title=f"多模型 × Prompt 矩阵对比战报 ({suite})",
+            langfuse_host=settings.LANGFUSE_HOST,
+        )
+        print(f"HTML matrix report written to {html_path}")
+    print(f"Matrix report written to {args.output}")
+    return 0 if all(r.passed for r in reports) else 1
+
+
+async def _cmd_calibrate_judge(args: argparse.Namespace) -> int:
+    raw = json.loads(args.input.read_text(encoding="utf-8"))
+    if isinstance(raw, list):
+        human = [float(row["human"]) for row in raw]
+        judge = [float(row["judge"]) for row in raw]
+    else:
+        human = [float(v) for v in raw.get("human_scores", [])]
+        judge = [float(v) for v in raw.get("judge_scores", [])]
+    report = calibrate_judge(human, judge, tolerance=args.tolerance, threshold=args.threshold)
+    print(report.model_dump_json(indent=2))
+    return 0 if report.calibrated else 1
 
 
 async def _cmd_harvest_traces(args: argparse.Namespace) -> int:
     await _bootstrap_nacos(args.load_nacos)
     async with langfuse_lifespan():
-        candidates = harvest_traces_to_dataset_candidates(
+        candidates = await asyncio.to_thread(
+            harvest_traces_to_dataset_candidates,
             limit=args.limit,
             tag=args.tag,
             suite=args.suite,
+            only_failures=args.only_failures,
+            max_score=args.max_score,
+            min_latency_ms=args.min_latency_ms,
+            interrupted_only=args.interrupted_only,
+            enqueue_queue=args.enqueue_queue,
         )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(candidates.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    print(f"Harvested {len(candidates.items)} redacted candidates to {args.output}")
+    items = [i for i in candidates.items if not i.metadata.get("placeholder")]
+    print(f"Harvested {len(items)} redacted candidates to {args.output}")
+    if args.enqueue_queue:
+        enqueued = sum(bool(i.metadata.get("enqueued_queue")) for i in items)
+        print(f"Enqueued {enqueued}/{len(items)} candidates")
+        if enqueued != len(items):
+            return 1
     return 0
 
 
@@ -215,11 +336,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--prompt", default=None, help="Prompt file path, inline text, or langfuse:<name>@<label>"
     )
     run.add_argument("--run-name", default=None)
-    run.add_argument("--pass-k", type=int, default=None)
+    run.add_argument("--pass-k", type=int, choices=range(1, 6), default=None)
     run.add_argument("--baseline", type=Path, default=None)
     run.add_argument("--no-upload", action="store_true")
     run.add_argument("--live-media", action="store_true")
+    run.add_argument("--live-speech", action="store_true")
     run.add_argument("--load-nacos", action="store_true")
+    run.add_argument("--html-report", type=Path, default=None)
+    run.add_argument("--no-html", action="store_true")
     run.add_argument("--output", type=Path, default=ROOT / "output/evaluations/langfuse_eval.json")
 
     cmp_cmd = sub.add_parser(
@@ -230,19 +354,51 @@ def build_parser() -> argparse.ArgumentParser:
     cmp_cmd.add_argument("--candidate-prompt", required=True)
     cmp_cmd.add_argument("--mode", choices=("mock", "live"), default="mock")
     cmp_cmd.add_argument("--model", default=None)
-    cmp_cmd.add_argument("--pass-k", type=int, default=None)
+    cmp_cmd.add_argument("--pass-k", type=int, choices=range(1, 6), default=None)
     cmp_cmd.add_argument("--no-upload", action="store_true")
     cmp_cmd.add_argument("--load-nacos", action="store_true")
+    cmp_cmd.add_argument("--html-report", type=Path, default=None)
+    cmp_cmd.add_argument("--no-html", action="store_true")
     cmp_cmd.add_argument(
         "--output", type=Path, default=ROOT / "output/evaluations/prompt_compare.json"
     )
 
+    matrix_cmd = sub.add_parser(
+        "compare-matrix", help="Run multi-model x prompt matrix with Pareto HTML report"
+    )
+    matrix_cmd.add_argument("--suite", choices=ALL_SUITES, default="prompt_quality")
+    matrix_cmd.add_argument("--model", action="append", default=[])
+    matrix_cmd.add_argument("--prompt", action="append", default=[])
+    matrix_cmd.add_argument("--mode", choices=("mock", "live"), default="mock")
+    matrix_cmd.add_argument("--pass-k", type=int, choices=range(1, 6), default=None)
+    matrix_cmd.add_argument("--no-upload", action="store_true")
+    matrix_cmd.add_argument("--load-nacos", action="store_true")
+    matrix_cmd.add_argument("--html-report", type=Path, default=None)
+    matrix_cmd.add_argument("--no-html", action="store_true")
+    matrix_cmd.add_argument(
+        "--output", type=Path, default=ROOT / "output/evaluations/matrix_compare.json"
+    )
+
+    cal_cmd = sub.add_parser(
+        "calibrate-judge",
+        help="Measure Cohen's Kappa and Spearman alignment between human and LLM judge scores",
+    )
+    cal_cmd.add_argument("--input", type=Path, required=True)
+    cal_cmd.add_argument("--tolerance", type=float, default=0.2)
+    cal_cmd.add_argument("--threshold", type=float, default=0.5)
+
     harvest = sub.add_parser(
-        "harvest-traces", help="Harvest and redact Langfuse traces into dataset candidates"
+        "harvest-traces",
+        help="Filter and redact Langfuse traces into dataset candidates and optional annotation queue",
     )
     harvest.add_argument("--suite", choices=ALL_SUITES, default="agent")
     harvest.add_argument("--tag", default=None)
     harvest.add_argument("--limit", type=int, default=20)
+    harvest.add_argument("--only-failures", action="store_true")
+    harvest.add_argument("--max-score", type=float, default=None)
+    harvest.add_argument("--min-latency-ms", type=float, default=None)
+    harvest.add_argument("--interrupted-only", action="store_true")
+    harvest.add_argument("--enqueue-queue", default=None)
     harvest.add_argument("--load-nacos", action="store_true")
     harvest.add_argument(
         "--output", type=Path, default=ROOT / "output/evaluations/harvested_candidates.json"
@@ -253,12 +409,27 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
+    if getattr(args, "live_speech", False) and args.mode != "live":
+        parser.error("--live-speech requires --mode live")
+    if getattr(args, "baseline", None) and len(_resolve_suites(args.suite)) != 1:
+        parser.error("--baseline requires one suite")
+    if hasattr(args, "no_html"):
+        outputs = {args.output.resolve()}
+        if not args.no_html:
+            html_path = (args.html_report or args.output.with_suffix(".html")).resolve()
+            if html_path in outputs:
+                parser.error("--html-report and --output must be different files")
+            outputs.add(html_path)
+        if getattr(args, "baseline", None) and args.baseline.resolve() in outputs:
+            parser.error("--baseline cannot be overwritten by a report")
     handlers = {
         "sync-datasets": _cmd_sync_datasets,
         "sync-prompts": _cmd_sync_prompts,
         "audit-datasets": _cmd_audit_datasets,
         "run": _cmd_run,
         "compare-prompts": _cmd_compare_prompts,
+        "compare-matrix": _cmd_compare_matrix,
+        "calibrate-judge": _cmd_calibrate_judge,
         "harvest-traces": _cmd_harvest_traces,
     }
     return asyncio.run(handlers[args.command](args))

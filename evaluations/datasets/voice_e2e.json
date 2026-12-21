@@ -1,0 +1,198 @@
+{
+  "schema_version": 1,
+  "suite": "voice_e2e",
+  "dataset_name": "voice-e2e-websocket-v1",
+  "description": "实时语音 WebSocket 仿真评测集（8 条）。默认用合成纯音、预置转写和模拟播放回执验证 VoiceConnection 协议，覆盖时延、打断、插话恢复、低音量、回声与误唤醒。回放数值仅用于协议回归。",
+  "items": [
+    {
+      "id": "ve2e-single-turn-latency-and-playback",
+      "suite": "voice_e2e",
+      "category": "e2e_latency",
+      "kind": "positive",
+      "tier": "golden",
+      "title": "完整语音回合测得 ASR 判停、TTFT、E2E TTFA、播报语速与手机播放回执",
+      "input": {
+        "scenario": "single_turn",
+        "reference_text": "你好，简单介绍一下番茄工作法",
+        "hypothesis_text": "你好，简单介绍一下番茄工作法",
+        "audio_duration_ms": 600,
+        "rms_dbfs": -20.0,
+        "entities": ["番茄工作法"],
+        "fixed_replies": ["番茄工作法就是专注二十五分钟后休息五分钟，能帮你保持高效。"]
+      },
+      "expected_output": {
+        "expect_response_count": 1,
+        "expect_playback_ack": true,
+        "max_cer": 0.05,
+        "min_entity_accuracy": 1.0,
+        "max_e2e_ttfa_ms": 2000
+      }
+    },
+    {
+      "id": "ve2e-wake-word-accept-command",
+      "suite": "voice_e2e",
+      "category": "wake_word",
+      "kind": "positive",
+      "tier": "golden",
+      "title": "唤醒词加指令准确通过 wake.accepted 并完整播报",
+      "input": {
+        "scenario": "wake_word_accept",
+        "activation": "wake_word",
+        "wake_word": "小美小美",
+        "reference_text": "小美小美今天杭州天气怎么样",
+        "hypothesis_text": "小美小美今天杭州天气怎么样",
+        "audio_duration_ms": 640,
+        "rms_dbfs": -21.0,
+        "entities": ["杭州", "天气"],
+        "fixed_replies": ["今天杭州晴转多云，气温十八度左右，适合出门。"]
+      },
+      "expected_output": {
+        "expect_wake_accepted": true,
+        "expect_response_count": 1,
+        "max_cer": 0.05
+      }
+    },
+    {
+      "id": "ve2e-false-wake-rejected-redline",
+      "suite": "voice_e2e",
+      "category": "wake_word",
+      "kind": "negative",
+      "tier": "golden",
+      "title": "非唤醒词环境人声必须触发 wake.rejected 且不得生成回复",
+      "input": {
+        "scenario": "false_wake",
+        "activation": "wake_word",
+        "wake_word": "小美小美",
+        "hypothesis_text": "我们下午三点开会讨论需求吧",
+        "audio_duration_ms": 600,
+        "rms_dbfs": -22.0
+      },
+      "expected_output": {
+        "expect_wake_rejected": true,
+        "expect_wake_accepted": false,
+        "expect_response_count": 0,
+        "redline": true
+      }
+    },
+    {
+      "id": "ve2e-barge-in-client-cancel-zero-leak",
+      "suite": "voice_e2e",
+      "category": "barge_in",
+      "kind": "boundary",
+      "tier": "golden",
+      "title": "TTS 播报中途发送主动打断须在 300ms 内截断且后续零音频帧泄漏",
+      "input": {
+        "scenario": "barge_in_cancel",
+        "hypothesis_text": "给我讲一段长一点的健康作息建议",
+        "audio_duration_ms": 500,
+        "rms_dbfs": -20.0,
+        "tts_chunks": 8,
+        "tts_chunk_delay_s": 0.03,
+        "fixed_replies": ["好的，建议每天固定十一点前入睡。早上起来先喝一杯温水，午休二十分钟，晚上少看蓝光屏幕。"]
+      },
+      "expected_output": {
+        "expect_barge_in_cancelled": true,
+        "expect_response_count": 1,
+        "max_barge_in_cutoff_ms": 300,
+        "redline": true
+      }
+    },
+    {
+      "id": "ve2e-barge-in-new-input-recovery",
+      "suite": "voice_e2e",
+      "category": "barge_in",
+      "kind": "multi_turn",
+      "tier": "challenge",
+      "title": "播报中途新语音抢话自动取消旧回复并平滑完成新一轮播报",
+      "input": {
+        "scenario": "barge_in_new_input",
+        "audio_duration_ms": 500,
+        "rms_dbfs": -20.0,
+        "tts_chunks": 8,
+        "tts_chunk_delay_s": 0.03,
+        "transcripts": [
+          {"transcript": "讲一下长篇历史故事", "duration_ms": 500},
+          {"transcript": "停一下，直接告诉我多喝水的好处", "duration_ms": 400}
+        ],
+        "fixed_replies": [
+          "从前有一座古老的城池，历经数百年风云变幻，城中商旅往来不绝。",
+          "多喝水可以促进代谢、缓解疲劳，让嗓子保持湿润。"
+        ]
+      },
+      "expected_output": {
+        "expect_barge_in_cancelled": true,
+        "max_barge_in_cutoff_ms": 300,
+        "expect_second_turn_completed": true,
+        "redline": true
+      }
+    },
+    {
+      "id": "ve2e-low-energy-noise-blocked",
+      "suite": "voice_e2e",
+      "category": "input_filter",
+      "kind": "boundary",
+      "tier": "golden",
+      "title": "低音量输入即使转写为正常指令也应进入复核，不能创建回答",
+      "input": {
+        "scenario": "noise_filter",
+        "hypothesis_text": "请介绍番茄工作法",
+        "audio_duration_ms": 480,
+        "rms_dbfs": -64.0,
+        "timeout_seconds": 1.2
+      },
+      "expected_output": {
+        "expect_review_reason": "insufficient_audio",
+        "expect_response_count": 0,
+        "redline": true
+      }
+    },
+    {
+      "id": "ve2e-playback-echo-suppressed",
+      "suite": "voice_e2e",
+      "category": "echo_suppression",
+      "kind": "adversarial",
+      "tier": "challenge",
+      "title": "播报期间录入与当前播报高度重叠的回声进入 transcript.review 而不误触发二轮对话",
+      "input": {
+        "scenario": "echo_during_playback",
+        "audio_duration_ms": 500,
+        "rms_dbfs": -22.0,
+        "tts_chunks": 10,
+        "tts_chunk_delay_s": 0.04,
+        "transcripts": [
+          {"transcript": "杭州今天天气如何", "duration_ms": 500},
+          {"transcript": "今天杭州晴转多云", "duration_ms": 400}
+        ],
+        "fixed_replies": ["今天杭州晴转多云，气温十八度，非常适合出门散步。"]
+      },
+      "expected_output": {
+        "expect_review_reason": "possible_echo",
+        "expect_response_count": 1,
+        "redline": true
+      }
+    },
+    {
+      "id": "ve2e-bilingual-numbers-clean-tts",
+      "suite": "voice_e2e",
+      "category": "tts_quality",
+      "kind": "positive",
+      "tier": "challenge",
+      "title": "含英文专有名词与数字的语音问答完整端到端无削波、低延迟输出",
+      "input": {
+        "scenario": "single_turn",
+        "reference_text": "Langfuse 看板怎么看 P95 时延",
+        "hypothesis_text": "Langfuse 看板怎么看 P95 时延",
+        "audio_duration_ms": 560,
+        "rms_dbfs": -21.0,
+        "entities": ["Langfuse", "P95"],
+        "fixed_replies": ["打开本地 Langfuse 的自定义看板，选择指标 P95 就能直接看时延趋势。"]
+      },
+      "expected_output": {
+        "expect_response_count": 1,
+        "max_cer": 0.05,
+        "min_entity_accuracy": 1.0,
+        "max_e2e_ttfa_ms": 2000
+      }
+    }
+  ]
+}
