@@ -64,7 +64,9 @@ def amap_client(amap_settings, monkeypatch):
 
     @asynccontextmanager
     async def connect(_self):
-        yield client
+        # The MCP session exits through a task group, which can wrap escaped exceptions.
+        async with asyncio.TaskGroup():
+            yield client
 
     monkeypatch.setattr(AmapMcpService, "connect", connect)
     return client
@@ -362,6 +364,65 @@ async def test_amap_tool_failure_returns_controlled_error(amap_client):
     assert response.response_metadata["map_status"] == "unavailable"
     assert "provider error" not in response.content
     assert model.ainvoke.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["error", "exception", "cancel"])
+async def test_failed_parallel_lookup_drains_siblings_before_return(amap_client, failure):
+    waiting = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def query(name, args):
+        if args["city"] == "杭州":
+            waiting.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+        await waiting.wait()
+        if failure == "exception":
+            raise ConnectionError()
+        if failure == "cancel":
+            await asyncio.Event().wait()
+        return CallToolResult(content=[], is_error=True)
+
+    amap_client.call_tool.side_effect = query
+    model = _model(
+        AIMessage(content="", tool_calls=[{"name": "load_amap_maps", "args": {}, "id": "load"}]),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "maps_weather", "args": {"city": city}, "id": city}
+                for city in ("杭州", "宁波")
+            ],
+        ),
+    )
+    async with asyncio.timeout(2):
+        task = asyncio.create_task(answer_chat(model, [HumanMessage(content="比较天气")], CONFIG))
+        await waiting.wait()
+        if failure == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            response = await task
+            assert response.response_metadata["map_status"] == "unavailable"
+        assert stopped.is_set()
+
+
+@pytest.mark.asyncio
+async def test_empty_map_summary_is_not_a_success(amap_client):
+    model = _model(
+        AIMessage(content="", tool_calls=[{"name": "load_amap_maps", "args": {}, "id": "load"}]),
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "maps_weather", "args": {"city": "杭州"}, "id": "weather"}],
+        ),
+        AIMessage(content="   "),
+    )
+    response = await answer_chat(model, [HumanMessage(content="杭州天气")], CONFIG)
+    assert response.response_metadata["map_status"] == "unavailable"
+    assert response.text.strip()
 
 
 @pytest.mark.asyncio

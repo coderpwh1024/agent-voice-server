@@ -204,6 +204,7 @@ class ExecutionTrace:
             "draft",
             "clarification",
             "clarification_required",
+            "location_required",
             "selection_required",
             "invalid_time",
             "missing",

@@ -196,3 +196,20 @@ async def test_main_model_cancellation_propagates(monkeypatch):
         with pytest.raises(asyncio.CancelledError):
             await invocation
     assert stopped.is_set()
+
+
+@pytest.mark.asyncio
+async def test_chat_prompt_enforces_plain_voice_output_and_map_poi_distance_routing(monkeypatch):
+    monkeypatch.setattr(settings, "AMAP_MCP_ENABLED", True)
+    monkeypatch.setattr(settings, "VIDEO_SKILL_ENABLED", False)
+    model = chat_model(AIMessage(content="好的。"))
+    await answer_chat(model, [HumanMessage(content="你好")], CONFIG)
+    sent_prompt = model.ainvoke.await_args.args[0]
+    rules = "\n".join(
+        message.content for message in sent_prompt if isinstance(message, SystemMessage)
+    )
+    assert "自然纯文本" in rules
+    assert "不依赖联网搜索" in rules
+    assert "专用工具已返回的数据可据实回答" in rules
+    assert "仅回忆去过或住过的地方时不查地图" in rules
+    assert "maps_distance" in rules

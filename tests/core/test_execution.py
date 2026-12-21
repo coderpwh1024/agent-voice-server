@@ -122,6 +122,7 @@ async def test_cancellation_after_submission_keeps_the_known_video_result():
         ({"email_status": "scheduled"}, "succeeded"),
         ({"email_status": "unknown"}, "unknown"),
         ({"map_status": "partial"}, "warning"),
+        ({"map_status": "location_required"}, "waiting_input"),
     ],
 )
 async def test_business_outcomes_remain_distinct(metadata, expected):
