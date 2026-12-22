@@ -27,6 +27,7 @@ from app.repositories.voice import VoiceRepository
 from app.schemas.location import DeviceLocation
 from app.services.agent_runner import thread_guard
 from app.services.auth import authorize_thread, bind_user
+from app.services.chat import RESERVED_CONFIGURABLE_KEYS
 from app.services.location import device_location_events, needs_device_location
 from app.services.messages import ensure_model_available
 
@@ -34,19 +35,6 @@ logger = logging.getLogger(__name__)
 
 
 router = APIRouter(prefix="/agui")
-
-
-RESERVED_CONFIGURABLE_KEYS = {
-    "thread_id",
-    "checkpoint_id",
-    "checkpoint_ns",
-    "authenticated_user_id",
-    "execution_run_id",
-    "execution_response_id",
-    "local_memory",
-    "device_location",
-    "memory_mode",
-}
 
 
 def _base_config(input_data: RunAgentInput, agent_id: str) -> RunnableConfig:
@@ -82,7 +70,7 @@ def _base_config(input_data: RunAgentInput, agent_id: str) -> RunnableConfig:
             agent_id=agent_id,
             channel="agui",
             trace_name=f"agui.{agent_id}",
-            extra={"execution_run_id": input_data.run_id},
+            extra={"execution_run_id": input_data.run_id, "model_purpose": "chat"},
         ),
         callbacks=langfuse_callbacks(),
     )

@@ -6,7 +6,7 @@ import logging
 import time
 from collections import OrderedDict
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -67,6 +67,8 @@ from app.services.voice.wake_word import WakeMatch, match_wake_prefix
 
 logger = logging.getLogger(__name__)
 
+type VoiceInputSource = Literal["ws_text", "ws_asr", "ws_approval", "ws_memory_confirmation"]
+
 
 class VoiceConnection:
     def __init__(
@@ -93,7 +95,9 @@ class VoiceConnection:
         self.closed = asyncio.Event()
         self.outgoing: asyncio.PriorityQueue = asyncio.PriorityQueue(settings.VOICE_QUEUE_SIZE)
         self.audio_in: asyncio.Queue[bytes | None] = asyncio.Queue(settings.VOICE_QUEUE_SIZE)
-        self.inputs: asyncio.Queue = asyncio.Queue(2)
+        self.inputs: asyncio.Queue[tuple[VoiceTurn, dict | None, VoiceInputSource]] = asyncio.Queue(
+            2
+        )
         self.sequence = 0
         self.audio_sequence = 0
         self.input_sequence = -1
@@ -311,6 +315,7 @@ class VoiceConnection:
         input_id: str,
         resume: dict | None = None,
         *,
+        source: VoiceInputSource = "ws_text",
         confirmation: dict | None = None,
         wake_greeting: bool = False,
         device_location: DeviceLocation | None = None,
@@ -363,7 +368,7 @@ class VoiceConnection:
         if wake_greeting:
             self.wake_greeting_response_id = turn.response_id
         self.inputs.put_nowait(
-            (turn, {"memory_confirmation": confirmation} if confirmation else resume)
+            (turn, {"memory_confirmation": confirmation} if confirmation else resume, source)
         )
         self.activity = time.monotonic()
         await self.emit(
@@ -502,13 +507,17 @@ class VoiceConnection:
                         await self.emit("error", code="stale_approval", recoverable=True)
                     else:
                         await self.submit(
-                            "[用户提交业务确认]", event.event_id, {event.interrupt_id: event.value}
+                            "[用户提交业务确认]",
+                            event.event_id,
+                            {event.interrupt_id: event.value},
+                            source="ws_approval",
                         )
                         self.pending.pop(event.interrupt_id, None)
                 case MemoryConfirmationInput():
                     await self.submit(
                         "确认记忆操作" if event.approved else "取消记忆操作",
                         event.event_id,
+                        source="ws_memory_confirmation",
                         confirmation={
                             "confirmation_id": event.confirmation_id,
                             "approved": event.approved,
@@ -776,6 +785,7 @@ class VoiceConnection:
                             await self.submit(
                                 "" if is_non_actionable_voice_text(confirmed) else confirmed,
                                 input_id,
+                                source="ws_asr",
                                 wake_greeting=True,
                                 trace_id=turn_trace_id,
                                 speech_stopped_at=speech_stopped_at,
@@ -785,6 +795,7 @@ class VoiceConnection:
                             await self.submit(
                                 confirmed,
                                 input_id,
+                                source="ws_asr",
                                 request_location=True,
                                 trace_id=turn_trace_id,
                                 speech_stopped_at=speech_stopped_at,
@@ -994,6 +1005,7 @@ class VoiceConnection:
         turn: VoiceTurn,
         resume: dict | None,
         text_queue: asyncio.Queue[str | None],
+        source: VoiceInputSource = "ws_text",
     ) -> None:
         from app.services.chat import build_run_input
 
@@ -1053,6 +1065,7 @@ class VoiceConnection:
                     auto_resume=False,
                     authenticated_user_id=self.authenticated_user_id,
                     channel="voice",
+                    model_purpose="ws_asr" if source == "ws_asr" else "ws_text",
                     trace_id=self.turn_traces.get(turn.response_id),
                 )
                 build_ms = int((time.monotonic() - build_started) * 1000)
@@ -1062,8 +1075,10 @@ class VoiceConnection:
                     )
                 turn.run_id = str(run_id)
                 register_run_trace(turn.run_id, self.turn_traces.get(turn.response_id))
-                kwargs["config"].setdefault("metadata", {})["execution_response_id"] = (
-                    turn.response_id
+                # A conversation socket can carry ASR, typed input and explicit confirmations.
+                kwargs["config"].setdefault("metadata", {}).update(
+                    execution_response_id=turn.response_id,
+                    input_source=source,
                 )
                 if resume is not None and "memory_confirmation" in resume:
                     kwargs["config"]["configurable"]["memory_confirmation"] = resume[
@@ -1231,7 +1246,9 @@ class VoiceConnection:
                 tts_task.cancel()
             self._detach_cleanup_task(tts_task)
 
-    async def execute(self, turn: VoiceTurn, resume: dict | None) -> None:
+    async def execute(
+        self, turn: VoiceTurn, resume: dict | None, source: VoiceInputSource = "ws_text"
+    ) -> None:
         if turn.response_id in self.invalid:
             await self._emit_done(turn)
             return
@@ -1257,11 +1274,12 @@ class VoiceConnection:
                 "turn_id": turn.turn_id,
                 "response_id": turn.response_id,
                 "agent_id": self.session.agent_id,
+                "input_source": source,
             },
         ) as turn_obs:
             tts_task = asyncio.create_task(self.speak(turn, queue))
             self.tts_task = tts_task
-            self.agent_task = asyncio.create_task(self.generate(turn, resume, queue))
+            self.agent_task = asyncio.create_task(self.generate(turn, resume, queue, source))
             try:
                 try:
                     await asyncio.shield(self.agent_task)
@@ -1325,8 +1343,8 @@ class VoiceConnection:
 
     async def worker(self) -> None:
         while not self.closed.is_set():
-            turn, resume = await self.inputs.get()
-            await self.execute(turn, resume)
+            turn, resume, source = await self.inputs.get()
+            await self.execute(turn, resume, source)
 
     async def timer(self) -> None:
         while True:

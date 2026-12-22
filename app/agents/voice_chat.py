@@ -26,6 +26,7 @@ from app.services.execution import ExecutionTrace, progress
 from app.services.memory.archive_recall import ArchiveRecallScope, archive_recall_scope
 from app.services.memory.layered_store import LayeredMemoryService, layered_memory_scope
 from app.services.memory.reflection import get_reflection_service
+from app.services.messages import model_catalog
 from app.services.skills.image_voice import ImageVoiceSession
 from app.services.skills.video_chat import VideoSkillSession
 
@@ -141,17 +142,26 @@ async def _voice_chat(
     video_dialogue = previous.get("video_dialogue") if previous else None
     image_dialogue = previous.get("image_dialogue") if previous else None
     store = get_store()
-    model_name = configurable.get("model", settings.DEFAULT_MODEL)
+    purpose = config.get("metadata", {}).get("model_purpose")
+    if purpose not in ("ws_text", "ws_asr"):
+        purpose = "chat"
+    # A gateway switch while streaming must not pass a gateway model to direct reflection.
+    gateway_enabled_at_selection = settings.LLM_GATEWAY.enabled
+    model_name = configurable.get("model")
+    if model_name is None:
+        model_name, _ = model_catalog(settings, purpose)
+        if model_name is None:
+            raise ValueError("No approved default model for this purpose")
+        configurable["model"] = model_name
     thinking = configurable.get(
         "voice_enable_thinking",
         configurable.get("enable_thinking", settings.CHAT_LLM_ENABLE_THINKING),
     )
-    model = get_model(
-        model_name,
-        enable_thinking=thinking
-        if isinstance(thinking, bool)
-        else settings.CHAT_LLM_ENABLE_THINKING,
-    )
+    thinking = thinking if isinstance(thinking, bool) else settings.CHAT_LLM_ENABLE_THINKING
+    if purpose != "chat":
+        model = get_model(model_name, enable_thinking=thinking, purpose=purpose)
+    else:
+        model = get_model(model_name, enable_thinking=thinking)
     if user_messages:
         human = next(
             message for message in reversed(new_messages) if isinstance(message, HumanMessage)
@@ -359,8 +369,9 @@ async def _voice_chat(
                 "thread_id": thread_id,
                 "messages": messages + [response],
                 "store": store,
-                "model_name": str(model_name),
             }
+            if not gateway_enabled_at_selection:
+                schedule_kwargs["model_name"] = str(model_name)
             if parent_trace_id := current_langfuse_trace_id():
                 schedule_kwargs["parent_trace_id"] = parent_trace_id
             reflection.schedule(**schedule_kwargs)

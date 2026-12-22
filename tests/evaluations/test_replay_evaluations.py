@@ -30,6 +30,10 @@ async def test_map_replay_is_independent_of_nacos_and_does_not_expose_coordinate
     assert settings.AMAP_MAPS_API_KEY is None
     with pytest.raises(ValueError, match="chat model"):
         await run_maps_item(item, mode="live", model=None)
+    answer = AsyncMock(return_value=AIMessage(content="测试"))
+    monkeypatch.setattr("evaluations.maps_eval.answer_chat", answer)
+    await run_maps_item(item, mode="live", model=Mock(), model_name="eval-map-model")
+    assert answer.await_args.args[2]["configurable"]["model"] == "eval-map-model"
 
 
 @pytest.mark.asyncio
@@ -111,9 +115,15 @@ async def test_voice_live_chat_uses_model_and_override_with_replayed_speech(monk
     chat = AsyncMock(side_effect=answer)
     monkeypatch.setattr(voice_e2e, "answer_chat", chat)
     output, _, passed, _ = await voice_e2e.run_voice_e2e_item(
-        item, mode="live", model=Mock(), chat_system_override="test override"
+        item,
+        mode="live",
+        model=Mock(),
+        model_name="eval-voice-model",
+        chat_system_override="test override",
     )
     chat.assert_awaited_once()
+    assert chat.await_args.args[2]["configurable"]["model"] == "eval-voice-model"
+    assert chat.await_args.args[2]["metadata"]["model_purpose"] == "eval_target"
     assert passed and output["spoken_text"] == "来自模拟模型的回答。"
     assert output["speech_provider"] == "replay"
     assert settings.AMAP_MCP_ENABLED and settings.DASHSCOPE_ENABLE_SEARCH

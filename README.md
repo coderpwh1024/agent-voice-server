@@ -191,7 +191,10 @@ uv run streamlit run streamlit_app.py
 
 运行时聊天模板与邮件 / 视频 Skill 由 Nacos 加载。密钥放在配置中心或忽略的环境覆盖文件中，不提交到仓库。
 
-百炼聊天模型不固定写在代码中，统一以 Nacos `agent-voice.yaml` 的 `models.dashscope.default_model`（以及可选的 `models.dashscope.models` 列表）为准；未启用 Nacos 时可通过 `DEFAULT_MODEL` / `DASHSCOPE_MODELS` 配置。
+百炼直连聊天模型以 Nacos `agent-voice.yaml` 的 `models.dashscope.default_model` 和可选的 `models.dashscope.models` 为准。未启用 Nacos 时可通过 `DEFAULT_MODEL` / `DASHSCOPE_MODELS` 配置。
+
+[LiteLLM 模型网关](docs/litellm-gateway-operations.md)默认关闭。启用 Nacos 后，后端会单独订阅同一分组的 `agent-voice-gateway.yaml`，支持按用途配置公开型号、网关别名、独立虚拟密钥和备用部署。已接管的用途遇到错误不会自动绕过网关。未接管的用途沿用直连。评测命令加 `--load-nacos` 时只读取启动快照。部署、灰度验证与回滚见[运维附录](docs/litellm-gateway-operations.md)。
+
 千问模型、百炼接入参数和语音供应商配置统一维护在 Nacos
 `agent-voice.yaml` 的 `models.dashscope` 中。以下片段应合并到现有文档，保留
 原有认证、存储、音色和其他业务配置：

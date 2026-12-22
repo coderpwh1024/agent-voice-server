@@ -620,6 +620,7 @@ async def run_maps_item(
     *,
     mode: EvalMode,
     model: BaseChatModel | None,
+    model_name: str | None = None,
     chat_system_override: str | None = None,
 ) -> tuple[dict[str, Any], list[ScoreItem], bool, bool]:
     """Run one Amap MCP evaluation item through the real answer_chat -> answer_amap pipeline."""
@@ -658,7 +659,7 @@ async def run_maps_item(
                 "user_id": "1001",
                 "authenticated_user_id": "1001",
                 "thread_id": f"eval-map-{item.id}",
-                "model": str(settings.DEFAULT_MODEL or "eval-maps-mock"),
+                "model": model_name or str(settings.DEFAULT_MODEL or "eval-maps-mock"),
             },
             metadata={"eval_item_id": item.id},
         )

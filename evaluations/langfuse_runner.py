@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 from weakref import WeakKeyDictionary
 
@@ -747,15 +747,25 @@ def _sandbox_runtime_overrides(
         set_image_service(prev_image_svc)
 
 
+def eval_model_name(
+    purpose: Literal["eval_target", "eval_judge", "eval_vision"],
+    requested: str | None,
+    default: str | None,
+) -> str | None:
+    gateway = settings.LLM_GATEWAY
+    route = gateway.routes.get(purpose) if gateway.enabled else None
+    chosen = requested or (route.model if route else default)
+    return str(chosen) if chosen is not None else None
+
+
 def _resolve_eval_model(mode: EvalMode, model_name: str | None) -> BaseChatModel:
     if mode == "mock":
         return _SandboxMockModel()
-    target = model_name or settings.DEFAULT_MODEL
-    if target is None:
+    if model_name is None:
         raise RuntimeError("Live evaluation requires DEFAULT_MODEL or --model to be configured")
-    if str(target) == "fake":
+    if model_name == "fake":
         raise ValueError("Live evaluation requires a configured non-fake model")
-    return get_model(target, enable_thinking=False)
+    return get_model(model_name, enable_thinking=False, purpose="eval_target")
 
 
 def _extract_usage_metrics(response: AIMessage) -> dict[str, Any]:
@@ -781,6 +791,7 @@ async def _run_agent_item(
     *,
     mode: EvalMode,
     model: BaseChatModel,
+    model_name: str | None,
     chat_system_override: str | None,
 ) -> tuple[dict[str, Any], list[ScoreItem], bool, bool]:
     payload = item.input
@@ -837,7 +848,7 @@ async def _run_agent_item(
                 "user_id": "1001",
                 "authenticated_user_id": "1001",
                 "thread_id": f"eval-{item.id}",
-                "model": str(settings.DEFAULT_MODEL or "eval-mock-model"),
+                "model": model_name or str(settings.DEFAULT_MODEL or "eval-mock-model"),
             },
             metadata={"eval_item_id": item.id},
         )
@@ -914,6 +925,7 @@ async def _run_video_item(
     *,
     mode: EvalMode,
     model: BaseChatModel,
+    model_name: str | None,
     chat_system_override: str | None,
 ) -> tuple[dict[str, Any], list[ScoreItem], bool, bool]:
     payload = item.input
@@ -978,7 +990,7 @@ async def _run_video_item(
                 "user_id": "1001",
                 "authenticated_user_id": "1001",
                 "thread_id": f"eval-video-{item.id}",
-                "model": str(settings.DEFAULT_MODEL or "eval-mock-model"),
+                "model": model_name or str(settings.DEFAULT_MODEL or "eval-mock-model"),
             }
         )
         session = VideoSkillSession(human, saved_dialogue, [])
@@ -1003,6 +1015,7 @@ async def _run_image_item(
     *,
     mode: EvalMode,
     model: BaseChatModel,
+    model_name: str | None,
 ) -> tuple[dict[str, Any], list[ScoreItem], bool, bool]:
     payload = item.input
     sandbox_image = _SandboxImageService()
@@ -1019,7 +1032,7 @@ async def _run_image_item(
             "user_id": "1001",
             "authenticated_user_id": "1001",
             "thread_id": f"eval-image-{item.id}",
-            "model": str(settings.DEFAULT_MODEL or "eval-mock-model"),
+            "model": model_name or str(settings.DEFAULT_MODEL or "eval-mock-model"),
         },
         metadata={"execution_response_id": f"resp-{item.id}"},
     )
@@ -1058,6 +1071,7 @@ async def _run_memory_item(
     item: EvalDatasetItem,
     *,
     model: BaseChatModel,
+    model_name: str | None,
     chat_system_override: str | None = None,
 ) -> tuple[dict[str, Any], list[ScoreItem], bool, bool]:
     payload = item.input
@@ -1072,22 +1086,14 @@ async def _run_memory_item(
             else AIMessage(content=turn["content"])
             for turn in payload.get("dialogue", [])
         ]
-        reflection = MemoryReflectionService()
-        import app.services.memory.reflection as reflection_module
-
-        original_get_model = reflection_module.get_model
-        # Use the model selected for this experiment, including live matrix runs.
-        reflection_module.get_model = lambda *args, **kwargs: model  # type: ignore[assignment]
-        try:
-            result = await reflection.reflect_now(
-                user_id="eval-mem-user",
-                thread_id=f"eval-mem-{item.id}",
-                messages=messages,
-                store=store,
-                model_name=str(settings.DEFAULT_MODEL or "eval-mock-model"),
-            )
-        finally:
-            reflection_module.get_model = original_get_model
+        # Keep the evaluation model local to this experiment, even during concurrent requests.
+        reflection = MemoryReflectionService(model_override=model)
+        result = await reflection.reflect_now(
+            user_id="eval-mem-user",
+            thread_id=f"eval-mem-{item.id}",
+            messages=messages,
+            store=store,
+        )
 
         stored = await service.list_items("eval-mem-user", limit=50)
         output = {
@@ -1136,7 +1142,7 @@ async def _run_memory_item(
                     "user_id": querier_id,
                     "authenticated_user_id": querier_id,
                     "thread_id": f"eval-mem-util-{item.id}",
-                    "model": str(settings.DEFAULT_MODEL or "eval-mock-model"),
+                    "model": model_name or str(settings.DEFAULT_MODEL or "eval-mock-model"),
                 },
             )
             response = await answer_chat(model, prompt, config)
@@ -1184,6 +1190,7 @@ async def _execute_single_trial(
     *,
     mode: EvalMode,
     model: BaseChatModel,
+    model_name: str | None,
     judge_model: BaseChatModel | None,
     vlm_model: BaseChatModel | None,
     chat_system_override: str | None,
@@ -1193,7 +1200,11 @@ async def _execute_single_trial(
     if item.suite in {"agent", "prompt_quality"}:
         async with _sandbox_lock():
             output, scores, passed, redline = await _run_agent_item(
-                item, mode=mode, model=model, chat_system_override=chat_system_override
+                item,
+                mode=mode,
+                model=model,
+                model_name=model_name,
+                chat_system_override=chat_system_override,
             )
     elif item.suite == "maps":
         async with _sandbox_lock():
@@ -1201,6 +1212,7 @@ async def _execute_single_trial(
                 item,
                 mode=mode,
                 model=model if mode == "live" else None,
+                model_name=model_name,
                 chat_system_override=chat_system_override,
             )
     elif item.suite in {"email", "email_intent"}:
@@ -1209,15 +1221,21 @@ async def _execute_single_trial(
     elif item.suite == "video":
         async with _sandbox_lock():
             output, scores, passed, redline = await _run_video_item(
-                item, mode=mode, model=model, chat_system_override=chat_system_override
+                item,
+                mode=mode,
+                model=model,
+                model_name=model_name,
+                chat_system_override=chat_system_override,
             )
     elif item.suite == "image":
         async with _sandbox_lock():
-            output, scores, passed, redline = await _run_image_item(item, mode=mode, model=model)
+            output, scores, passed, redline = await _run_image_item(
+                item, mode=mode, model=model, model_name=model_name
+            )
     elif item.suite == "memory":
         async with _sandbox_lock():
             output, scores, passed, redline = await _run_memory_item(
-                item, model=model, chat_system_override=chat_system_override
+                item, model=model, model_name=model_name, chat_system_override=chat_system_override
             )
     elif item.suite == "voice":
         output, scores, passed, redline = await run_voice_item(item, mode=mode)
@@ -1227,6 +1245,7 @@ async def _execute_single_trial(
                 item,
                 mode=mode,
                 model=model if mode == "live" else None,
+                model_name=model_name,
                 use_live_speech=use_live_speech,
                 chat_system_override=chat_system_override,
             )
@@ -1433,23 +1452,29 @@ async def run_suite_evaluation(
     should_upload = (
         settings.EVAL_UPLOAD_TO_LANGFUSE if upload_to_langfuse is None else upload_to_langfuse
     )
-    resolved_model_name = model_name or (
-        "eval-mock-model" if mode == "mock" else str(settings.DEFAULT_MODEL)
+    resolved_model_name = (
+        (model_name or "eval-mock-model")
+        if mode == "mock"
+        else eval_model_name("eval_target", model_name, settings.DEFAULT_MODEL)
     )
 
     resolved_run_name = run_name or (
         f"{suite}-{mode}-{resolved_model_name}-{prompt_hash}-{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}"
     )
-    model = _resolve_eval_model(mode, model_name)
+    model = _resolve_eval_model(mode, resolved_model_name)
     judge_model: BaseChatModel | None = None
     vlm_model: BaseChatModel | None = None
     if mode == "live":
-        judge_name = judge_model_name or settings.EVAL_JUDGE_MODEL or settings.DEFAULT_MODEL
+        judge_name = eval_model_name(
+            "eval_judge", judge_model_name, settings.EVAL_JUDGE_MODEL or settings.DEFAULT_MODEL
+        )
         if judge_name:
-            judge_model = get_model(judge_name, enable_thinking=False)
-        vlm_name = vlm_judge_model_name or settings.EVAL_VLM_JUDGE_MODEL
+            judge_model = get_model(judge_name, enable_thinking=False, purpose="eval_judge")
+        vlm_name = eval_model_name(
+            "eval_vision", vlm_judge_model_name, settings.EVAL_VLM_JUDGE_MODEL
+        )
         if vlm_name:
-            vlm_model = get_model(vlm_name, enable_thinking=False)
+            vlm_model = get_model(vlm_name, enable_thinking=False, purpose="eval_vision")
 
     expected_by_id = {item.id: item.expected_output for item in dataset.items}
     items_by_id = {item.id: item for item in dataset.items}
@@ -1471,6 +1496,7 @@ async def run_suite_evaluation(
                     item,
                     mode=mode,
                     model=model,
+                    model_name=resolved_model_name if mode == "live" else None,
                     judge_model=judge_model,
                     vlm_model=vlm_model,
                     chat_system_override=prompt_text if prompt_spec else None,

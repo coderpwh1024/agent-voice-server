@@ -22,6 +22,7 @@ def test_invoke(test_client, mock_agent) -> None:
     assert response.status_code == 200
 
     mock_agent.ainvoke.assert_awaited_once()
+    assert mock_agent.ainvoke.await_args.kwargs["config"]["metadata"]["model_purpose"] == "chat"
     input_message = mock_agent.ainvoke.await_args.kwargs["input"]["messages"][0]
     assert input_message.content == QUESTION
 
@@ -155,6 +156,15 @@ def test_invoke_custom_agent_config(test_client, mock_agent) -> None:
         "/invoke", json={"message": QUESTION, "agent_config": INVALID_CONFIG}
     )
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("key", ["model_purpose", "input_source", "voice_enable_thinking"])
+def test_invoke_rejects_client_routing_fields(test_client, mock_agent, key: str) -> None:
+    response = test_client.post(
+        "/invoke", json={"message": "test", "agent_config": {key: "ws_asr"}}
+    )
+    assert response.status_code == 422
+    mock_agent.ainvoke.assert_not_awaited()
 
 
 def test_invoke_interrupt(test_client, mock_agent) -> None:

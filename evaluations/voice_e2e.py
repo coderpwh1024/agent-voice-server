@@ -262,6 +262,7 @@ class _ReplaySpeechProvider:
 def _build_eval_agent(
     model: BaseChatModel | None,
     *,
+    model_name: str | None = None,
     fixed_replies: list[str] | None = None,
     chat_system_override: str | None = None,
 ) -> Any:
@@ -305,7 +306,18 @@ def _build_eval_agent(
                     limit=VOICE_CHAT_MESSAGE_LIMIT,
                     stride=VOICE_CHAT_WINDOW_STRIDE,
                 )
-                response = await answer_chat(model, prompt, config)
+                # The evaluation target is independent of production WS model permissions.
+                target_config = config.copy()
+                target_config["metadata"] = {
+                    **config.get("metadata", {}),
+                    "model_purpose": "eval_target",
+                }
+                if model_name is not None:
+                    target_config["configurable"] = {
+                        **config.get("configurable", {}),
+                        "model": model_name,
+                    }
+                response = await answer_chat(model, prompt, target_config)
         return entrypoint.final(
             value={"messages": [response]}, save={"messages": messages + [response]}
         )
@@ -318,6 +330,7 @@ async def run_voice_e2e_item(
     *,
     mode: EvalMode = "mock",
     model: BaseChatModel | None = None,
+    model_name: str | None = None,
     use_live_speech: bool = False,
     chat_system_override: str | None = None,
 ) -> tuple[dict[str, Any], list[ScoreItem], bool, bool]:
@@ -371,7 +384,6 @@ async def run_voice_e2e_item(
         user_id="eval-voice-user",
         thread_id=f"eval-voice-{item.id}",
         agent_id="voice-chat",
-        model=settings.DEFAULT_MODEL if mode == "live" else None,
         voice=voice_options(settings)[0].id if use_live_speech else "Cherry",
         input_mode="conversation",
         turn_detection="manual",
@@ -394,6 +406,7 @@ async def run_voice_e2e_item(
 
     agent = _build_eval_agent(
         model if mode == "live" else None,
+        model_name=(model_name or settings.DEFAULT_MODEL) if mode == "live" else None,
         fixed_replies=payload.get("fixed_replies"),
         chat_system_override=chat_system_override,
     )

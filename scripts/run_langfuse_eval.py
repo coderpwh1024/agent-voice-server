@@ -22,6 +22,7 @@ from evaluations.langfuse_runner import (
     ALL_SUITES,
     audit_all_datasets,
     compare_prompt_variants,
+    eval_model_name,
     harvest_traces_to_dataset_candidates,
     load_dataset,
     resolve_prompt_text,
@@ -47,9 +48,11 @@ async def _bootstrap_nacos(use_nacos: bool) -> None:
     if not use_nacos or not settings.NACOS_ENABLED:
         return
     nacos = NacosIntegration(settings)
-    await nacos.load_remote_config()
-    await nacos.load_remote_prompts()
-    await nacos.load_remote_skills()
+    try:
+        await nacos.load_remote_config()
+        await nacos.load_gateway_config(watch=False)
+    finally:
+        await nacos.shutdown()
 
 
 async def _prepare_evaluation(args: argparse.Namespace) -> None:
@@ -225,11 +228,10 @@ async def _cmd_compare_prompts(args: argparse.Namespace) -> int:
 async def _cmd_compare_matrix(args: argparse.Namespace) -> int:
     await _prepare_evaluation(args)
     suite: EvalSuiteName = args.suite
-    if not args.model and args.mode == "live" and not settings.DEFAULT_MODEL:
+    default_model = eval_model_name("eval_target", None, settings.DEFAULT_MODEL)
+    if not args.model and args.mode == "live" and not default_model:
         raise ValueError("Set --model or configure a default model for live comparison")
-    models = args.model or [
-        str(settings.DEFAULT_MODEL) if args.mode == "live" else "eval-mock-model"
-    ]
+    models = args.model or [str(default_model) if args.mode == "live" else "eval-mock-model"]
     async with langfuse_lifespan():
         reports = await run_matrix_comparison(
             suite,

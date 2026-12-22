@@ -822,16 +822,56 @@ async def test_cancelled_queued_turn_never_runs_or_synthesizes():
     connection.generate = AsyncMock()
     connection.speak = AsyncMock()
     await connection.submit("我现在在哪里？", "queued", request_location=True)
-    turn, resume = connection.inputs.get_nowait()
+    turn, resume, source = connection.inputs.get_nowait()
     pending = connection.location_requests[turn.response_id]
     await connection.cancel_response(turn.response_id, "client")
-    await connection.execute(turn, resume)
+    await connection.execute(turn, resume, source)
     connection.generate.assert_not_awaited()
     connection.speak.assert_not_awaited()
     saved = repo.records[turn.turn_id]
     assert saved.status == saved.audio_status == saved.execution_status == "cancelled"
     assert pending.cancelled()
     assert not connection.location_requests
+
+
+@pytest.fixture
+def turn_sources(monkeypatch):
+    import app.api.voice_connection as voice
+
+    sources = []
+    original = voice.graph_events
+
+    async def observe(agent, kwargs, *args, **options):
+        metadata = kwargs["config"]["metadata"]
+        sources.append((metadata["input_source"], metadata["model_purpose"]))
+        async for item in original(agent, kwargs, *args, **options):
+            yield item
+
+    monkeypatch.setattr(voice, "graph_events", observe)
+    return sources
+
+
+def test_conversation_routes_by_actual_input_on_each_turn(voice_env, turn_sources):
+    client, _, _, headers = voice_env
+    auth = headers()
+    session = create(client, auth)
+    with connect(client, session, auth) as ws:
+        ready = configure(ws)
+        event(ws, "input.text", text="键盘输入", event_id="ws_asr")
+        read_until(ws, "response.done")
+        ws.send_bytes(
+            encode_audio(b"\0\0" * 320, ready["connection_id"], str(ZERO_UUID), 0, 0, kind=1)
+        )
+        read_until(ws, "response.done")
+        event(ws, "memory.confirm", confirmation_id="a" * 64, approved=True)
+        read_until(ws, "response.done")
+        event(ws, "session.close")
+        read_until(ws, "session.closed")
+    assert turn_sources == [
+        ("ws_text", "ws_text"),
+        ("ws_asr", "ws_asr"),
+        ("ws_memory_confirmation", "ws_text"),
+    ]
 
 
 def test_voice_roundtrip_streams_and_persists(voice_env):
@@ -1881,7 +1921,7 @@ def test_reconnect_deduplicates_text_and_rejects_second_socket(voice_env, input_
 
 
 @pytest.mark.parametrize("input_mode", ["conversation", "text"])
-def test_business_interrupt_requires_explicit_approval(voice_env, input_mode):
+def test_business_interrupt_requires_explicit_approval(voice_env, input_mode, turn_sources):
     client, repo, agents, headers = voice_env
 
     async def ask(state):
@@ -1908,6 +1948,7 @@ def test_business_interrupt_requires_explicit_approval(voice_env, input_mode):
         event(ws, "session.close")
         read_until(ws, "session.closed")
     assert len(repo.records) == 2
+    assert turn_sources == [("ws_text", "ws_text"), ("ws_approval", "ws_text")]
 
 
 @pytest.mark.parametrize("bad_frame", [b"bad", b"VCE1" + b"\0" * 44])

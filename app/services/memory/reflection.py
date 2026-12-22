@@ -8,8 +8,10 @@ import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from time import monotonic
+from typing import Literal
 from weakref import WeakValueDictionary
 
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_openai.chat_models.base import BaseChatOpenAI
@@ -62,12 +64,27 @@ DIGEST_SYSTEM_PROMPT = """
 class MemoryReflectionService:
     """Debounce per-thread dialogue turns and consolidate durable memories off the voice hot path."""
 
-    def __init__(self, *, max_pending: int = 32) -> None:
+    def __init__(
+        self, *, max_pending: int = 32, model_override: BaseChatModel | None = None
+    ) -> None:
         self.max_pending = max_pending
+        self._model_override = model_override
         self._timers: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._running: set[asyncio.Task[None]] = set()
         # Waiting tasks must keep the same lock even while ownership is being handed off.
         self._locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
+
+    def _model(self, purpose: Literal["memory", "digest"], model_name: str | None) -> BaseChatModel:
+        if self._model_override is not None:
+            return self._model_override
+        gateway = settings.LLM_GATEWAY
+        if gateway.enabled:
+            route = gateway.routes.get(purpose)
+            model_name = route.model if route else None
+        resolved = model_name or settings.DEFAULT_MODEL
+        if resolved is None:
+            raise ValueError("No default model configured")
+        return get_model(resolved, enable_thinking=False, purpose=purpose)
 
     def schedule(
         self,
@@ -223,10 +240,7 @@ class MemoryReflectionService:
                 for item in existing.items
                 if item.layer in {"core_profile", "semantic_entity", "procedural"}
             ][:20]
-            resolved_model = model_name or settings.DEFAULT_MODEL
-            if resolved_model is None:
-                raise ValueError("No default model configured")
-            model = get_model(resolved_model, enable_thinking=False)
+            model = self._model("memory", model_name)
             reflection_callbacks = langfuse_callbacks(enabled=settings.LANGFUSE_TRACE_MEMORY)
             reflection_config = RunnableConfig(
                 callbacks=reflection_callbacks,
@@ -237,6 +251,9 @@ class MemoryReflectionService:
                     channel="memory_reflection",
                     trace_name="memory.reflection.extract",
                     extra={
+                        "model_purpose": "eval_target"
+                        if self._model_override is not None
+                        else "memory",
                         "parent_trace_id": parent_trace_id,
                         "prompt_digest": prompt_digest,
                     },
@@ -414,10 +431,7 @@ class MemoryReflectionService:
             if len(matching) < 5:
                 continue
             try:
-                resolved_model = model_name or settings.DEFAULT_MODEL
-                if resolved_model is None:
-                    raise ValueError("No default model configured")
-                model = get_model(resolved_model, enable_thinking=False)
+                model = self._model("digest", model_name)
                 digest_config = RunnableConfig(
                     callbacks=langfuse_callbacks(enabled=settings.LANGFUSE_TRACE_MEMORY),
                     tags=["skip_stream", "memory:digest"],
@@ -426,6 +440,9 @@ class MemoryReflectionService:
                         channel="memory_digest",
                         trace_name="memory.reflection.digest",
                         extra={
+                            "model_purpose": "eval_target"
+                            if self._model_override is not None
+                            else "digest",
                             "scope": scope,
                             "topic": topic,
                             "prompt_digest": hashlib.sha256(

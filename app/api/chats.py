@@ -43,7 +43,7 @@ from app.services.chat_records import (
     recent_record_dates,
 )
 from app.services.execution import confirmation_id, execution_history
-from app.services.messages import langchain_to_chat_message, messages_from_checkpoint
+from app.services.messages import langchain_to_chat_message, messages_from_checkpoint, model_catalog
 from app.services.threads import list_user_threads
 
 logger = logging.getLogger(__name__)
@@ -54,15 +54,15 @@ router = APIRouter()
 
 @router.get("/info", response_model=ApiResponse[ServiceMetadata])
 async def info() -> ApiResponse[ServiceMetadata]:
-    if settings.DEFAULT_MODEL is None:
+    default_model, models = model_catalog(settings)
+    if default_model is None:
         raise HTTPException(status_code=503, detail="No default model configured")
-    models = sorted(str(model) for model in settings.AVAILABLE_MODELS)
     return api_success(
         ServiceMetadata(
             agents=get_all_agent_info(),
-            models=models,
+            models=sorted(models),
             default_agent=DEFAULT_AGENT,
-            default_model=str(settings.DEFAULT_MODEL),
+            default_model=default_model,
         )
     )
 

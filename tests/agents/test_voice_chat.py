@@ -2,7 +2,7 @@ import asyncio
 import importlib
 import json
 import logging
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
@@ -11,7 +11,8 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.store.memory import InMemoryStore
 
 from app.agents import DEFAULT_AGENT, get_all_agent_info
-from app.core.settings import Settings
+from app.core.gateway_config import GatewayConfig
+from app.core.settings import Settings, settings
 from app.schemas.layered_memory import (
     LayeredMemoryCreate,
     LayeredMemoryItem,
@@ -19,6 +20,7 @@ from app.schemas.layered_memory import (
 )
 from app.services.agent_runner import graph_events
 from app.services.memory.layered_store import LayeredMemoryService, reset_hot_cache
+from app.services.memory.reflection import MemoryReflectionService
 from app.services.messages import messages_from_checkpoint
 
 agent_module = importlib.import_module("app.agents.voice_chat")
@@ -79,6 +81,89 @@ def agent_setup(monkeypatch):
 
 def config(user="alice", thread="thread-a"):
     return {"configurable": {"user_id": user, "thread_id": thread}}
+
+
+def _gateway(*purposes: str) -> GatewayConfig:
+    return GatewayConfig.model_validate(
+        {
+            "enabled": True,
+            "routes": {
+                purpose: {
+                    "model": f"{purpose}-model",
+                    "provider": "openai-compatible",
+                    "alias": f"{purpose}-private",
+                    "api_key": f"{purpose}-test",
+                    "allow_sensitive": True,
+                }
+                for purpose in purposes
+            },
+        }
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("purpose", ["chat", "ws_text", "ws_asr"])
+async def test_turn_uses_approved_default_and_keeps_model_out_of_memory(
+    agent_setup, monkeypatch, purpose
+):
+    graph, _, reflection, model = agent_setup
+    monkeypatch.setattr(settings, "LLM_GATEWAY", _gateway("chat", "ws_text", "ws_asr"))
+    factory = Mock(return_value=model)
+    answer = AsyncMock(return_value=AIMessage(content="你好"))
+    monkeypatch.setattr(agent_module, "get_model", factory)
+    monkeypatch.setattr(agent_module, "answer_chat", answer)
+    invocation = config()
+    invocation["metadata"] = {"model_purpose": purpose}
+    await graph.ainvoke({"messages": [HumanMessage(content="hello")]}, invocation)
+    assert factory.call_args.args == (f"{purpose}-model",)
+    assert factory.call_args.kwargs.get("purpose", "chat") == purpose
+    assert answer.await_args.args[2]["configurable"]["model"] == f"{purpose}-model"
+    assert "model_name" not in reflection.schedule.call_args.kwargs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gateway_at_selection", [False, True])
+async def test_only_direct_turns_forward_selected_model_to_reflection(
+    agent_setup, monkeypatch, gateway_at_selection
+):
+    graph, _, reflection, _ = agent_setup
+    monkeypatch.setattr(settings, "DEFAULT_MODEL", "direct-default")
+    monkeypatch.setattr(
+        settings, "LLM_GATEWAY", _gateway("chat") if gateway_at_selection else GatewayConfig()
+    )
+
+    async def answer(*args, **kwargs):
+        settings.LLM_GATEWAY = GatewayConfig()
+        return AIMessage(content="你好")
+
+    monkeypatch.setattr(agent_module, "answer_chat", answer)
+    invocation = config()
+    invocation["configurable"]["model"] = "chat-model"
+    await graph.ainvoke({"messages": [HumanMessage(content="hello")]}, invocation)
+    scheduled = reflection.schedule.call_args.kwargs
+    if gateway_at_selection:
+        assert "model_name" not in scheduled
+    else:
+        assert scheduled["model_name"] == "chat-model"
+
+
+@pytest.mark.parametrize("purposes", [("memory", "digest"), ("chat",)])
+def test_background_models_do_not_inherit_session_model(monkeypatch, purposes):
+    monkeypatch.setattr(settings, "LLM_GATEWAY", _gateway(*purposes))
+    monkeypatch.setattr(settings, "DEFAULT_MODEL", "approved-default")
+    factory = Mock()
+    monkeypatch.setattr("app.services.memory.reflection.get_model", factory)
+    service = MemoryReflectionService()
+    for purpose in ("memory", "digest"):
+        service._model(purpose, "other-session-model")
+    assert factory.call_args_list == [
+        call(
+            f"{purpose}-model" if purpose in purposes else "approved-default",
+            enable_thinking=False,
+            purpose=purpose,
+        )
+        for purpose in ("memory", "digest")
+    ]
 
 
 @pytest.mark.asyncio

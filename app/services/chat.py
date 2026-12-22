@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -23,6 +23,24 @@ from app.services.messages import ensure_model_available, langchain_to_chat_mess
 
 logger = logging.getLogger(__name__)
 
+RESERVED_CONFIGURABLE_KEYS: frozenset[str] = frozenset(
+    {
+        "thread_id",
+        "checkpoint_id",
+        "checkpoint_ns",
+        "authenticated_user_id",
+        "execution_run_id",
+        "execution_response_id",
+        "local_memory",
+        "device_location",
+        "memory_mode",
+        "model_purpose",
+        "input_source",
+        "voice_enable_thinking",
+    }
+)
+_HTTP_RESERVED_CONFIGURABLE_KEYS: frozenset[str] = RESERVED_CONFIGURABLE_KEYS | {"user_id", "model"}
+
 
 async def build_run_input(
     user_input: UserInput,
@@ -33,6 +51,7 @@ async def build_run_input(
     auto_resume: bool = True,
     authenticated_user_id: str | None = None,
     channel: str = "http",
+    model_purpose: Literal["chat", "ws_text", "ws_asr"] = "chat",
     trace_id: str | None = None,
 ) -> tuple[dict[str, Any], UUID]:
     """
@@ -46,25 +65,12 @@ async def build_run_input(
 
     configurable: dict[str, Any] = {"thread_id": thread_id, "user_id": user_id}
     if user_input.model is not None:
-        ensure_model_available(user_input.model)
+        ensure_model_available(user_input.model, purpose=model_purpose)
         configurable["model"] = user_input.model
 
     if user_input.agent_config:
-        # Check for reserved keys (including 'model' even if not in configurable)
-        reserved_keys = {
-            "thread_id",
-            "user_id",
-            "model",
-            "checkpoint_id",
-            "checkpoint_ns",
-            "authenticated_user_id",
-            "execution_run_id",
-            "execution_response_id",
-            "local_memory",
-            "device_location",
-            "memory_mode",
-        }
-        if overlap := reserved_keys & user_input.agent_config.keys():
+        # Check for reserved keys (including 'model' and 'user_id' even if not in configurable)
+        if overlap := _HTTP_RESERVED_CONFIGURABLE_KEYS & user_input.agent_config.keys():
             raise ServiceError(
                 status_code=422,
                 detail=f"agent_config contains reserved keys: {overlap}",
@@ -86,7 +92,7 @@ async def build_run_input(
             agent_id=agent_id,
             channel=channel,
             trace_name=f"{channel}.{agent_id}",
-            extra={"execution_run_id": str(run_id)},
+            extra={"execution_run_id": str(run_id), "model_purpose": model_purpose},
         ),
         run_id=run_id,
         callbacks=langfuse_callbacks(

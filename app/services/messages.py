@@ -6,16 +6,37 @@ from langchain_core.messages import ChatMessage as LangchainChatMessage
 
 from app.core import settings
 from app.core.exceptions import ServiceError
+from app.core.gateway_config import GatewayPurpose
+from app.core.settings import Settings
 from app.schemas import ChatMessage
 
 
-def ensure_model_available(model: Any) -> None:
-    """Raise 400 if `model` isn't in the operator's AVAILABLE_MODELS allowlist."""
-    if model not in settings.AVAILABLE_MODELS:
+def model_catalog(
+    config: Settings, purpose: GatewayPurpose = "chat"
+) -> tuple[str | None, set[str]]:
+    """Expose approved business names only, never a deployment alias or backup."""
+    policy = config.LLM_GATEWAY
+    route = policy.routes.get(purpose) if policy.enabled is True else None
+    if route is None:
+        return config.DEFAULT_MODEL, set(config.AVAILABLE_MODELS)
+    names = {route.model, *route.alternatives}
+    allowed = {
+        name
+        for name in names
+        if (target := route.resolve(name)) is not None
+        and target.allow_sensitive
+        and (target.provider != "dashscope" or config.is_dashscope_model(name))
+    }
+    return route.model if route.model in allowed else None, allowed
+
+
+def ensure_model_available(model: Any, *, purpose: GatewayPurpose = "chat") -> None:
+    """Check each channel against its own model policy before running a turn."""
+    _, allowed = model_catalog(settings, purpose)
+    if not isinstance(model, str) or model not in allowed:
         raise ServiceError(
             status_code=400,
-            detail=f"Model '{model}' is not available. "
-            f"Allowed: {sorted(str(m) for m in settings.AVAILABLE_MODELS)}",
+            detail=f"Model '{model}' is not available. Allowed: {sorted(allowed)}",
         )
 
 

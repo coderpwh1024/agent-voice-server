@@ -180,6 +180,7 @@ def test_agui_records_thread_metadata(mock_agui_agent, test_client) -> None:
     assert tup is not None
     assert tup.metadata["user_id"] == "user-123"
     assert tup.metadata["agent_id"] == "model-agent"
+    assert tup.metadata["model_purpose"] == "chat"
 
 
 def test_agui_generates_user_id_when_missing(mock_agui_agent, test_client) -> None:
@@ -194,7 +195,17 @@ def test_agui_generates_user_id_when_missing(mock_agui_agent, test_client) -> No
     assert captured_configurable.get("user_id") == tup.metadata["user_id"]
 
 
-@pytest.mark.parametrize("key", ["thread_id", "local_memory", "memory_mode"])
+@pytest.mark.parametrize(
+    "key",
+    [
+        "thread_id",
+        "local_memory",
+        "memory_mode",
+        "model_purpose",
+        "input_source",
+        "voice_enable_thinking",
+    ],
+)
 def test_agui_configurable_reserved_keys(mock_agui_agent, test_client, key: str) -> None:
     body = run_input(forwardedProps={"configurable": {key: "hijack"}})
     response = test_client.post("/agui/model-agent/run", json=body)

@@ -22,6 +22,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.gateway_config import GatewayConfig
 from app.core.skills import EmailSkill, SkillDefinition
 from app.core.speech import validate_speech_configuration
 from app.schemas.image import ImageModel
@@ -455,6 +456,10 @@ class Settings(BaseSettings):
     NACOS_NAMESPACE_ID: str = ""
     NACOS_GROUP_NAME: str = "DEFAULT_GROUP"
     NACOS_CONFIG_DATA_ID: str | None = None
+    NACOS_GATEWAY_DATA_ID: str = Field(
+        default="agent-voice-gateway.yaml", pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+    )
+    _llm_gateway: GatewayConfig = PrivateAttr(default_factory=GatewayConfig)
     NACOS_STORAGE_CONFIG_REQUIRED: bool = True
     NACOS_REGISTER_SERVICE: bool = True
     NACOS_SERVICE_NAME: str = "agent-service-toolkit"
@@ -473,6 +478,15 @@ class Settings(BaseSettings):
     AZURE_OPENAI_DEPLOYMENT_MAP: dict[str, str] = Field(
         default_factory=dict, description="Map of model names to Azure deployment IDs"
     )
+
+    @property
+    def LLM_GATEWAY(self) -> GatewayConfig:
+        """Only the gateway Data ID supplies this snapshot, never the main YAML or environment."""
+        return self._llm_gateway
+
+    @LLM_GATEWAY.setter
+    def LLM_GATEWAY(self, value: GatewayConfig) -> None:
+        self._llm_gateway = value
 
     @property
     def chat_prompts(self) -> ChatPrompts:

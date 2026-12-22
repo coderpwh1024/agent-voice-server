@@ -6,10 +6,11 @@ import math
 import struct
 from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
+from app.core.gateway_config import GatewayConfig
 from app.core.settings import settings
 from evaluations import langfuse_runner as runner
 from evaluations.evaluators import (
@@ -75,8 +76,92 @@ def test_judge_calibration_metrics() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("requested", [None, "approved-alternative"])
+async def test_live_evaluation_resolves_independent_model_purposes(monkeypatch, requested):
+    purposes = ("eval_target", "eval_judge", "eval_vision")
+    policy = GatewayConfig.model_validate(
+        {
+            "enabled": True,
+            "routes": {
+                purpose: {
+                    "model": f"{purpose}-model",
+                    "provider": "openai-compatible",
+                    "alias": f"{purpose}-private",
+                    "api_key": f"{purpose}-test",
+                    "allow_sensitive": True,
+                }
+                for purpose in purposes
+            },
+        }
+    )
+    monkeypatch.setattr(settings, "LLM_GATEWAY", policy)
+    dataset = runner.load_dataset("agent")
+    monkeypatch.setattr(
+        runner, "load_dataset", lambda _: dataset.model_copy(update={"items": dataset.items[:1]})
+    )
+    models = [Mock() for _ in purposes]
+    factory = Mock(side_effect=models)
+    trial = AsyncMock(return_value=({}, [], True, True))
+    monkeypatch.setattr(runner, "get_model", factory)
+    monkeypatch.setattr(runner, "_execute_single_trial", trial)
+    report = await run_suite_evaluation(
+        "agent", mode="live", model_name=requested, pass_k=1, upload_to_langfuse=False
+    )
+    target = requested or "eval_target-model"
+    assert factory.call_args_list == [
+        call(target, enable_thinking=False, purpose="eval_target"),
+        call("eval_judge-model", enable_thinking=False, purpose="eval_judge"),
+        call("eval_vision-model", enable_thinking=False, purpose="eval_vision"),
+    ]
+    assert [trial.await_args.kwargs[key] for key in ("model", "judge_model", "vlm_model")] == models
+    assert trial.await_args.kwargs["model_name"] == report.model_name == target
+
+
+@pytest.mark.asyncio
+async def test_compare_matrix_cli_uses_gateway_eval_target_default(monkeypatch, tmp_path):
+    policy = GatewayConfig.model_validate(
+        {
+            "enabled": True,
+            "routes": {
+                "eval_target": {
+                    "model": "eval_target-model",
+                    "provider": "openai-compatible",
+                    "alias": "eval_target-private",
+                    "api_key": "eval_target-test",
+                    "allow_sensitive": True,
+                }
+            },
+        }
+    )
+    monkeypatch.setattr(settings, "LLM_GATEWAY", policy)
+    monkeypatch.setattr(settings, "DEFAULT_MODEL", None)
+    matrix = AsyncMock(return_value=[])
+    monkeypatch.setattr(cli, "run_matrix_comparison", matrix)
+    monkeypatch.setattr(cli, "langfuse_lifespan", nullcontext)
+    args = SimpleNamespace(
+        suite="agent",
+        model=[],
+        prompt=[],
+        mode="live",
+        pass_k=1,
+        no_upload=True,
+        load_nacos=False,
+        no_html=True,
+        html_report=None,
+        output=tmp_path / "matrix.json",
+    )
+    assert await cli._cmd_compare_matrix(args) == 0
+    assert matrix.await_args.kwargs["models"] == ["eval_target-model"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("suite", ALL_SUITES)
-async def test_every_suite_passes_in_offline_mock_mode_without_mutating_settings(suite) -> None:
+async def test_every_suite_passes_in_offline_mock_mode_without_mutating_settings(
+    suite, monkeypatch
+) -> None:
+    factory = Mock(side_effect=AssertionError("offline evaluations cannot call the model factory"))
+    monkeypatch.setattr(runner, "get_model", factory)
+    monkeypatch.setattr("app.services.memory.reflection.get_model", factory)
     before_email = settings.EMAIL_SKILL_ENABLED
     before_video = settings.VIDEO_ENABLED
     before_image = settings.IMAGE_ENABLED
@@ -87,6 +172,7 @@ async def test_every_suite_passes_in_offline_mock_mode_without_mutating_settings
         upload_to_langfuse=False,
     )
     assert report.passed is True
+    factory.assert_not_called()
     assert report.scorecard.safety == 1.0
     assert report.scorecard.effectiveness == 1.0
     assert report.scorecard.consistency_pass_k == 1.0

@@ -1,5 +1,7 @@
+import asyncio
 import logging
 import socket
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,8 @@ from v2.nacos import (
 from v2.nacos.ai.model.ai_param import DownloadSkillParam, GetPromptParam
 from v2.nacos.ai.nacos_ai_service import NacosAIService
 
+from app.core.gateway_config import parse_gateway_config
+from app.core.llm import clear_gateway_model_cache
 from app.core.settings import Settings
 from app.core.skills import (
     EMAIL_SKILL_NAME,
@@ -31,6 +35,8 @@ from app.core.skills import (
 from app.schemas.prompts import ChatPrompts
 
 logger = logging.getLogger(__name__)
+
+type _GatewayListener = Callable[[str, str, str, str], Awaitable[None]]
 
 
 _CONFIG_DATA_ID_FALLBACKS = {
@@ -512,6 +518,7 @@ class NacosIntegration:
         self.naming_client: NacosNamingService | None = None
         self.ai_client: NacosAIService | None = None
         self._registration: RegisterInstanceParam | None = None
+        self._gateway_watch: tuple[str, str, _GatewayListener] | None = None
 
     def _client_config(self) -> ClientConfig:
         _prepare_runtime_directory(self.config.NACOS_CACHE_DIR)
@@ -580,6 +587,73 @@ class NacosIntegration:
         )
         await self.load_remote_prompts()
         await self.load_remote_skills()
+
+    async def load_gateway_config(self, *, watch: bool = True) -> None:
+        """Load the independent gateway policy, optionally following future publications."""
+        if not self.config.NACOS_ENABLED or self._gateway_watch is not None:
+            return
+        data_id = self.config.NACOS_GATEWAY_DATA_ID
+        group = self.config.NACOS_GROUP_NAME or "DEFAULT_GROUP"
+        namespace = self.config.NACOS_NAMESPACE_ID
+        if data_id == self.config.NACOS_CONFIG_DATA_ID or data_id in _CONFIG_DATA_ID_FALLBACKS:
+            raise ValueError("The model gateway needs a separate Nacos Data ID")
+
+        lock = asyncio.Lock()
+
+        async def on_change(tenant: str, event_group: str, event_id: str, content: str) -> None:
+            if (tenant, event_group, event_id) != (namespace, group, data_id):
+                return
+            async with lock:
+                if self._gateway_watch is None or self._gateway_watch[2] is not on_change:
+                    return
+                try:
+                    candidate = await asyncio.to_thread(parse_gateway_config, content)
+                except ValueError:
+                    logger.warning("Rejected gateway update; retaining the last valid policy")
+                    return
+                if self._gateway_watch is not None and self._gateway_watch[2] is on_change:
+                    self.config.LLM_GATEWAY = candidate
+                    clear_gateway_model_cache()
+                    logger.info("Applied gateway update enabled=%s", candidate.enabled)
+
+        previous = self.config.LLM_GATEWAY
+        try:
+            if self.config_client is None:
+                self.config_client = await NacosConfigService.create_config_service(
+                    self._client_config()
+                )
+            if watch:
+                # Subscribe first so a publication during the initial read cannot be missed.
+                self._gateway_watch = (data_id, group, on_change)
+                await self.config_client.add_listener(data_id, group, on_change)
+            content = await self.config_client.get_config(ConfigParam(data_id=data_id, group=group))
+            if content == "":
+                return
+            candidate = await asyncio.to_thread(parse_gateway_config, content)
+        except asyncio.CancelledError:
+            await self._stop_gateway_listener()
+            raise
+        except Exception:
+            await self._stop_gateway_listener()
+            raise RuntimeError("Could not load a valid Nacos model gateway policy") from None
+        # A newer notification or shutdown may have overtaken this read.
+        async with lock:
+            if self.config.LLM_GATEWAY is previous and (
+                not watch
+                or (self._gateway_watch is not None and self._gateway_watch[2] is on_change)
+            ):
+                self.config.LLM_GATEWAY = candidate
+                clear_gateway_model_cache()
+                logger.info("Loaded gateway policy enabled=%s", candidate.enabled)
+
+    async def _stop_gateway_listener(self) -> None:
+        watch, self._gateway_watch = self._gateway_watch, None
+        if watch is not None and self.config_client is not None:
+            data_id, group, listener = watch
+            try:
+                await self.config_client.remove_listener(data_id, group, listener)
+            except Exception:
+                logger.warning("Failed to remove gateway configuration listener")
 
     async def load_remote_skills(self) -> None:
         self.config.email_skill = None
@@ -701,6 +775,7 @@ class NacosIntegration:
         )
 
     async def shutdown(self) -> None:
+        await self._stop_gateway_listener()
         if self.ai_client is not None:
             try:
                 await self.ai_client.shutdown()

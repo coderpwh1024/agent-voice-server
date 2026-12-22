@@ -131,7 +131,9 @@ async def create_session(body: VoiceSessionInput, request: Request) -> ApiRespon
     if body.language != "auto" and body.language not in selected.languages:
         raise HTTPException(422, "The selected voice does not support this language")
     if body.model is not None:
-        ensure_model_available(body.model)
+        ensure_model_available(body.model, purpose="ws_text")
+        if body.input_mode == "conversation":
+            ensure_model_available(body.model, purpose="ws_asr")
     if body.activation == "wake_word":
         if not settings.VOICE_WAKE_ENABLED:
             raise HTTPException(422, "Wake-word activation is disabled")
