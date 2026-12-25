@@ -7,8 +7,8 @@ from uuid import UUID, uuid4
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
-from langsmith import uuid7
 from pydantic import ValidationError
+from uuid_utils.compat import uuid7
 
 from app.agents import AgentGraph
 from app.core.exceptions import ServiceError

@@ -9,7 +9,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import BaseMessage
 from langchain_core.runnables import RunnableConfig
-from langsmith import Client as LangsmithClient
 
 from app.agents import DEFAULT_AGENT, AgentGraph, get_all_agent_info
 from app.api.dependencies import get_agent, repository
@@ -239,41 +238,26 @@ async def stream(
 
 @router.post("/feedback", response_model=ApiResponse[FeedbackResponse])
 async def feedback(feedback: Feedback, request: Request) -> ApiResponse[FeedbackResponse]:
-    """
-    Record feedback for a run to LangSmith.
-
-    This is a simple wrapper for the LangSmith create_feedback API, so the
-    credentials can be stored and managed in the service rather than the client.
-    See: https://api.smith.langchain.com/redoc#tag/feedback/operation/create_feedback_api_v1_feedback_post
-    """
+    """Accept feedback for an authorized run. Recording in Langfuse is best effort."""
     identity = request.state.principal
     repo = repository(request)
     if not identity.admin:
-        assert identity.user_id
-        if repo is None or not await repo.owns_run(feedback.run_id, identity.user_id):
+        if (
+            not identity.user_id
+            or repo is None
+            or not await repo.owns_run(feedback.run_id, identity.user_id)
+        ):
             raise HTTPException(403, "Run belongs to another user")
 
     kwargs = feedback.kwargs or {}
     comment = kwargs.get("comment") if isinstance(kwargs.get("comment"), str) else None
-    recorded_langfuse = record_langfuse_feedback(
+    record_langfuse_feedback(
         run_id=feedback.run_id,
         key=feedback.key,
         score=feedback.score,
         comment=comment,
         metadata={k: v for k, v in kwargs.items() if k != "comment"} or None,
     )
-    if (
-        settings.LANGCHAIN_TRACING_V2
-        or settings.LANGCHAIN_API_KEY is not None
-        or not recorded_langfuse
-    ):
-        client = LangsmithClient()
-        client.create_feedback(
-            run_id=feedback.run_id,
-            key=feedback.key,
-            score=feedback.score,
-            **kwargs,
-        )
     return api_success(FeedbackResponse())
 
 

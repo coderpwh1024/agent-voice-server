@@ -141,7 +141,7 @@ class ChatMessage(BaseModel):
 
 
 class Feedback(BaseModel):  # type: ignore[no-redef]
-    """Feedback for a run, to record to LangSmith."""
+    """User feedback for a run."""
 
     run_id: str = Field(
         description="Run ID to record feedback for.",
@@ -156,7 +156,7 @@ class Feedback(BaseModel):  # type: ignore[no-redef]
         examples=[0.8],
     )
     kwargs: dict[str, Any] = Field(
-        description="Additional feedback kwargs, passed to LangSmith.",
+        description="Optional comment and additional score metadata.",
         default={},
         examples=[{"comment": "In-line human feedback"}],
     )

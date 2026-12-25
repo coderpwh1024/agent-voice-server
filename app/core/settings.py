@@ -273,13 +273,6 @@ class Settings(BaseSettings):
     AMAP_MAPS_API_KEY: SecretStr | None = None
     AMAP_MCP_TIMEOUT_SECONDS: float = Field(default=20, ge=1, le=60)
 
-    LANGCHAIN_TRACING_V2: bool = False
-    LANGCHAIN_PROJECT: str = "default"
-    LANGCHAIN_ENDPOINT: Annotated[str, BeforeValidator(check_str_is_http)] = (
-        "https://api.smith.langchain.com"
-    )
-    LANGCHAIN_API_KEY: SecretStr | None = None
-
     LANGFUSE_TRACING: bool = False
     LANGFUSE_HOST: Annotated[str, BeforeValidator(check_str_is_http)] = Field(
         default="https://cloud.langfuse.com",

@@ -30,11 +30,8 @@ it selects that model in Settings and sends one short prompt (one cheap LLM call
 
 Notes:
   - Scenarios send only short prompts, so even a live run stays cheap.
-  - The feedback scenario verifies the widget renders and is interactive (the part
-    a Streamlit bump breaks) but does not submit a rating - clicking a star writes
-    to LangSmith through the backend, which would pollute the production project on
-    every monitoring run. (Nothing else in the suite touches LangSmith: plain
-    chat/history don't trace unless tracing is explicitly enabled.)
+  - The feedback scenario checks the star widget without submitting test ratings
+    to the configured service.
 
 Requires a Chromium Playwright can find: either ``playwright install chromium``,
 or a pre-provisioned browser via PLAYWRIGHT_BROWSERS_PATH (as in Claude Code
@@ -269,14 +266,7 @@ def scenario_settings_selectors(browser: Browser, base_url: str) -> None:
 
 
 def scenario_feedback(browser: Browser, base_url: str) -> None:
-    """After a reply, the star feedback widget renders and is interactive.
-
-    Asserts the widget's structure - the part a Streamlit bump breaks - without
-    submitting a rating: clicking a star writes to LangSmith via the backend, and
-    doing that on every run would pollute the production LangSmith project during
-    monitoring (and hang against a backend that can't reach LangSmith). We verify
-    the stars render, carry their expected aria-labels, and are enabled/clickable.
-    """
+    """Check that the five stars are labeled and interactive without submitting a rating."""
     page = open_app(browser, base_url, agent=CHAT_AGENT)
     prompt = "Reply with the single word: pong"
     send_message(page, prompt)

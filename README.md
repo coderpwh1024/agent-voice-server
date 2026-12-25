@@ -256,6 +256,9 @@ observability:
 关闭 Nacos 时，仍可使用 `LANGFUSE_TRACING`、`LANGFUSE_BASE_URL`（兼容 `LANGFUSE_HOST`）
 以及 `LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY` 作为环境变量。
 
+`POST /feedback` 校验运行归属后，只尝试将评分写入 Langfuse。关闭追踪或评分写入失败时，
+服务跳过保存，不转发到其他平台。成功响应表示服务已接收请求，不保证评分已入库。
+
 主 Agent 收到地图相关请求时，通过 MCP Python SDK 直连高德官方 Streamable HTTP 服务。
 应用启动时从 Nacos 主配置 `agent-voice.yaml` 读取 `mcp.amap_maps.url` 和 `key`。
 Key 使用 `SecretStr` 存储，客户端按官方协议将其作为 `key` 查询参数发送。

@@ -1,5 +1,6 @@
 """Block socket connections while running the curated contract suite."""
 
+import os
 import socket
 from typing import NoReturn
 
@@ -17,13 +18,11 @@ def pytest_configure(config: pytest.Config) -> None:
     for target in ("connect", "connect_ex"):
         patches.setattr(socket.socket, target, _block_network)
     patches.setattr(socket, "getaddrinfo", _block_network)
-    for name in (
-        "LANGFUSE_TRACING",
-        "LANGFUSE_TRACING_ENABLED",
-        "LANGSMITH_TRACING",
-        "LANGCHAIN_TRACING_V2",
-    ):
-        patches.setenv(name, "false")
+    patches.setenv("LANGFUSE_TRACING", "false")
+    patches.setenv("LANGFUSE_TRACING_ENABLED", "false")
+    for name in os.environ:
+        if name.startswith("LANG") and name.endswith(("_TRACING", "_TRACING_V2")):
+            patches.setenv(name, "false")
     patches.setenv("OTEL_SDK_DISABLED", "true")
     config.stash[_PATCHES] = patches
 

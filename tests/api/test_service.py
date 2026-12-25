@@ -1,7 +1,6 @@
 import json
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 
-import langsmith
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -29,6 +28,9 @@ def test_invoke(test_client, mock_agent) -> None:
     output = ChatMessage.model_validate(response.json()["data"])
     assert output.type == "ai"
     assert output.content == ANSWER
+    run_id = mock_agent.ainvoke.await_args.kwargs["config"]["run_id"]
+    assert run_id.version == 7
+    assert output.run_id == str(run_id)
 
 
 def test_invoke_custom_agent(test_client, mock_agent) -> None:
@@ -188,55 +190,36 @@ def test_invoke_interrupt(test_client, mock_agent) -> None:
     assert output.content == INTERRUPT
 
 
-@patch("app.api.chats.LangsmithClient")
-def test_feedback(mock_client: langsmith.Client, test_client) -> None:
-    ls_instance = mock_client.return_value
-    ls_instance.create_feedback.return_value = None
+@pytest.mark.parametrize("recorded", [True, False])
+def test_feedback_only_submits_to_langfuse(test_client, recorded: bool) -> None:
     body = {
         "run_id": "847c6285-8fc9-4560-a83f-4e6285809254",
         "key": "human-feedback-stars",
         "score": 0.8,
+        "kwargs": {"comment": "声音很自然", "channel": "voice"},
     }
-    response = test_client.post("/feedback", json=body)
+    with (
+        patch("app.api.chats.record_langfuse_feedback", return_value=recorded) as record,
+        patch("socket.getaddrinfo", side_effect=AssertionError("Unexpected DNS lookup")) as lookup,
+        patch("socket.socket.connect", side_effect=AssertionError("Unexpected network")) as connect,
+    ):
+        response = test_client.post("/feedback", json=body)
+
     assert response.status_code == 200
     assert response.json() == {
         "code": 200,
         "message": "success",
         "data": {"status": "success"},
     }
-    ls_instance.create_feedback.assert_called_once_with(
-        run_id="847c6285-8fc9-4560-a83f-4e6285809254",
+    record.assert_called_once_with(
+        run_id=body["run_id"],
         key="human-feedback-stars",
         score=0.8,
+        comment="声音很自然",
+        metadata={"channel": "voice"},
     )
-
-
-def test_feedback_records_to_langfuse_without_requiring_langsmith(monkeypatch, test_client) -> None:
-    recorded: list[dict] = []
-
-    def fake_record(**kwargs):
-        recorded.append(kwargs)
-        return True
-
-    monkeypatch.setattr("app.api.chats.record_langfuse_feedback", fake_record)
-    monkeypatch.setattr("app.api.chats.settings.LANGCHAIN_TRACING_V2", False)
-    monkeypatch.setattr("app.api.chats.settings.LANGCHAIN_API_KEY", None)
-    ls_mock = Mock()
-    monkeypatch.setattr("app.api.chats.LangsmithClient", ls_mock)
-
-    body = {
-        "run_id": "847c6285-8fc9-4560-a83f-4e6285809254",
-        "key": "user_rating",
-        "score": 1.0,
-        "kwargs": {"comment": "声音很自然"},
-    }
-    response = test_client.post("/feedback", json=body)
-    assert response.status_code == 200
-    assert len(recorded) == 1
-    assert recorded[0]["key"] == "user_rating"
-    assert recorded[0]["score"] == 1.0
-    assert recorded[0]["comment"] == "声音很自然"
-    ls_mock.assert_not_called()
+    lookup.assert_not_called()
+    connect.assert_not_called()
 
 
 def test_history(test_client, mock_agent) -> None:

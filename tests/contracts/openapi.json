@@ -2775,7 +2775,7 @@
     "/feedback": {
       "post": {
         "summary": "Feedback",
-        "description": "Record feedback for a run to LangSmith.\n\nThis is a simple wrapper for the LangSmith create_feedback API, so the\ncredentials can be stored and managed in the service rather than the client.\nSee: https://api.smith.langchain.com/redoc#tag/feedback/operation/create_feedback_api_v1_feedback_post",
+        "description": "Accept feedback for an authorized run. Recording in Langfuse is best effort.",
         "operationId": "feedback",
         "requestBody": {
           "content": {
@@ -5434,7 +5434,7 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Kwargs",
-            "description": "Additional feedback kwargs, passed to LangSmith.",
+            "description": "Optional comment and additional score metadata.",
             "default": {},
             "examples": [
               {
@@ -5450,7 +5450,7 @@
           "score"
         ],
         "title": "Feedback",
-        "description": "Feedback for a run, to record to LangSmith."
+        "description": "User feedback for a run."
       },
       "FeedbackResponse": {
         "properties": {

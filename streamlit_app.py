@@ -549,7 +549,7 @@ async def handle_feedback() -> None:
             st.error(f"Error recording feedback: {e}")
             st.stop()
         st.session_state.last_feedback = (latest_run_id, feedback)
-        st.toast("Feedback recorded", icon=":material/reviews:")
+        st.toast("Feedback submitted", icon=":material/reviews:")
 
 
 async def handle_sub_agent_msgs(messages_agen, status, is_new):
