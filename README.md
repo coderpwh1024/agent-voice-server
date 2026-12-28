@@ -258,6 +258,13 @@ observability:
 
 `POST /feedback` 校验运行归属后，只尝试将评分写入 Langfuse。关闭追踪或评分写入失败时，
 服务跳过保存，不转发到其他平台。成功响应表示服务已接收请求，不保证评分已入库。
+新运行用 PostgreSQL 保存实际追踪号，旧记录缺少映射时跳过写分。评分回查、人工标注、合成语音与自动回归见[评测指南](docs/agent-evaluation.md)。
+
+在线文字裁判与离线评测共用 Nacos 主配置 `agent-voice.yaml` 的 `evaluations` 分组。
+修改 `evaluations.judge_model` 并发布后，服务会为新的评分请求切换裁判，无需重启。
+服务只热更新裁判策略，千问业务模型和百炼连接仍从 `models.dashscope` 加载。
+可在 `/health` 查看 `data.configured_judge`，实际调用以 Langfuse 单题分数的裁判标记为准。
+启用条件、调用次数上限和复核步骤见[裁判配置指南](docs/agent-evaluation.md#在-nacos-启停和切换裁判)。
 
 主 Agent 收到地图相关请求时，通过 MCP Python SDK 直连高德官方 Streamable HTTP 服务。
 应用启动时从 Nacos 主配置 `agent-voice.yaml` 读取 `mcp.amap_maps.url` 和 `key`。
