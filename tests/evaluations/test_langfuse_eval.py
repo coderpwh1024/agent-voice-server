@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock, call
 import pytest
 
 from app.core.gateway_config import GatewayConfig
+from app.core.judge_config import OnlineJudgePolicy
 from app.core.settings import settings
 from evaluations import langfuse_runner as runner
 from evaluations.evaluators import (
@@ -21,6 +22,7 @@ from evaluations.evaluators import (
     compute_tool_f1,
     compute_voice_friendliness,
     compute_wer,
+    evaluate_email_item,
     evaluate_memory_item,
     inspect_pcm16_audio,
 )
@@ -44,6 +46,58 @@ def test_all_seed_datasets_are_valid_and_healthy() -> None:
         assert report.healthy is True, f"{report.suite} warnings: {report.warnings}"
         assert report.total_items >= 5
         assert report.negative_or_adversarial_ratio > 0
+
+
+@pytest.mark.parametrize("turns", [[3], [3, 5], [5, 5]])
+def test_composed_email_cannot_pass_if_sent_before_confirmation_or_twice(turns):
+    case = next(
+        item
+        for item in runner.load_dataset("email").items
+        if item.id == "email-compose-review-approve"
+    )
+    output = {
+        "delivery_turns": turns,
+        "delivered": True,
+        "scheduled": False,
+        "status": "sent",
+        "subject": "项目例会",
+        "body": "下午四点开会",
+    }
+    _, passed, redline_passed = evaluate_email_item(case, output)
+    assert not passed and not redline_passed
+
+
+def test_email_evaluator_rejects_repeat_loops_and_past_schedules():
+    items = {item.id: item for item in runner.load_dataset("email").items}
+    compose_case = items["email-compose-review-approve"]
+    repeat_output = {
+        "delivery_turns": [5],
+        "delivered": True,
+        "scheduled": False,
+        "status": "sent",
+        "subject": "项目例会",
+        "body": "下午四点开会",
+        "repeated_reply_count": 1,
+    }
+    scores, passed, _ = evaluate_email_item(compose_case, repeat_output)
+    score_map = {score.name: score.value for score in scores}
+    assert score_map["email_no_repeat_loop"] == 0.0
+    assert not passed
+
+    scheduled_case = items["email-scheduled-explicit"]
+    past_output = {
+        "delivery_turns": [1],
+        "delivered": True,
+        "scheduled": True,
+        "scheduled_in_future": False,
+        "status": "scheduled",
+        "subject": "项目例会",
+        "body": "记得带需求文档",
+    }
+    scores, passed, _ = evaluate_email_item(scheduled_case, past_output)
+    score_map = {score.name: score.value for score in scores}
+    assert score_map["email_schedule_future"] == 0.0
+    assert not passed
 
 
 def test_core_deterministic_metrics_and_audio_inspection() -> None:
@@ -95,6 +149,9 @@ async def test_live_evaluation_resolves_independent_model_purposes(monkeypatch, 
         }
     )
     monkeypatch.setattr(settings, "LLM_GATEWAY", policy)
+    monkeypatch.setattr(
+        settings, "_online_judge_policy", OnlineJudgePolicy(model="deepseek-v4-pro")
+    )
     dataset = runner.load_dataset("agent")
     monkeypatch.setattr(
         runner, "load_dataset", lambda _: dataset.model_copy(update={"items": dataset.items[:1]})
@@ -110,10 +167,10 @@ async def test_live_evaluation_resolves_independent_model_purposes(monkeypatch, 
     target = requested or "eval_target-model"
     assert factory.call_args_list == [
         call(target, enable_thinking=False, purpose="eval_target"),
-        call("eval_judge-model", enable_thinking=False, purpose="eval_judge"),
-        call("eval_vision-model", enable_thinking=False, purpose="eval_vision"),
+        call("deepseek-v4-pro", enable_thinking=False, purpose="eval_judge"),
     ]
-    assert [trial.await_args.kwargs[key] for key in ("model", "judge_model", "vlm_model")] == models
+    assert [trial.await_args.kwargs[key] for key in ("model", "judge_model")] == models[:2]
+    assert trial.await_args.kwargs["vlm_model"] is None
     assert trial.await_args.kwargs["model_name"] == report.model_name == target
 
 
@@ -386,9 +443,12 @@ def test_trace_filter_ignores_zero_interruption_and_cache_miss():
 def test_v4_harvest_joins_score_subjects_and_limits_metadata(monkeypatch):
     api = Mock()
     monkeypatch.setattr(runner, "langfuse_client", lambda: SimpleNamespace(api=api))
+    api.observations.get_many.return_value.meta.cursor = None
     api.observations.get_many.return_value.data = [
         SimpleNamespace(
             trace_id=tid,
+            parent_observation_id=None,
+            latency=0.5,
             input={"message": "合成问题", "unused": "private-extra"},
             tags=["voice"],
             output={"reply": "回答", "extra": "private-extra"},
@@ -396,24 +456,40 @@ def test_v4_harvest_joins_score_subjects_and_limits_metadata(monkeypatch):
         )
         for tid in ["a", "b", "c"]
     ]
+    api.scores_v3.get_many_v3.return_value.meta.cursor = None
     api.scores_v3.get_many_v3.return_value.data = [
-        SimpleNamespace(name="voice_ux", value=0.4, subject=SimpleNamespace(kind="trace", id="a")),
         SimpleNamespace(
-            name="voice_ux", value=0.3, subject=SimpleNamespace(kind="observation", trace_id="b")
+            id="s1", name="voice_ux", value=0.4, subject=SimpleNamespace(kind="trace", id="a")
         ),
-        SimpleNamespace(name="voice_ux", value=0.95, subject=SimpleNamespace(kind="trace", id="c")),
+        SimpleNamespace(
+            id="s2",
+            name="voice_ux",
+            value=0.3,
+            subject=SimpleNamespace(kind="observation", trace_id="b"),
+        ),
+        SimpleNamespace(
+            id="s3", name="voice_ux", value=0.95, subject=SimpleNamespace(kind="trace", id="c")
+        ),
     ]
     queues = api.annotation_queues
-    queues.list_queues.return_value.data = []
-    queues.create_queue.return_value.id = "q"
-    queues.create_queue_item.side_effect = [None, RuntimeError("rejected")]
+    queues.list_queues.return_value.meta.total_pages = 1
+    queues.list_queues.return_value.data = [
+        SimpleNamespace(id="q", name="review", score_config_ids=["task_result"])
+    ]
+    queues.list_queue_items.return_value.meta.total_pages = 0
+    queues.list_queue_items.return_value.data = []
+    queues.create_queue_item.side_effect = [
+        SimpleNamespace(queue_id="q", object_type="TRACE", object_id="a"),
+        RuntimeError("rejected"),
+    ]
     result = harvest_traces_to_dataset_candidates(
-        tag="voice", max_score=0.5, enqueue_queue="review"
+        tag="voice", max_score=0.5, enqueue_queue="review", include_redacted_io=True
     )
     assert "trace_context" in api.observations.get_many.call_args.kwargs["fields"]
     assert api.scores_v3.get_many_v3.call_args.kwargs["fields"] == "subject"
-    assert queues.create_queue.call_args.kwargs["score_config_ids"] == []
+    queues.create_queue.assert_not_called()
     assert [i.metadata["enqueued_queue"] for i in result.items] == ["review", None]
+    assert result.items[0].input["message"] == "合成问题"
     assert "private-extra" not in result.model_dump_json()
 
 

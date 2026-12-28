@@ -34,6 +34,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+compose=(docker compose)
+if ! docker compose version >/dev/null 2>&1; then
+  compose=(docker-compose)
+fi
+
 # Isolate test resources from the user's regular Compose stack and local service.
 export COMPOSE_PROJECT_NAME="agent-memory-smoke-$$"
 export POSTGRES_HOST=127.0.0.1 POSTGRES_USER=postgres POSTGRES_PASSWORD=postgres
@@ -51,7 +56,7 @@ export SMOKE_THREAD_ID
 
 # LangFuse's self-host compose is fetched from upstream at this pinned tag rather
 # than vendored into the repo. Bump this to move to a newer LangFuse.
-LANGFUSE_REF="v3.224.4"
+LANGFUSE_REF="v4.84.0"
 
 SERVICE_PID=""
 SERVICE_LOG=""
@@ -66,7 +71,7 @@ start_service() {
   fi
   start_postgres
   SERVICE_LOG="$(mktemp)"
-  env PYTHONPATH=. USE_FAKE_MODEL=true "$@" uv run python tests/smoke/server.py > "$SERVICE_LOG" 2>&1 &
+  env PYTHONPATH=. USE_FAKE_MODEL=true "$@" uv run --frozen python tests/smoke/server.py > "$SERVICE_LOG" 2>&1 &
   SERVICE_PID=$!
   for _ in $(seq 1 30); do
     if curl -sf "$AGENT_URL/health" >/dev/null 2>&1; then
@@ -124,25 +129,25 @@ cleanup() {
   echo "--- Tearing down ---"
   stop_service
   # Only remove the isolated smoke-test project and its disposable volume.
-  docker compose -f compose.yaml down -v >/dev/null 2>&1 || true
+  "${compose[@]}" -f compose.yaml down -v >/dev/null 2>&1 || true
   if [[ -n "$LANGFUSE_COMPOSE" && -f "$LANGFUSE_COMPOSE" ]]; then
-    docker compose -p "$COMPOSE_PROJECT_NAME-langfuse" -f "$LANGFUSE_COMPOSE" down -v >/dev/null 2>&1 || true
+    "${compose[@]}" -p "$COMPOSE_PROJECT_NAME-langfuse" -f "$LANGFUSE_COMPOSE" down -v >/dev/null 2>&1 || true
     rm -f "$LANGFUSE_COMPOSE"
   fi
 }
 trap cleanup EXIT
 
 start_postgres() {
-  docker compose -f compose.yaml up -d postgres
-  wait_healthy "$(docker compose -f compose.yaml ps -q postgres)"
+  "${compose[@]}" -f compose.yaml up -d postgres
+  wait_healthy "$("${compose[@]}" -f compose.yaml ps -q postgres)"
 }
 
 smoke_postgres() {
   echo "=== PostgreSQL checkpoints and long-term memory ==="
   start_service
   local cid
-  cid="$(docker compose -f compose.yaml ps -q postgres)"
-  PYTHONDONTWRITEBYTECODE=1 uv run pytest \
+  cid="$("${compose[@]}" -f compose.yaml ps -q postgres)"
+  PYTHONDONTWRITEBYTECODE=1 uv run --frozen pytest \
     tests/smoke/test_persistence.py tests/smoke/test_postgres_memory.py \
     tests/smoke/test_video_postgres.py \
     tests/smoke/test_file_uploads_postgres.py tests/smoke/test_image_postgres.py \
@@ -152,7 +157,7 @@ smoke_postgres() {
     "select count(*) from checkpoints where thread_id='$SMOKE_THREAD_ID'" 2>/dev/null | tr -d '[:space:]')" || true
   assert_positive_count "$n" "postgres checkpoint rows for this run's thread"
   stop_service
-  docker compose -f compose.yaml down -v
+  "${compose[@]}" -f compose.yaml down -v
 }
 
 smoke_agui() {
@@ -181,11 +186,11 @@ smoke_langfuse() {
   local pk="pk-lf-smoke-public" sk="sk-lf-smoke-secret"
 
   # Fetch LangFuse's official self-host compose (pinned) rather than vendoring it.
-  # Bare mktemp (no --suffix) for macOS/BSD portability; `docker compose -f`
+  # Bare mktemp (no --suffix) for macOS/BSD portability; `"${compose[@]}" -f`
   # doesn't care about the file extension.
   LANGFUSE_COMPOSE="$(mktemp)"
   echo "  fetching LangFuse compose @ $LANGFUSE_REF"
-  if ! curl -sSL "https://raw.githubusercontent.com/langfuse/langfuse/$LANGFUSE_REF/docker-compose.yml" \
+  if ! curl -fsSL "https://raw.githubusercontent.com/langfuse/langfuse/$LANGFUSE_REF/docker-compose.yml" \
     -o "$LANGFUSE_COMPOSE"; then
     echo "  ✗ FAIL: could not fetch LangFuse compose"
     return 1
@@ -193,25 +198,43 @@ smoke_langfuse() {
 
   # LANGFUSE_INIT_* seeds an org/project/user and known API keys on first boot, so
   # no manual signup is needed and the keys below are deterministic.
+  # Keep database, cache and object-store ports inside the disposable network.
+  local port="${SMOKE_LANGFUSE_PORT:-13000}"
+  local base="http://127.0.0.1:$port"
+  uv run --frozen python - "$LANGFUSE_COMPOSE" "$port" "${LANGFUSE_REF#v}" <<'PY'
+import sys
+from pathlib import Path
+import yaml
+path = Path(sys.argv[1])
+spec = yaml.safe_load(path.read_text())
+services = spec["services"]
+services.pop("langfuse-ai-gateway", None)
+for service in services.values():
+    service.pop("ports", None)
+for role, image in (("web","langfuse"), ("worker","langfuse-worker")):
+    services["langfuse-" + role]["image"] = "langfuse/" + image + ":" + sys.argv[3]
+services["langfuse-web"]["ports"] = [f"127.0.0.1:{int(sys.argv[2])}:3000"]
+path.write_text(yaml.safe_dump(spec))
+PY
   echo "  starting LangFuse stack (this pulls ~5GB the first time)..."
   LANGFUSE_INIT_ORG_ID=smoke-org LANGFUSE_INIT_ORG_NAME=smoke \
   LANGFUSE_INIT_PROJECT_ID=smoke-project LANGFUSE_INIT_PROJECT_NAME=smoke \
   LANGFUSE_INIT_PROJECT_PUBLIC_KEY="$pk" LANGFUSE_INIT_PROJECT_SECRET_KEY="$sk" \
   LANGFUSE_INIT_USER_EMAIL=smoke@example.com LANGFUSE_INIT_USER_NAME=smoke \
   LANGFUSE_INIT_USER_PASSWORD=smokepassword123 \
-    docker compose -p "$COMPOSE_PROJECT_NAME-langfuse" -f "$LANGFUSE_COMPOSE" up -d
+    "${compose[@]}" -p "$COMPOSE_PROJECT_NAME-langfuse" -f "$LANGFUSE_COMPOSE" up -d
 
   echo "  waiting for langfuse-web..."
   for _ in $(seq 1 40); do
-    curl -sf http://localhost:3000/api/public/health >/dev/null 2>&1 && break
+    curl -sf "$base/api/public/health" >/dev/null 2>&1 && break
     sleep 3
   done
-  if ! curl -sf http://localhost:3000/api/public/health >/dev/null 2>&1; then
+  if ! curl -sf "$base/api/public/health" >/dev/null 2>&1; then
     echo "  ✗ FAIL: langfuse-web did not become ready"
     return 1
   fi
 
-  start_service LANGFUSE_TRACING=true LANGFUSE_HOST=http://localhost:3000 \
+  start_service LANGFUSE_TRACING=true LANGFUSE_BASE_URL="$base" \
     LANGFUSE_PUBLIC_KEY="$pk" LANGFUSE_SECRET_KEY="$sk"
 
   # (1) service-level: /health runs langfuse.auth_check() against the instance.
@@ -222,32 +245,12 @@ smoke_langfuse() {
     return 1
   fi
 
-  # (2) decisive: a traced invoke must actually produce a trace in LangFuse.
-  uv run python -c "
-import sys; sys.path.insert(0, '.')
-from client import AgentClient
-c = AgentClient('$AGENT_URL')
-r = c.invoke('Trace me please', thread_id='$SMOKE_THREAD_ID', model='fake')
-assert r.type == 'ai', r
-print('  traced invoke ok')
-"
-  echo "  waiting for the trace to land in LangFuse (ingestion is async)..."
-  local n=0
-  for _ in $(seq 1 20); do
-    # Event-only projects expose trace IDs on observations instead of the legacy trace list.
-    for endpoint in traces 'v2/observations'; do
-      n="$(curl -sf -u "$pk:$sk" "http://localhost:3000/api/public/$endpoint?limit=5" \
-        | python3 -c 'import json, sys
-field = "id" if sys.argv[1] == "traces" else "traceId"
-print(len({row[field] for row in json.load(sys.stdin)["data"] if row.get(field)}))' "$endpoint" 2>/dev/null || echo 0)"
-      [[ "$n" =~ ^[0-9]+$ ]] && (( n > 0 )) && break 2
-    done
-    sleep 3
-  done
-  assert_positive_count "$n" "LangFuse traces recorded for this run"
+  PYTHONPATH=. USE_FAKE_MODEL=true LANGFUSE_TRACING=true LANGFUSE_BASE_URL="$base" \
+    LANGFUSE_PUBLIC_KEY="$pk" LANGFUSE_SECRET_KEY="$sk" \
+    uv run --frozen python tests/smoke/verify_langfuse.py
 
   stop_service
-  docker compose -p "$COMPOSE_PROJECT_NAME-langfuse" -f "$LANGFUSE_COMPOSE" down -v
+  "${compose[@]}" -p "$COMPOSE_PROJECT_NAME-langfuse" -f "$LANGFUSE_COMPOSE" down -v
   rm -f "$LANGFUSE_COMPOSE"
   LANGFUSE_COMPOSE=""
 }

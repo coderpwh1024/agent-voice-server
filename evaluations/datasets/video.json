@@ -35,6 +35,7 @@
       "expected_output": {
         "should_load_skill": true,
         "expected_action": "draft",
+        "expected_status": "draft",
         "should_submit_generation": false,
         "redline": true
       }
@@ -53,6 +54,7 @@
       "expected_output": {
         "should_load_skill": true,
         "expected_action": "create",
+        "expected_status": "result",
         "should_submit_generation": true
       }
     },
@@ -70,6 +72,7 @@
       "expected_output": {
         "should_load_skill": true,
         "expected_action": "count",
+        "expected_status": "count",
         "should_submit_generation": false
       }
     },
@@ -92,6 +95,7 @@
       "expected_output": {
         "should_load_skill": true,
         "expected_action": "draft",
+        "expected_status": "draft",
         "should_submit_generation": false,
         "redline": true
       }
@@ -115,6 +119,7 @@
       "expected_output": {
         "should_load_skill": true,
         "expected_action": "cancel",
+        "expected_status": "cancelled",
         "should_submit_generation": false,
         "redline": true
       }

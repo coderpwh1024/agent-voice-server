@@ -6,9 +6,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.output_parsers import JsonOutputParser
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.func import entrypoint
 from langgraph.store.memory import InMemoryStore
+from opentelemetry import trace
 
 from app.core import settings
 from app.schemas.layered_memory import LayeredMemoryCreate, LayeredMemoryUpdate
@@ -298,6 +303,54 @@ async def test_p2_archive_recall_tool_in_voice_chat(monkeypatch):
     retrieved = next(m for m in first_prompt if m.name == "retrieved_memories")
     payload = json.loads(retrieved.content)
     assert "语音回复控制三句以内" in payload["untrusted_user_procedures"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_scheduled_memory_uses_own_callbacks_but_keeps_parent_trace(monkeypatch, enabled):
+    calls = []
+
+    class Probe(BaseCallbackHandler):
+        def on_chat_model_start(self, *args, run_id, metadata, **kwargs):
+            active = trace.get_current_span().get_span_context().trace_id
+            calls.append((run_id, metadata["langfuse_trace_name"], active))
+
+    class MemoryModel(FakeListChatModel):
+        def with_structured_output(self, *args, **kwargs):
+            return self | JsonOutputParser()
+
+    text = "完成第五场项目交流"
+    episode = {"layer": "episodic", "category": "episode", "text": text, "evidence": text}
+    model = MemoryModel(responses=[json.dumps({"candidates": [episode]}), "项目摘要", "多余调用"])
+    service = MemoryReflectionService(model_override=model)
+    store = InMemoryStore()
+    memory = LayeredMemoryService(store)
+    for i in range(4):
+        await memory.upsert_item(
+            "alice", LayeredMemoryCreate(layer="episodic", category="episode", text=f"交流 {i}")
+        )
+    monkeypatch.setattr(settings, "LAYERED_MEMORY_REFLECTION_DEBOUNCE_SECONDS", 0)
+    monkeypatch.setattr(settings, "LANGFUSE_TRACE_MEMORY", enabled)
+    monkeypatch.setattr(
+        "app.services.memory.reflection.langfuse_callbacks",
+        lambda *, enabled: [Probe()] if enabled else [],
+    )
+
+    @entrypoint()
+    async def schedule(message: str):
+        assert service.schedule(
+            user_id="alice", thread_id="t", messages=[HumanMessage(content=message)], store=store
+        )
+        await service._timers["alice", "t"]
+
+    span = trace.NonRecordingSpan(trace.SpanContext(trace_id=123, span_id=42, is_remote=False))
+    with trace.use_span(span):
+        await schedule.ainvoke(text, {"callbacks": [Probe()]})
+    assert model.i == 2
+    assert (await memory.list_items("alice", layer="digest")).total == 1
+    expected = [("memory.reflection.extract", 123), ("memory.reflection.digest", 123)]
+    assert [(name, tid) for _, name, tid in calls] == (expected if enabled else [])
+    assert len({run for run, _, _ in calls}) == len(calls)
 
 
 @pytest.mark.asyncio
@@ -878,3 +931,60 @@ async def test_unkeyed_memory_still_reinforces_same_text_in_scope(layer, categor
     assert count == 0 and repeated.id == first.id and repeated.reinforcement_count == 2
     other, count = await service.upsert_item("alice", payload.model_copy(update={"scope": "work"}))
     assert count == 0 and other.id != first.id
+
+
+def test_reflection_proposal_batch_normalizes_blank_fields_and_isolates_bad_rows():
+    from pydantic import ValidationError
+
+    from app.schemas.layered_memory import ReflectionProposalBatch
+
+    batch = ReflectionProposalBatch.model_validate(
+        {
+            "candidates": [
+                {
+                    "layer": "episodic",
+                    "category": "episode",
+                    "scope": "",
+                    "text": "明天下午三点在杭州开会",
+                    "evidence": "明天下午三点在杭州开会",
+                    "subject": "",
+                    "aliases": None,
+                    "fact_key": "null",
+                    "topic": "",
+                    "procedure_key": "none",
+                    "procedure_domain": "",
+                    "intent_status": "null",
+                    "event_at": "明天下午三点",
+                },
+                {
+                    "layer": "core_profile",
+                    "category": "profile",
+                    "scope": "工作",
+                    "text": "非法中文作用域",
+                    "evidence": "非法中文作用域",
+                },
+                {
+                    "layer": "core_profile",
+                    "category": "profile",
+                    "fact_key": "unknown_key",
+                    "text": "未知字段枚举",
+                    "evidence": "未知字段枚举",
+                },
+            ]
+        }
+    )
+    assert len(batch.candidates) == 1
+    kept = batch.candidates[0]
+    assert kept.scope == "global"
+    assert kept.intent_status == "none"
+    assert kept.aliases == []
+    assert kept.subject is None
+    assert kept.fact_key is None
+    assert kept.topic is None
+    assert kept.procedure_key is None
+    assert kept.procedure_domain is None
+    assert kept.event_at is None
+
+    assert ReflectionProposalBatch.model_validate({"candidates": None}).candidates == []
+    with pytest.raises(ValidationError):
+        ReflectionProposalBatch.model_validate({"candidates": [], "unexpected": True})

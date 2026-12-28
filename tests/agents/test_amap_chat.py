@@ -11,6 +11,7 @@ from pydantic import SecretStr
 from app.agents.amap_chat import _tool_spec
 from app.agents.chat import answer_chat
 from app.core import settings
+from app.core.evaluation_evidence import capture_evidence
 from app.schemas.location import DeviceLocation
 from app.services import amap_mcp
 from app.services.amap_mcp import AmapMcpService
@@ -204,7 +205,10 @@ async def test_amap_weather_uses_discovered_read_only_tool_and_returns_answer(am
         ),
         AIMessage(content="杭州今天晴。"),
     )
-    response = await answer_chat(model, [HumanMessage(content="杭州今天天气如何？")], CONFIG)
+    with capture_evidence(enabled=True) as evidence:
+        response = await answer_chat(model, [HumanMessage(content="杭州今天天气如何？")], CONFIG)
+    summary = evidence.snapshot()["tool_result"]
+    assert "maps_weather" in summary and "weather=晴" in summary and "杭州" not in summary
 
     assert response.content == "杭州今天晴。"
     assert response.response_metadata["map_status"] == "succeeded"

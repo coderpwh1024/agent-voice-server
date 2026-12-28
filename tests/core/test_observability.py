@@ -33,6 +33,8 @@ async def test_langfuse_uses_one_configured_project(monkeypatch, enabled: bool) 
             public_key="example-public",
             secret_key="example-secret",
             base_url="http://127.0.0.1:3000/",
+            mask=observability.mask_trace_data,
+            mask_otel_spans=observability.mask_exported_spans,
         )
         create_callback.assert_called_once_with(public_key="example-public")
         get_client.assert_called_once_with(public_key="example-public")
@@ -124,10 +126,9 @@ def test_online_scoring_respects_toggle_and_feedback_bridge(monkeypatch) -> None
     assert observability.record_online_score("turn_succeeded", True) is True
     assert client.create_score.call_count == 2
 
-    observability.register_run_trace("run-xyz-1", "b" * 32)
     assert (
         observability.record_langfuse_feedback(
-            run_id="run-xyz-1", key="thumbs", score=1.0, comment="great"
+            run_id="run-xyz-1", trace_id="b" * 32, key="thumbs", score=1.0, comment="great"
         )
         is True
     )
@@ -138,6 +139,44 @@ def test_online_scoring_respects_toggle_and_feedback_bridge(monkeypatch) -> None
     assert last_call["comment"] == "great"
     assert observability.score_voice_friendliness("简明清晰的语音回复。") == 1.0
     assert observability.score_voice_friendliness("**粗体** https://example.com") < 0.5
+
+
+def test_feedback_never_guesses_trace_and_retries_use_the_same_score_id(monkeypatch) -> None:
+    client = Mock()
+    monkeypatch.setattr(observability, "langfuse_client", lambda: client)
+    run_id = "847c6285-8fc9-4560-a83f-4e6285809254"
+    for missing in (None, "", "0" * 32, "not-a-trace"):
+        assert not observability.record_langfuse_feedback(
+            run_id=run_id, trace_id=missing, key="human-feedback-stars", score=0.2
+        )
+    client.create_score.assert_not_called()
+    for run, key, score in (
+        (run_id, "human-feedback-stars", 0.2),
+        (run_id, "human-feedback-stars", 0.2),
+        (run_id, "human-feedback-stars", 0.8),
+        (run_id, "rating", 0.2),
+        ("other-run", "human-feedback-stars", 0.2),
+    ):
+        assert observability.record_langfuse_feedback(
+            run_id=run, trace_id="a" * 32, key=key, score=score
+        )
+    first, repeated, edited, other_key, other_run = [
+        call.kwargs["score_id"] for call in client.create_score.call_args_list
+    ]
+    assert first and first == repeated == edited
+    assert len({first, other_key, other_run}) == 3
+
+
+def test_run_callbacks_preserve_parent_and_skip_missing_instrumentation(monkeypatch) -> None:
+    monkeypatch.setattr(observability, "_langfuse_project_key", lambda: "pk-test")
+    monkeypatch.setattr(observability, "current_langfuse_trace_id", lambda: "b" * 32)
+    create = Mock()
+    monkeypatch.setattr(observability, "CallbackHandler", create)
+    assert observability.langfuse_run_callbacks() == ("b" * 32, [create.return_value])
+    create.assert_called_once_with(public_key="pk-test")
+    assert observability.langfuse_run_callbacks(enabled=False) == (None, [])
+    create.side_effect = RuntimeError("callback unavailable")
+    assert observability.langfuse_run_callbacks() == (None, [])
 
 
 def test_langfuse_callbacks_binds_shared_trace_id_when_provided(monkeypatch) -> None:
@@ -177,3 +216,36 @@ def test_langfuse_callback_handler_downgrades_cancellation_to_warning() -> None:
     level, message = handler._get_error_level_and_status_message(RuntimeError("private input"))
     assert level == "ERROR"
     assert message == "RuntimeError"
+
+
+def test_feedback_blocks_reserved_keys_and_forwards_timestamp_and_score_id(monkeypatch) -> None:
+    from datetime import UTC, datetime
+
+    client = Mock()
+    monkeypatch.setattr(observability, "langfuse_client", lambda: client)
+    for reserved in ("first_playback_ack_ms", "card_gate", "v0123456789_intent_main"):
+        assert not observability.record_langfuse_feedback(
+            run_id="run-1", trace_id="a" * 32, key=reserved, score=1.0
+        )
+    client.create_score.assert_not_called()
+
+    created = datetime(2026, 12, 26, 23, 59, tzinfo=UTC)
+    assert observability.record_langfuse_feedback(
+        run_id="run-1",
+        trace_id="a" * 32,
+        key="human-feedback-stars",
+        score=0.8,
+        timestamp=created,
+    )
+    assert client.create_score.call_args.kwargs["timestamp"] == created
+
+    assert observability._write_score_safe(
+        client, trace_id="a" * 32, name="state", value="ok", score_id="sid-str", timestamp=created
+    )
+    assert client.create_score.call_args.kwargs["score_id"] == "sid-str"
+    assert client.create_score.call_args.kwargs["timestamp"] == created
+    assert observability._write_score_safe(
+        client, trace_id="a" * 32, name="flag", value=True, score_id="sid-bool", timestamp=created
+    )
+    assert client.create_score.call_args.kwargs["score_id"] == "sid-bool"
+    assert client.create_score.call_args.kwargs["timestamp"] == created

@@ -23,6 +23,7 @@ from pydantic import (
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.gateway_config import GatewayConfig
+from app.core.judge_config import OnlineJudgePolicy
 from app.core.skills import EmailSkill, SkillDefinition
 from app.core.speech import validate_speech_configuration
 from app.schemas.image import ImageModel
@@ -292,6 +293,7 @@ class Settings(BaseSettings):
     EVAL_JUDGE_MODEL: str | None = None
     EVAL_VLM_JUDGE_MODEL: str | None = None
     EVAL_MAX_CONCURRENCY: int = Field(default=4, ge=1, le=32)
+    EVAL_DAILY_MAX_CALLS: int | None = Field(default=None, gt=0)
     EVAL_UPLOAD_TO_LANGFUSE: bool = True
     EVAL_ALLOW_LIVE_MEDIA_GENERATION: bool = False
     EVAL_PASS_K: int = Field(default=1, ge=1, le=5)
@@ -452,6 +454,7 @@ class Settings(BaseSettings):
     NACOS_GATEWAY_DATA_ID: str = Field(
         default="agent-voice-gateway.yaml", pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
     )
+    _online_judge_policy: OnlineJudgePolicy | None = PrivateAttr(default=None)
     _llm_gateway: GatewayConfig = PrivateAttr(default_factory=GatewayConfig)
     NACOS_STORAGE_CONFIG_REQUIRED: bool = True
     NACOS_REGISTER_SERVICE: bool = True
@@ -471,6 +474,25 @@ class Settings(BaseSettings):
     AZURE_OPENAI_DEPLOYMENT_MAP: dict[str, str] = Field(
         default_factory=dict, description="Map of model names to Azure deployment IDs"
     )
+
+    @property
+    def ONLINE_JUDGE_POLICY(self) -> OnlineJudgePolicy:
+        """Only the evaluations section of the main Nacos document can enable judging."""
+        return self._online_judge_policy or OnlineJudgePolicy(
+            max_concurrency=self.EVAL_MAX_CONCURRENCY
+        )
+
+    @property
+    def ONLINE_JUDGE_MODEL(self) -> str | None:
+        return self.ONLINE_JUDGE_POLICY.model
+
+    @property
+    def ONLINE_JUDGE_MAX_CONCURRENCY(self) -> int:
+        return self.ONLINE_JUDGE_POLICY.max_concurrency
+
+    @property
+    def ONLINE_JUDGE_DAILY_MAX_CALLS(self) -> int | None:
+        return self.ONLINE_JUDGE_POLICY.daily_max_calls
 
     @property
     def LLM_GATEWAY(self) -> GatewayConfig:

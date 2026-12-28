@@ -11,6 +11,7 @@ RUN pip install --no-cache-dir uv==0.11.32
 RUN uv sync --frozen --no-install-project --no-dev
 
 COPY app/ ./app/
+COPY evaluations/*.py evaluations/scorecard.json ./evaluations/
 COPY config/ ./config/
 
 CMD ["python", "-m", "app"]

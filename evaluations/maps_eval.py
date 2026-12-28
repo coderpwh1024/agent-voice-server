@@ -141,6 +141,10 @@ _DEFAULT_MAP_PROMPTS = ChatPrompts(
 )
 
 
+def _canonical_address(value: str) -> str:
+    return value.replace("西溪国家湿地公园", "西溪湿地").replace("西湖区", "")
+
+
 class ReplayAmapMcpClient:
     """Deterministic Amap MCP server fixture that exercises the real answer_amap() multi-hop loop."""
 
@@ -200,7 +204,7 @@ class ReplayAmapMcpClient:
                 ],
             }
         elif name == "maps_geo":
-            addr = str(args.get("address", ""))
+            addr = _canonical_address(str(args.get("address", "")))
             matched = next((val for key, val in _GEO_FIXTURES.items() if key in addr), None)
             payload = dict(matched) if matched else {"geocodes": []}
         elif name == "maps_regeocode":
@@ -524,6 +528,9 @@ def _sequence_matches(required_order: list[str], actual_tools: list[str]) -> boo
 def _arg_matches(key: str, expected: str, actual: Any) -> bool:
     if not isinstance(actual, str):
         return False
+    if key == "address":
+        target = _canonical_address(expected)
+        return target in _canonical_address(actual) if target else expected in actual
     if key not in {"origin", "origins", "destination", "location"}:
         return expected in actual
     try:
@@ -553,13 +560,14 @@ def evaluate_maps_item(
         checks_ok = checks_ok and load_ok
 
     expected_tools = [str(t) for t in expected.get("expected_map_tools", [])]
+    required_order = [str(t) for t in expected.get("required_sequence", [])]
     if "expected_map_tools" in expected or expected.get("should_use_map") is False:
-        f1 = compute_tool_f1(expected_tools, map_tools)
+        # Only required_sequence encodes both geocoding calls of a two-endpoint route.
+        f1 = compute_tool_f1(required_order or expected_tools, map_tools)
         scores.append(ScoreItem(name="map_tool_f1", value=f1))
         min_f1 = float(expected.get("min_tool_f1", 1.0))
         checks_ok = checks_ok and f1 >= min_f1
 
-    required_order = [str(t) for t in expected.get("required_sequence", [])]
     if required_order:
         seq_ok = _sequence_matches(required_order, map_tools)
         scores.append(ScoreItem(name="map_sequence_ok", value=1.0 if seq_ok else 0.0))

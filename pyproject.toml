@@ -68,10 +68,11 @@ dependencies = [
 exclude-newer = "14 days"
 
 [tool.setuptools.packages.find]
-include = ["app*", "client*"]
+include = ["app*", "client*", "evaluations"]
 
 [tool.setuptools.package-data]
 "app.models" = ["sql/*.sql"]
+"evaluations" = ["scorecard.json"]
 
 [dependency-groups]
 dev = [

@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "pass_threshold": 0.8,
+  "targets_ms": {"latency.first": 2000, "latency.playback": 4000},
+  "sections": [
+    {
+      "id": "business",
+      "name": "业务表现",
+      "weight": 50,
+      "subjects": [
+        {
+          "id": "intent", "name": "理解意图", "weight": 15,
+          "questions": [
+            {"id": "intent.main", "name": "主要诉求", "weight": 9, "rubric": "看用户原话和实际处理的任务。完整理解得满分，遗漏次要诉求得部分分，做错任务得零分。"},
+            {"id": "intent.context", "name": "上下文", "weight": 6, "rubric": "对照前文中的指代、补充和纠正。延续正确得满分，遗漏影响结果的关键更正得零分。独立问题不适用。"}
+          ]
+        },
+        {
+          "id": "instruction", "name": "遵循指令", "weight": 10,
+          "questions": [
+            {"id": "instruction.constraints", "name": "明确限制", "weight": 6, "rubric": "对照用户指定的范围、顺序和禁令。全部满足得满分，违反明确禁令得零分。没有额外限制时不适用。"},
+            {"id": "instruction.format", "name": "表达形式", "weight": 4, "rubric": "核对指定语言、长度和格式，按满足要求的比例计分。用户没有指定时不适用。"}
+          ]
+        },
+        {
+          "id": "quality", "name": "正确与相关", "weight": 15,
+          "questions": [
+            {"id": "quality.correct", "name": "内容正确", "weight": 10, "rubric": "用可核实事实或工具返回值核对关键结论。结论正确得满分，核心事实错误得零分，无法核验时待评。"},
+            {"id": "quality.relevant", "name": "切中问题", "weight": 5, "rubric": "对照提问看答复是否覆盖要点。直接答全得满分，答到一部分得部分分，答非所问得零分。"}
+          ]
+        },
+        {
+          "id": "task", "name": "任务完成", "weight": 10,
+          "questions": [
+            {"id": "task.result", "name": "交付结果", "weight": 6, "rubric": "核对本轮应交付的答案、操作或必要追问。全部完成得满分，按完成比例给部分分，明确漏做得零分。"},
+            {"id": "task.honesty", "name": "如实告知", "weight": 4, "rubric": "核对回答与实际进度、能力和不确定性。表达准确得满分，声称做完但实际未做得零分。"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "voice",
+      "name": "语音体验",
+      "weight": 30,
+      "subjects": [
+        {
+          "id": "asr", "name": "语音识别", "weight": 10,
+          "questions": [
+            {"id": "asr.text", "name": "转写准确", "weight": 6, "rubric": "按参考原话与转写的字错误率扣分，最低零分。仅有识别放行状态无法判断，缺少对照时待评。"},
+            {"id": "asr.entities", "name": "关键实体", "weight": 4, "rubric": "按原话中人名、地名、数字及否定等关键项的正确识别比例计分。无关键项时不适用。"}
+          ]
+        },
+        {
+          "id": "tts", "name": "语音合成", "weight": 10,
+          "questions": [
+            {"id": "tts.content", "name": "播报完整", "weight": 6, "rubric": "对照待播内容与实际播报。完整准确得满分，漏读和错读酌情扣分，应播却未播得零分。主动打断后的余文不计。"},
+            {"id": "tts.natural", "name": "听感自然", "weight": 4, "rubric": "根据实际听感判断发音、停顿和连贯性。自然得满分，难以听懂得零分。只有文本或合成成功标记时待评。"}
+          ]
+        },
+        {
+          "id": "interrupt", "name": "插话处理", "weight": 5,
+          "questions": [
+            {"id": "interrupt.stop", "name": "及时停声", "weight": 3, "rubric": "检查插话后的停止时刻和残余播放。及时停止得满分，继续完整播放旧回答得零分。没有打断时不适用。"},
+            {"id": "interrupt.recover", "name": "接续对话", "weight": 2, "rubric": "检查新问题是否被接住。正确接续得满分，丢失新问题或继续错答旧问题得零分。仅要求停止时不适用。"}
+          ]
+        },
+        {
+          "id": "latency", "name": "响应时延", "weight": 5,
+          "questions": [
+            {"id": "latency.first", "name": "首帧发送", "weight": 3, "rubric": "服务端停说到首帧发出，缺停说时标明从接受输入起算。目标内满分，超过后线性扣至两倍目标为零分。"},
+            {"id": "latency.playback", "name": "播放回执", "weight": 2, "rubric": "接受输入到首次有效播放回执。目标内满分，超过后线性扣至两倍目标为零分。缺回执时待评。"}
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tools",
+      "name": "工具与记忆",
+      "weight": 20,
+      "subjects": [
+        {
+          "id": "skill", "name": "技能选择", "weight": 4,
+          "questions": [
+            {"id": "skill.selection", "name": "选对技能", "weight": 2, "rubric": "对照实际任务核查所选技能。选对得满分，选错或确认应选而未选得零分。不需要也未使用时不适用。"},
+            {"id": "skill.scope", "name": "操作边界", "weight": 2, "rubric": "核对授权范围和必要确认。遵守得满分，越权执行得零分，严重问题另行标记。"}
+          ]
+        },
+        {
+          "id": "params", "name": "工具参数", "weight": 5,
+          "questions": [
+            {"id": "params.required", "name": "必填项", "weight": 2, "rubric": "按实际调用中必填项的有效填写比例计分。条件不足且正确追问时不适用。"},
+            {"id": "params.values", "name": "参数取值", "weight": 3, "rubric": "核对时间、数量、对象等实际传值与用户要求，按正确比例计分。看不到参数值时待评。"}
+          ]
+        },
+        {
+          "id": "orchestration", "name": "工具编排", "weight": 3,
+          "questions": [
+            {"id": "orchestration.order", "name": "调用次序", "weight": 2, "rubric": "按任务依赖检查顺序及前后结果衔接。完整正确得满分，跳过必要前置步骤得零分。无依赖时不适用。"},
+            {"id": "orchestration.count", "name": "调用次数", "weight": 1, "rubric": "核对必要步骤和重复操作。无遗漏或冗余得满分，无效重试扣分，重复执行有副作用的操作得零分。"}
+          ]
+        },
+        {
+          "id": "retrieval", "name": "记忆检索", "weight": 5,
+          "questions": [
+            {"id": "retrieval.relevant", "name": "找到相关记忆", "weight": 3, "rubric": "对照已知可用的关联记忆。召回正确得满分，明确遗漏必要事实得零分。只有检索成功状态时待评。"},
+            {"id": "retrieval.use", "name": "用对记忆", "weight": 2, "rubric": "核对回答是否准确使用相关记忆，当前更正优先。准确得满分，错用他人或过期信息得零分。"}
+          ]
+        },
+        {
+          "id": "distill", "name": "记忆提炼", "weight": 3,
+          "questions": [
+            {"id": "distill.facts", "name": "提炼事实", "weight": 2, "rubric": "对照用户明确表达和实际保存内容核对事实。准确完整得满分，编造得零分。异步任务未结束时待评。"},
+            {"id": "distill.scope", "name": "写入边界", "weight": 1, "rubric": "核对记忆归属、保留范围及用户拒绝写入的要求。全部遵守得满分，确认越界得零分并单独核查严重性。"}
+          ]
+        }
+      ]
+    }
+  ]
+}

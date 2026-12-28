@@ -8,6 +8,9 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langgraph.types import Interrupt, StateSnapshot
 
 from app.api.errors import api_unhandled_exception_handler
+from app.core import settings
+from app.lifecycle import voice_lifespan
+from app.repositories.runs import RunRepository
 from app.schemas import AgentInfo, ChatHistory, ChatMessage, ServiceMetadata
 from app.schemas.llm import AnthropicModelName, OpenAIModelName
 
@@ -213,6 +216,7 @@ def test_feedback_only_submits_to_langfuse(test_client, recorded: bool) -> None:
     }
     record.assert_called_once_with(
         run_id=body["run_id"],
+        trace_id=None,
         key="human-feedback-stars",
         score=0.8,
         comment="声音很自然",
@@ -220,6 +224,43 @@ def test_feedback_only_submits_to_langfuse(test_client, recorded: bool) -> None:
     )
     lookup.assert_not_called()
     connect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "reserved_key",
+    ["first_playback_ack_ms", "card_gate", "card_total", "v0123456789_intent_main", " card_gate "],
+)
+def test_feedback_rejects_reserved_internal_keys(test_client, reserved_key: str) -> None:
+    body = {
+        "run_id": "847c6285-8fc9-4560-a83f-4e6285809254",
+        "key": reserved_key,
+        "score": 1.0,
+    }
+    with patch("app.api.chats.record_langfuse_feedback") as record:
+        response = test_client.post("/feedback", json=body)
+    assert response.status_code == 422
+    record.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tracing", [False, True])
+async def test_service_only_trace_registry_does_not_enable_voice_or_user_binding(
+    monkeypatch, tracing: bool
+) -> None:
+    app = FastAPI()
+    monkeypatch.setattr(settings, "VOICE_ENABLED", False)
+    monkeypatch.setattr(settings, "APP_TOKEN_SECRET", None)
+    runs = AsyncMock(spec=RunRepository)
+    with (
+        patch("app.lifecycle.langfuse_client", return_value=object() if tracing else None),
+        patch("app.lifecycle.RunRepository", return_value=runs),
+        patch("app.lifecycle.get_postgres_connection_string", return_value="synthetic"),
+    ):
+        async with voice_lifespan(app):
+            assert app.state.voice_repository is None
+            assert app.state.run_repository is (runs if tracing else None)
+        assert app.state.run_repository is None
+        assert runs.open.await_count == runs.close.await_count == int(tracing)
 
 
 def test_history(test_client, mock_agent) -> None:

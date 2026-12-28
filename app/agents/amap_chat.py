@@ -13,6 +13,7 @@ from mcp import Client
 from mcp.types import CallToolResult, Tool
 
 from app.core import settings
+from app.core.evaluation_evidence import current_evidence
 from app.core.model_metrics import invoke_chat_model
 from app.core.observability import langfuse_observation
 from app.services.amap_mcp import AmapMcpPlaceholderKey, AmapMcpService
@@ -314,7 +315,14 @@ async def _answer_amap_impl(
                         for tc in decision.tool_calls
                     ]
                     try:
-                        observations.extend(await asyncio.gather(*tasks))
+                        results = await asyncio.gather(*tasks)
+                        observations.extend(results)
+                        if evidence := current_evidence():
+                            # Preserve planned order, independent of concurrent tool completion.
+                            for tool_call, result in zip(decision.tool_calls, results, strict=True):
+                                evidence.map_result(
+                                    tool_call["name"], tool_call["args"], result.content
+                                )
                     except BaseException as exc:
                         # A failed gather leaves its siblings running against the same MCP session.
                         for task in tasks:

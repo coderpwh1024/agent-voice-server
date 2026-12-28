@@ -15,6 +15,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 import app.services.skills.email as email
 from app.core import settings
+from app.core.evaluation_evidence import capture_evidence
 from app.lifecycle import email_skill_lifespan
 from app.schemas import UserProfile
 from app.schemas.email_skill import EmailContent
@@ -37,11 +38,12 @@ def delivery():
 @pytest.mark.asyncio
 async def test_delivery_uses_registered_address_and_logs_no_content(delivery, caplog):
     service, users, sender, redis = delivery
-    with caplog.at_level(logging.INFO):
+    with caplog.at_level(logging.INFO), capture_evidence(enabled=True) as evidence:
         result = await service.send(
             "7", "request", EmailContent(subject="私人主题", body="私人正文")
         )
     assert result.status == "sent"
+    assert evidence.snapshot() == {"tool_result": "email.send，已向注册邮箱提交发送，未经收件确认"}
     users.get_by_id.assert_awaited_once_with(7)
     sender.send_email.assert_awaited_once_with("user@example.com", "私人主题", "私人正文")
     assert redis.eval.await_count == 2
@@ -297,3 +299,75 @@ async def test_lifespan_shares_existing_resources_and_clears_service(monkeypatch
         assert service.sender is auth.sender
         assert service.redis is auth.codes.redis
     assert email.get_email_skill_service() is None
+
+
+@pytest.mark.asyncio
+async def test_spoken_confirmation_submits_registered_email_once_on_replay(delivery, monkeypatch):
+    from contextlib import nullcontext
+
+    from langchain_core.messages import HumanMessage
+
+    from app.agents.email_commands import handle_email_command
+    from app.core.skills import EMAIL_SKILL_NAME, EmailSkill
+    from app.schemas.email_skill import EmailIntent
+
+    service, users, _, redis = delivery
+    states = {}
+
+    def reserve_or_complete(script, numkeys, key, *args):
+        if script == email._RESERVE:
+            if key in states:
+                return states[key]
+            states[key] = "unknown"
+            return "reserved"
+        assert script == email._COMPLETE and states[key] == "unknown"
+        states[key] = "sent"
+        return "OK"
+
+    redis.eval.side_effect = reserve_or_complete
+    service.sender = SMTPEmailSender(
+        SimpleNamespace(
+            SMTP_HOST="smtp.invalid",
+            SMTP_PORT=587,
+            SMTP_USERNAME="sender@example.com",
+            SMTP_PASSWORD=SecretStr("placeholder"),
+            SMTP_FROM_EMAIL="sender@example.com",
+            SMTP_USE_TLS=True,
+            SMTP_USE_SSL=False,
+        )
+    )
+    smtp = Mock()
+    monkeypatch.setattr(service.sender, "_connect", lambda: nullcontext(smtp))
+    monkeypatch.setattr("app.services.email_auth.make_msgid", lambda: "<test@example.com>")
+    monkeypatch.setattr(email, "_service", service)
+    monkeypatch.setattr(settings, "EMAIL_SKILL_ENABLED", True)
+    monkeypatch.setattr(
+        settings, "_email_skill", EmailSkill(EMAIL_SKILL_NAME, "邮件", "workflow", "digest")
+    )
+    model = Mock()
+    model.with_structured_output.return_value.with_config.return_value.ainvoke = AsyncMock(
+        side_effect=[
+            EmailIntent(action="draft", subject="会议提醒", body="下午三点开会"),
+            EmailIntent(action="send"),
+            EmailIntent(action="send"),
+        ]
+    )
+    config = {"configurable": {"user_id": "7", "authenticated_user_id": "7"}}
+    request = HumanMessage(content="给我发邮件，主题会议提醒，正文下午三点开会，等我确认")
+    _, draft = await handle_email_command(request, None, model, config)
+    assert draft and draft["requires_confirmation"]
+    smtp.send_message.assert_not_called()
+
+    # Replay the same input against the checkpoint from before the first submission.
+    confirmation = HumanMessage(content="好的，可以发了", id="voice-input-confirm")
+    for status in ("sent", "duplicate"):
+        reply, saved = await handle_email_command(confirmation, draft, model, config)
+        assert reply.response_metadata["email_status"] == status
+        assert saved is None
+    users.get_by_id.assert_awaited_with(7)
+    assert [call[0] for call in smtp.method_calls] == ["starttls", "login", "send_message"]
+    message = smtp.send_message.call_args.args[0]
+    assert message.get_all("To") == ["user@example.com"]
+    assert message["Cc"] is None and message["Bcc"] is None
+    assert message["Subject"] == "会议提醒"
+    assert message.get_content().strip() == "下午三点开会"

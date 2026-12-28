@@ -12,8 +12,9 @@ from uuid_utils.compat import uuid7
 
 from app.agents import AgentGraph
 from app.core.exceptions import ServiceError
-from app.core.observability import langfuse_callbacks, langfuse_trace_metadata
+from app.core.observability import langfuse_run_callbacks, langfuse_trace_metadata
 from app.core.settings import settings
+from app.repositories.runs import RunRepository
 from app.repositories.voice import VoiceRepository
 from app.schemas import ChatMessage, UserInput
 from app.schemas.execution import MemoryConfirmation
@@ -31,6 +32,7 @@ RESERVED_CONFIGURABLE_KEYS: frozenset[str] = frozenset(
         "authenticated_user_id",
         "execution_run_id",
         "execution_response_id",
+        "evaluation_trace_id",
         "local_memory",
         "device_location",
         "memory_mode",
@@ -48,6 +50,7 @@ async def build_run_input(
     agent_id: str,
     repo: VoiceRepository | None = None,
     *,
+    runs: RunRepository | None = None,
     auto_resume: bool = True,
     authenticated_user_id: str | None = None,
     channel: str = "http",
@@ -84,6 +87,9 @@ async def build_run_input(
 
     configurable["authenticated_user_id"] = authenticated_user_id
 
+    trace_id, callbacks = langfuse_run_callbacks(
+        enabled=channel != "voice" or settings.LANGFUSE_TRACE_VOICE, trace_id=trace_id
+    )
     config = RunnableConfig(
         configurable=configurable,
         metadata=langfuse_trace_metadata(
@@ -92,12 +98,14 @@ async def build_run_input(
             agent_id=agent_id,
             channel=channel,
             trace_name=f"{channel}.{agent_id}",
-            extra={"execution_run_id": str(run_id), "model_purpose": model_purpose},
+            extra={
+                "execution_run_id": str(run_id),
+                "model_purpose": model_purpose,
+                **({"evaluation_trace_id": trace_id} if trace_id and channel != "voice" else {}),
+            },
         ),
         run_id=run_id,
-        callbacks=langfuse_callbacks(
-            enabled=channel != "voice" or settings.LANGFUSE_TRACE_VOICE, trace_id=trace_id
-        ),
+        callbacks=callbacks,
     )
 
     state_ms = 0
@@ -114,19 +122,19 @@ async def build_run_input(
     delivery_ms = 0
     context: list[Any] = []
     input: Command | dict[str, Any]
+    if repo and not resumed:
+        delivery_started = monotonic()
+        context, _ = await asyncio.gather(
+            delivery_context(repo, agent, thread_id),
+            repo.register_run(str(run_id), user_id, thread_id, trace_id=trace_id),
+        )
+        delivery_ms = int((monotonic() - delivery_started) * 1000)
+    elif registry := repo or runs:
+        await registry.register_run(str(run_id), user_id, thread_id, trace_id=trace_id)
     if resumed:
         # assume user input is response to resume agent execution from interrupt
         input = Command(resume=user_input.message)
-        if repo:
-            await repo.register_run(str(run_id), user_id, thread_id)
     else:
-        if repo:
-            delivery_started = monotonic()
-            context, _ = await asyncio.gather(
-                delivery_context(repo, agent, thread_id),
-                repo.register_run(str(run_id), user_id, thread_id),
-            )
-            delivery_ms = int((monotonic() - delivery_started) * 1000)
         input = {"messages": context + [HumanMessage(content=user_input.message)]}
 
     kwargs = {
@@ -161,6 +169,7 @@ async def invoke_agent(
     agent_id: str,
     repo: VoiceRepository | None,
     *,
+    runs: RunRepository | None = None,
     authenticated_user_id: str | None = None,
 ) -> ChatMessage:
     """
@@ -172,7 +181,7 @@ async def invoke_agent(
     Use user_id to persist and continue a conversation across multiple threads.
     """
     kwargs, run_id = await build_run_input(
-        user_input, agent, agent_id, repo, authenticated_user_id=authenticated_user_id
+        user_input, agent, agent_id, repo, runs=runs, authenticated_user_id=authenticated_user_id
     )
 
     try:

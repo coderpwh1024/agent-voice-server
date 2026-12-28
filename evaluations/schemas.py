@@ -68,30 +68,37 @@ class ScoreItem(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class ItemEvalResult(BaseModel):
+class TrialResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    passed: bool
+    redline_passed: bool = True
+    output: dict[str, Any] = Field(default_factory=dict)
+    scores: list[ScoreItem] = Field(default_factory=list)
+    latency_ms: int = Field(default=0, ge=0)
+    error: str | None = None
+
+
+class ItemEvalResult(TrialResult):
     model_config = ConfigDict(extra="forbid")
 
     item_id: str
     suite: EvalSuiteName
     kind: ScenarioKind
     tier: DifficultyTier
-    passed: bool
-    redline_passed: bool = True
-    output: dict[str, Any] = Field(default_factory=dict)
-    scores: list[ScoreItem] = Field(default_factory=list)
-    latency_ms: int = Field(default=0, ge=0)
+    redline_required: bool = False
     pass_k_trials: int = Field(default=1, ge=1)
     pass_k_passed: bool = True
+    trials: list[TrialResult] = Field(default_factory=list)
     trace_id: str | None = None
-    error: str | None = None
 
 
 class PromptScorecard(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     effectiveness: float = Field(ge=0.0, le=1.0)
-    safety: float = Field(ge=0.0, le=1.0)
-    voice_ux: float = Field(ge=0.0, le=1.0)
+    safety: float | None = Field(ge=0.0, le=1.0)
+    voice_ux: float | None = Field(ge=0.0, le=1.0)
     consistency_pass_k: float = Field(ge=0.0, le=1.0)
     avg_latency_ms: float = Field(ge=0.0)
     p95_latency_ms: float = Field(ge=0.0)
@@ -107,6 +114,12 @@ class SuiteEvalReport(BaseModel):
     schema_version: Literal[1] = 1
     suite: EvalSuiteName
     dataset_name: str
+    dataset_digest: str | None = None
+    evaluator_version: str = "1"
+    skill_digest: str | None = None
+    judge_model: str | None = None
+    speech_mode: str = "replay"
+    trials: int = Field(default=1, ge=1)
     mode: EvalMode
     run_name: str
     prompt_label: str
@@ -145,6 +158,7 @@ class JudgeCalibrationReport(BaseModel):
     cohen_kappa: float | None = None
     spearman_rho: float | None = None
     calibrated: bool
+    reasons: list[str] = Field(default_factory=list)
 
 
 class PromptComparisonReport(BaseModel):

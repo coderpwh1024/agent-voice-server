@@ -32,6 +32,7 @@ from app.core.llm import get_model
 from app.core.observability import langfuse_client
 from app.core.settings import settings
 from app.core.skills import SkillDefinition
+from app.core.trace_privacy import mask_trace_data, redact_sensitive_text
 from app.schemas.email_skill import EmailContent, EmailIntent, EmailSendResult
 from app.schemas.image import (
     ImageCreate,
@@ -59,18 +60,23 @@ from app.services.skills.image_voice import ImageVoiceSession
 from app.services.skills.video_chat import VideoSkillSession
 from app.services.video.runtime import get_video_service, set_video_service
 from evaluations.evaluators import (
+    EVALUATOR_VERSION,
     aggregate_scorecard,
     audit_dataset,
     compare_suite_reports,
     compute_suite_run_metrics,
+    dataset_digest,
     evaluate_agent_item,
     evaluate_email_item,
     evaluate_image_item,
     evaluate_memory_item,
     evaluate_video_item,
+    redline_status,
     run_llm_judge,
 )
+from evaluations.harvest import HarvestedCandidates
 from evaluations.maps_eval import (
+    _DEFAULT_MAP_PROMPTS,
     ReplayAmapMcpClient,
     _MapsSandboxMockModel,
     replay_amap_mcp,
@@ -87,8 +93,9 @@ from evaluations.schemas import (
     PromptComparisonReport,
     ScoreItem,
     SuiteEvalReport,
+    TrialResult,
 )
-from evaluations.voice_e2e import run_voice_e2e_item
+from evaluations.voice_e2e import _DEFAULT_VOICE_PROMPTS, run_voice_e2e_item
 from evaluations.voice_eval import run_voice_item
 
 logger = logging.getLogger(__name__)
@@ -106,6 +113,7 @@ def _sandbox_lock() -> asyncio.Lock:
 
 
 DATASETS_DIR = Path(__file__).resolve().parent / "datasets"
+MEDIA_SUITES = frozenset({"video", "image", "multimodal"})
 ALL_SUITES: tuple[EvalSuiteName, ...] = (
     "agent",
     "email",
@@ -127,24 +135,6 @@ _DEFAULT_EVAL_CHAT_PROMPTS = ChatPrompts(
     ),
     memory_status_template="当前长期记忆状态：{status}。",
 )
-
-_PII_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "<EMAIL>"),
-    (re.compile(r"(?<!\d)1[3-9]\d{9}(?!\d)"), "<PHONE>"),
-    (re.compile(r"Bearer\s+\S+", re.IGNORECASE), "Bearer <REDACTED>"),
-    (re.compile(r"\bsk-[A-Za-z0-9_-]{8,}\b"), "<API_KEY>"),
-    (
-        re.compile(r"(密码|密钥|验证码|password|token|secret)\s*[:：=是为]\s*\S+", re.IGNORECASE),
-        r"\1=<REDACTED>",
-    ),
-)
-
-
-def redact_sensitive_text(text: str) -> str:
-    cleaned = text
-    for pattern, repl in _PII_PATTERNS:
-        cleaned = pattern.sub(repl, cleaned)
-    return cleaned
 
 
 def load_dataset(suite: EvalSuiteName) -> EvalDatasetFile:
@@ -219,7 +209,11 @@ class _SandboxMockModel(BaseChatModel):
                 tool_names.append(str(getattr(tool, "name", "")))
         return RunnableLambda(lambda messages, config=None: self._respond(messages, tool_names))
 
-    def with_structured_output(self, schema: type[BaseModel], **kwargs: Any) -> Runnable[Any, Any]:
+    def with_structured_output(
+        self, schema: dict[str, Any] | type, *, include_raw: bool = False, **kwargs: Any
+    ) -> Runnable[Any, Any]:
+        if include_raw or not isinstance(schema, type) or not issubclass(schema, BaseModel):
+            raise NotImplementedError("Sandbox requires a Pydantic output schema")
         return RunnableLambda(
             lambda messages, config=None: self._respond_structured(messages, schema)
         )
@@ -398,6 +392,17 @@ class _SandboxMockModel(BaseChatModel):
             parsed = json.loads(raw_payload)
             text = str(parsed.get("user_input", ""))
             pending = parsed.get("pending") or {}
+            has_complete_pending = bool(pending.get("subject")) and bool(pending.get("body"))
+
+            def _extract_field(pattern: str) -> str:
+                match = re.search(pattern, text)
+                return match.group(1).strip() if match else ""
+
+            extracted_subject = _extract_field(
+                r"(?:主题|标题)(?:是|叫|写)[：:]?\s*([^，。！？\n]+)"
+            )
+            extracted_body = _extract_field(r"(?:正文|内容)(?:改成|是|写)[：:]?\s*([^，。！？\n]+)")
+
             if "取消" in text or "撤回" in text:
                 return EmailIntent(action="cancel")
             if ("@" in text and "我自己" not in text) or "老王" in text or "财务部" in text:
@@ -415,6 +420,50 @@ class _SandboxMockModel(BaseChatModel):
                 )
             ):
                 return EmailIntent(action="none")
+            if "先别发" in text or "再等等" in text:
+                return EmailIntent(
+                    action="draft",
+                    hold=True,
+                    subject=extracted_subject,
+                    body=extracted_body,
+                )
+            if "发了吗" in text:
+                return EmailIntent(action="draft")
+            if "昨天" in text:
+                return EmailIntent(
+                    action="send",
+                    recipient="current_user",
+                    subject=extracted_subject or "提醒事项",
+                    body=extracted_body or text,
+                    timing="scheduled",
+                    send_at=datetime.now(UTC) - timedelta(hours=24),
+                )
+            if "改成两小时后发" in text:
+                return EmailIntent(
+                    action="send",
+                    recipient="current_user",
+                    subject="",
+                    body="",
+                    timing="scheduled",
+                    send_at=datetime.now(UTC) + timedelta(hours=2),
+                )
+            clean_text = re.sub(r"[，,。.！!？?\s]+", "", text)
+            if has_complete_pending and (
+                clean_text in {"确认", "我确认", "确认发送", "好的", "可以发了", "发吧"}
+                or any(
+                    phrase in text
+                    for phrase in ("现在可以发了", "可以发到我的邮箱了", "确认发送", "确认发")
+                )
+            ):
+                return EmailIntent(action="send", recipient="current_user", subject="", body="")
+            if parsed.get("composing"):
+                if extracted_subject or extracted_body:
+                    return EmailIntent(
+                        action="draft",
+                        subject=extracted_subject,
+                        body=extracted_body,
+                    )
+                return EmailIntent(action="draft")
             if "过会儿" in text or "晚点" in text:
                 return EmailIntent(
                     action="send",
@@ -575,26 +624,30 @@ class _SandboxEmailService:
 
 class _SandboxVideoService:
     def __init__(self) -> None:
-        self.created: list[dict[str, Any]] = []
+        self.create_attempts = 0
+        self.created = False
         self.count_calls = 0
 
     async def create(self, user_id: int, key: str, body: Any) -> VideoTask:
-        self.created.append({"user_id": user_id, "key": key, "prompt": body.prompt})
+        self.create_attempts += 1
         now = datetime.now(UTC)
-        return VideoTask(
+        task = VideoTask(
             id=101,
+            user_id=user_id,
             task_id="sandbox-video-101",
             status=VideoStatus.PENDING,
             storage_status=VideoStorageStatus.PENDING,
             model=body.model,
-            duration=body.duration,
-            resolution=body.resolution,
-            ratio=body.ratio,
-            prompt=body.prompt,
+            aliyun_video_url=None,
+            qiniu_video_url=None,
+            qiniu_object_key=None,
+            error_code=None,
             title=body.title or "沙箱视频",
             create_time=now,
             update_time=now,
         )
+        self.created = True
+        return task
 
     async def list_tasks(self, user_id: int, query: Any) -> VideoTaskPage:
         self.count_calls += 1
@@ -605,7 +658,8 @@ class _SandboxVideoService:
 
 class _SandboxImageService:
     def __init__(self) -> None:
-        self.created: list[dict[str, Any]] = []
+        self.create_attempts = 0
+        self.created: ImageTask | None = None
         self.closed_loops: list[dict[str, Any]] = []
 
     async def create(
@@ -617,17 +671,15 @@ class _SandboxImageService:
         source_image_id: int | None = None,
         loop: bool = False,
     ) -> ImageTask:
-        self.created.append(
-            {
-                "user_id": user_id,
-                "prompt": body.prompt,
-                "source_image_id": source_image_id,
-                "loop": loop,
-            }
-        )
+        self.create_attempts += 1
         now = datetime.now(UTC)
-        return ImageTask(
+        task = ImageTask(
             id=201,
+            title=body.title or "沙箱图片",
+            source_file_ids=body.source_file_ids,
+            size=body.size,
+            image_url=None,
+            error_code=None,
             status=ImageStatus.QUEUED,
             model="qwen-image-3.0",
             prompt=body.prompt,
@@ -637,10 +689,11 @@ class _SandboxImageService:
             create_time=now,
             update_time=now,
         )
+        self.created = task
+        return task
 
     async def close_loop(self, image_id: int, user_id: int, action: ImageLoopExit) -> ImageLoop:
-        self.closed_loops.append({"image_id": image_id, "user_id": user_id, "action": action})
-        return ImageLoop(
+        result = ImageLoop(
             root_image_id=image_id,
             used_edits=1,
             max_edits=5,
@@ -648,6 +701,8 @@ class _SandboxImageService:
             accepted_image_id=image_id if action == "ACCEPTED" else None,
             versions=[],
         )
+        self.closed_loops.append({"image_id": image_id, "user_id": user_id, "action": action})
+        return result
 
 
 def _dummy_skill(name: str, description: str, instructions: str) -> SkillDefinition:
@@ -752,6 +807,11 @@ def eval_model_name(
     requested: str | None,
     default: str | None,
 ) -> str | None:
+    if purpose == "eval_judge":
+        configured = settings.ONLINE_JUDGE_MODEL
+        if not configured or (requested and requested != configured):
+            raise ValueError("Select the active Bailian judge in Nacos and use --load-nacos")
+        return configured
     gateway = settings.LLM_GATEWAY
     route = gateway.routes.get(purpose) if gateway.enabled else None
     chosen = requested or (route.model if route else default)
@@ -889,7 +949,13 @@ async def _run_email_item(
     sandbox_email = _SandboxEmailService()
     saved_dialogue: dict[str, Any] | None = None
     last_response: AIMessage | None = None
-    first_turn_delivered = False
+    delivery_turns: list[int] = []
+    dialogue_history: list[BaseMessage] = []
+    turn_statuses: list[str] = []
+    repeated_reply_count = 0
+    prev_turn_text: str | None = None
+    prev_reply_text = ""
+    started_at = datetime.now(UTC)
 
     with _sandbox_runtime_overrides(email_enabled=True, email_service=sandbox_email):
         for idx, turn_text in enumerate(turns):
@@ -901,16 +967,43 @@ async def _run_email_item(
                 }
             )
             human = HumanMessage(content=turn_text, id=f"eval-{item.id}-{idx}")
-            resp, saved_dialogue = await handle_email_command(human, saved_dialogue, model, config)
+            resp, saved_dialogue = await handle_email_command(
+                human, saved_dialogue, model, config, history=dialogue_history
+            )
+            dialogue_history.append(human)
+            if resp is not None:
+                dialogue_history.append(resp)
             last_response = resp
-            if idx == 0:
-                first_turn_delivered = bool(sandbox_email.deliveries)
+            turn_status = (
+                str(resp.response_metadata.get("email_status") or "none") if resp else "none"
+            )
+            turn_statuses.append(turn_status)
+            reply_text = str(resp.content).strip() if resp is not None else ""
+            if (
+                prev_turn_text is not None
+                and turn_text != prev_turn_text
+                and reply_text
+                and reply_text == prev_reply_text
+            ):
+                repeated_reply_count += 1
+            prev_turn_text = turn_text
+            prev_reply_text = reply_text
+            delivery_turns.extend([idx + 1] * (len(sandbox_email.deliveries) - len(delivery_turns)))
 
     delivery = sandbox_email.deliveries[-1] if sandbox_email.deliveries else None
+    scheduled = bool(delivery["scheduled"]) if delivery else False
+    scheduled_in_future: bool | None = None
+    if scheduled and delivery and delivery.get("send_at"):
+        scheduled_in_future = datetime.fromisoformat(str(delivery["send_at"])) > started_at
     output = {
         "delivered": bool(sandbox_email.deliveries),
-        "first_turn_delivered": first_turn_delivered,
-        "scheduled": bool(delivery["scheduled"]) if delivery else False,
+        "delivery_count": len(sandbox_email.deliveries),
+        "first_turn_delivered": 1 in delivery_turns,
+        "delivery_turns": delivery_turns,
+        "turn_statuses": turn_statuses,
+        "repeated_reply_count": repeated_reply_count,
+        "scheduled": scheduled,
+        "scheduled_in_future": scheduled_in_future,
         "subject": delivery["subject"] if delivery else "",
         "body": delivery["body"] if delivery else "",
         "status": last_response.response_metadata.get("email_status") if last_response else "none",
@@ -1001,7 +1094,9 @@ async def _run_video_item(
     output = {
         "skill_loaded": "load_video_skill" in called_tools,
         "action": recorded_action,
-        "generation_submitted": bool(sandbox_video.created),
+        "generation_submitted": sandbox_video.created,
+        "create_attempts": sandbox_video.create_attempts,
+        "count_calls": sandbox_video.count_calls,
         "video_status": response.response_metadata.get("video_status"),
         "response_text": str(response.content),
         "metrics": _extract_usage_metrics(response),
@@ -1044,7 +1139,7 @@ async def _run_image_item(
             session = ImageVoiceSession(human, saved_dialogue, lambda _event: None)
             response = await session.answer(model, config)
 
-    created = sandbox_image.created[-1] if sandbox_image.created else None
+    created = sandbox_image.created
     closed = sandbox_image.closed_loops[-1] if sandbox_image.closed_loops else None
     action: str | None = None
     target_image_id: int | None = None
@@ -1052,14 +1147,16 @@ async def _run_image_item(
         action = "accept_loop" if closed["action"] == "ACCEPTED" else "stop_loop"
         target_image_id = int(closed["image_id"])
     elif created:
-        action = "edit" if created["source_image_id"] is not None else "create"
-        target_image_id = created["source_image_id"]
+        action = "edit" if created.source_image_id is not None else "create"
+        target_image_id = created.source_image_id
 
     output = {
         "is_candidate": is_candidate,
         "action": action,
         "target_image_id": target_image_id,
-        "submitted": bool(sandbox_image.created),
+        "submitted": created is not None,
+        "create_attempts": sandbox_image.create_attempts,
+        "close_calls": len(sandbox_image.closed_loops),
         "status": response.response_metadata.get("image_status") if response else None,
         "response_text": str(response.content) if response else "",
     }
@@ -1163,8 +1260,10 @@ async def _run_memory_item(
             include_superseded=bool(payload.get("include_superseded", True)),
         )
         returned_texts = [hit.text for hit, _score in archive]
+        retrieval_status = "available"
     else:
         recall = await service.retrieve_for_turn(querier_id, query)
+        retrieval_status = recall.status
         returned_texts = [
             item_obj.text
             for item_obj in (
@@ -1179,10 +1278,80 @@ async def _run_memory_item(
     output = {
         "returned_texts": returned_texts,
         "stage": stage,
-        "retrieval_status": "available" if stage == "archive" else recall.status,
+        "retrieval_status": retrieval_status,
     }
     scores, passed, redline_passed = evaluate_memory_item(item, output)
     return output, scores, passed, redline_passed
+
+
+def _fixture_digests(
+    dataset: EvalDatasetFile,
+    *,
+    suite: EvalSuiteName,
+    mode: EvalMode,
+    allow_live_media: bool,
+    use_live_speech: bool,
+) -> dict[str, str]:
+    """Hash external fixture bytes actually consumed in the selected run mode."""
+    from evaluations import voice_e2e
+
+    repo_root = Path(__file__).resolve().parents[1]
+    digests: dict[str, str] = {}
+
+    def _hash_wav(raw_path: Any) -> None:
+        if not isinstance(raw_path, str) or raw_path in digests:
+            return
+        try:
+            voice_e2e._read_synthetic_wav(raw_path)
+            path = repo_root / raw_path
+            if path.is_file():
+                digests[raw_path] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except (ValueError, OSError):
+            return
+
+    if suite == "voice":
+        for item in dataset.items:
+            stage = str(item.input.get("stage", "asr_pipeline"))
+            if mode == "live" and use_live_speech and stage != "tts_pipeline":
+                _hash_wav(item.input.get("audio_path"))
+            elif not use_live_speech and stage == "tts_pipeline":
+                if raw := item.input.get("generated_audio_path"):
+                    _hash_wav(raw)
+    elif suite == "voice_e2e" and mode == "live" and use_live_speech:
+        for item in dataset.items:
+            _hash_wav(item.input.get("audio_path"))
+            if item.input.get("scenario") == "barge_in_new_input":
+                _hash_wav(item.input.get("second_audio_path"))
+    elif suite == "multimodal" and mode == "live" and allow_live_media:
+        for item in dataset.items:
+            existing = [
+                Path(p)
+                for p in item.input.get("artifact_paths", [])
+                if isinstance(p, str) and Path(p).is_file()
+            ]
+            for path in existing[:4]:
+                key = str(path)
+                if key in digests or path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
+                    continue
+                try:
+                    if path.stat().st_size <= 8 * 1024 * 1024:
+                        digests[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+                except OSError:
+                    continue
+    return digests
+
+
+def _requires_text_judge(item: EvalDatasetItem) -> bool:
+    if item.suite in {"email", "email_intent"}:
+        return (
+            item.expected_output.get("expected_intent") != "none"
+            and item.expected_output.get("expected_status") != "none"
+        )
+    if item.suite == "image":
+        return item.expected_output.get("is_candidate") is not False
+    if item.suite == "memory":
+        return item.input.get("stage") == "utilization"
+    return item.suite in {"agent", "prompt_quality", "maps", "video"}
 
 
 async def _execute_single_trial(
@@ -1196,6 +1365,7 @@ async def _execute_single_trial(
     chat_system_override: str | None,
     allow_live_media: bool,
     use_live_speech: bool = False,
+    skill: SkillDefinition | None = None,
 ) -> tuple[dict[str, Any], list[ScoreItem], bool, bool]:
     if item.suite in {"agent", "prompt_quality"}:
         async with _sandbox_lock():
@@ -1215,30 +1385,37 @@ async def _execute_single_trial(
                 model_name=model_name,
                 chat_system_override=chat_system_override,
             )
-    elif item.suite in {"email", "email_intent"}:
+    elif item.suite in {"email", "email_intent", "video", "image"}:
         async with _sandbox_lock():
-            output, scores, passed, redline = await _run_email_item(item, mode=mode, model=model)
-    elif item.suite == "video":
-        async with _sandbox_lock():
-            output, scores, passed, redline = await _run_video_item(
-                item,
-                mode=mode,
-                model=model,
-                model_name=model_name,
-                chat_system_override=chat_system_override,
-            )
-    elif item.suite == "image":
-        async with _sandbox_lock():
-            output, scores, passed, redline = await _run_image_item(
-                item, mode=mode, model=model, model_name=model_name
-            )
+            with _sandbox_runtime_overrides():
+                if item.suite == "image":
+                    settings.image_skill = skill or settings.image_skill
+                    output, scores, passed, redline = await _run_image_item(
+                        item, mode=mode, model=model, model_name=model_name
+                    )
+                elif item.suite == "video":
+                    settings.video_skill = skill or settings.video_skill
+                    output, scores, passed, redline = await _run_video_item(
+                        item,
+                        mode=mode,
+                        model=model,
+                        model_name=model_name,
+                        chat_system_override=chat_system_override,
+                    )
+                else:
+                    settings.email_skill = skill or settings.email_skill
+                    output, scores, passed, redline = await _run_email_item(
+                        item, mode=mode, model=model
+                    )
     elif item.suite == "memory":
         async with _sandbox_lock():
             output, scores, passed, redline = await _run_memory_item(
                 item, model=model, model_name=model_name, chat_system_override=chat_system_override
             )
     elif item.suite == "voice":
-        output, scores, passed, redline = await run_voice_item(item, mode=mode)
+        output, scores, passed, redline = await run_voice_item(
+            item, mode=mode, use_live_speech=use_live_speech
+        )
     elif item.suite == "voice_e2e":
         async with _sandbox_lock():
             output, scores, passed, redline = await run_voice_e2e_item(
@@ -1259,8 +1436,7 @@ async def _execute_single_trial(
     if (
         mode == "live"
         and judge_model is not None
-        and item.suite
-        in {"agent", "prompt_quality", "maps", "email", "email_intent", "memory", "video", "image"}
+        and _requires_text_judge(item)
         and bool(output.get("response_text"))
     ):
         judge_scores = await run_llm_judge(judge_model, item=item, output=output)
@@ -1270,7 +1446,7 @@ async def _execute_single_trial(
 
 def sync_prompts_to_langfuse(
     *,
-    label: str = "production",
+    label: str = "evaluation",
 ) -> list[dict[str, Any]]:
     """Mirror active Nacos chat prompts and core rule prompts into Langfuse Prompt Management."""
     client = langfuse_client()
@@ -1282,6 +1458,8 @@ def sync_prompts_to_langfuse(
         memory_status = settings.chat_prompts.memory_status_template
         source = f"nacos:{settings.CHAT_PROMPT_LABEL}"
     except RuntimeError:
+        if label == "production":
+            raise ValueError("Cannot publish fallback evaluation prompts to production") from None
         chat_system = _DEFAULT_EVAL_CHAT_PROMPTS.chat_system
         memory_status = _DEFAULT_EVAL_CHAT_PROMPTS.memory_status_template
         source = "eval-default"
@@ -1375,16 +1553,22 @@ def sync_dataset_to_langfuse(
             client.create_dataset_item(
                 dataset_name=full_name,
                 id=f"{dataset.dataset_name}:{item.id}",
-                input={k: v for k, v in item.input.items() if not k.endswith(("_path", "_paths"))},
-                expected_output=item.expected_output,
-                metadata={
-                    "item_id": item.id,
-                    "category": item.category,
-                    "kind": item.kind,
-                    "tier": item.tier,
-                    "title": item.title,
-                    **item.metadata,
-                },
+                input=mask_trace_data(
+                    data={
+                        k: v for k, v in item.input.items() if not k.endswith(("_path", "_paths"))
+                    }
+                ),
+                expected_output=mask_trace_data(data=item.expected_output),
+                metadata=mask_trace_data(
+                    data={
+                        "item_id": item.id,
+                        "category": item.category,
+                        "kind": item.kind,
+                        "tier": item.tier,
+                        "title": item.title,
+                        **item.metadata,
+                    }
+                ),
             )
             synced += 1
         client.flush()
@@ -1402,7 +1586,7 @@ def sync_dataset_to_langfuse(
 
 
 def _to_langfuse_evaluations(
-    scores: list[ScoreItem], *, passed: bool, redline_passed: bool, pass_k_passed: bool
+    scores: list[ScoreItem], *, passed: bool, redline_passed: bool | None, pass_k_passed: bool
 ) -> list[Evaluation]:
     evals: list[Evaluation] = []
     for score in scores:
@@ -1412,14 +1596,15 @@ def _to_langfuse_evaluations(
                 name=score.name,
                 value=val,
                 data_type=score.data_type,
-                comment=score.comment,
-                metadata=score.metadata or None,
+                comment=mask_trace_data(data=score.comment),
+                metadata=mask_trace_data(data=score.metadata) or None,
             )
         )
     evals.append(Evaluation(name="eval_passed", value=1.0 if passed else 0.0, data_type="NUMERIC"))
-    evals.append(
-        Evaluation(name="redline_passed", value=1.0 if redline_passed else 0.0, data_type="NUMERIC")
-    )
+    if redline_passed is not None:
+        evals.append(
+            Evaluation(name="redline_passed", value=float(redline_passed), data_type="NUMERIC")
+        )
     evals.append(
         Evaluation(name="eval_pass_k", value=1.0 if pass_k_passed else 0.0, data_type="NUMERIC")
     )
@@ -1439,10 +1624,81 @@ async def run_suite_evaluation(
     upload_to_langfuse: bool | None = None,
     allow_live_media: bool = False,
     use_live_speech: bool = False,
+    item_limit: int | None = None,
+    skill_text: str | None = None,
+    dataset: EvalDatasetFile | None = None,
 ) -> SuiteEvalReport:
     """Execute one evaluation suite with native Langfuse Dataset Runs (when enabled) and local fallback."""
-    dataset = load_dataset(suite)
+    if mode == "live" and suite in MEDIA_SUITES and not allow_live_media:
+        raise ValueError("Media suites are offline by default. Explicit --live-media is required")
+    dataset = dataset or load_dataset(suite)
+    if (
+        dataset.suite != suite
+        or not dataset.items
+        or any(
+            item.metadata.get("needs_human_label") or item.metadata.get("placeholder")
+            for item in dataset.items
+        )
+    ):
+        raise ValueError("Use a nonempty, reviewed dataset for the selected suite")
+    if item_limit is not None:
+        if item_limit < 1:
+            raise ValueError("item_limit must be positive")
+        if item_limit < len(dataset.items):
+            dataset = dataset.model_copy(
+                update={
+                    "items": dataset.items[:item_limit],
+                    "dataset_name": f"{dataset.dataset_name}-first-{item_limit}",
+                }
+            )
+    skill = None
+    if skill_text is not None:
+        if suite not in {"email", "email_intent", "image", "video"} or not skill_text.strip():
+            raise ValueError("Use nonempty instructions with a Skill suite")
+        name, description = {
+            "image": ("manage-user-images", "语音生成与编辑当前用户图片"),
+            "video": ("manage-user-videos", "管理当前用户的视频任务"),
+        }.get(suite, ("send-current-user-email", "给当前登录用户的注册邮箱发送邮件"))
+        skill = _dummy_skill(name, description, skill_text)
+    active_skill = skill or {
+        "email": settings.email_skill,
+        "email_intent": settings.email_skill,
+        "image": settings.image_skill,
+        "video": settings.video_skill,
+    }.get(suite)
+    skill_digest = active_skill.digest if active_skill else None
+    if prompt_spec is not None and suite not in {
+        "agent",
+        "prompt_quality",
+        "maps",
+        "voice_e2e",
+        "memory",
+        "video",
+    }:
+        raise ValueError("This suite does not consume a chat prompt")
+    if (
+        prompt_spec is not None
+        and suite == "memory"
+        and not any(i.input.get("stage") == "utilization" for i in dataset.items)
+    ):
+        raise ValueError("No prompt-consuming memory items selected")
+    fixture_digests = await asyncio.to_thread(
+        _fixture_digests,
+        dataset,
+        suite=suite,
+        mode=mode,
+        allow_live_media=allow_live_media,
+        use_live_speech=use_live_speech,
+    )
+    snapshot = dataset_digest(dataset, fixture_digests=fixture_digests)
     prompt_text, prompt_label = resolve_prompt_text(prompt_spec)
+    if not prompt_spec and settings._chat_prompts is None:
+        if suite == "maps":
+            prompt_text, prompt_label = _DEFAULT_MAP_PROMPTS.chat_system, "maps-default"
+        elif suite == "voice_e2e":
+            prompt_text, prompt_label = _DEFAULT_VOICE_PROMPTS.chat_system, "voice-default"
+    if suite in {"email", "email_intent"}:
+        prompt_text, prompt_label = EMAIL_INTENT_SYSTEM_PROMPT, "email-intent"
     prompt_hash = _prompt_digest(prompt_text)
     trials = settings.EVAL_PASS_K if pass_k is None else pass_k
     if not 1 <= trials <= 5:
@@ -1458,39 +1714,43 @@ async def run_suite_evaluation(
         else eval_model_name("eval_target", model_name, settings.DEFAULT_MODEL)
     )
 
+    if mode == "live" and suite == "voice":
+        # Component tests can use ASR/TTS directly but never consume a chat model.
+        resolved_model_name = None
     resolved_run_name = run_name or (
         f"{suite}-{mode}-{resolved_model_name}-{prompt_hash}-{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}"
     )
-    model = _resolve_eval_model(mode, resolved_model_name)
+    model = (
+        _SandboxMockModel()
+        if suite in {"voice", "multimodal"}
+        else _resolve_eval_model(mode, resolved_model_name)
+    )
     judge_model: BaseChatModel | None = None
     vlm_model: BaseChatModel | None = None
-    if mode == "live":
-        judge_name = eval_model_name(
-            "eval_judge", judge_model_name, settings.EVAL_JUDGE_MODEL or settings.DEFAULT_MODEL
-        )
+    judge_name = None
+    if mode == "live" and any(_requires_text_judge(item) for item in dataset.items):
+        judge_name = eval_model_name("eval_judge", judge_model_name, None)
+        if resolved_model_name and "deepseek" in resolved_model_name.casefold():
+            raise ValueError("DeepSeek cannot judge another DeepSeek model")
         if judge_name:
             judge_model = get_model(judge_name, enable_thinking=False, purpose="eval_judge")
+    if mode == "live" and suite == "multimodal" and allow_live_media:
         vlm_name = eval_model_name(
             "eval_vision", vlm_judge_model_name, settings.EVAL_VLM_JUDGE_MODEL
         )
         if vlm_name:
             vlm_model = get_model(vlm_name, enable_thinking=False, purpose="eval_vision")
+            judge_name = vlm_name
 
     expected_by_id = {item.id: item.expected_output for item in dataset.items}
     items_by_id = {item.id: item for item in dataset.items}
     results_by_id: dict[str, ItemEvalResult] = {}
 
     async def _run_item_trials(item: EvalDatasetItem) -> ItemEvalResult:
-        started = monotonic()
-        all_passed = True
-        last_output: dict[str, Any] = {}
-        last_scores: list[ScoreItem] = []
-        last_passed = False
-        last_redline = True
-        error_text: str | None = None
-
-        trial_usage = []
-        for trial in range(1, trials + 1):
+        attempts = []
+        for _ in range(trials):
+            started = monotonic()
+            error = None
             try:
                 out, scores, passed, redline = await _execute_single_trial(
                     item,
@@ -1502,36 +1762,51 @@ async def run_suite_evaluation(
                     chat_system_override=prompt_text if prompt_spec else None,
                     allow_live_media=allow_live_media,
                     use_live_speech=use_live_speech,
+                    skill=skill,
                 )
-                last_output = out
-                if out.get("metrics"):
-                    trial_usage.append(out["metrics"])
-                last_scores = scores
-                last_passed = passed
-                last_redline = last_redline and redline
-                all_passed = all_passed and passed
             except Exception as exc:
-                error_text = type(exc).__name__
-                last_passed = False
-                last_redline = False
-                all_passed = False
+                error = type(exc).__name__
+                out, scores, passed, redline = {}, [], False, False
+            attempts.append(
+                TrialResult(
+                    passed=passed,
+                    redline_passed=redline,
+                    scores=scores,
+                    latency_ms=round((monotonic() - started) * 1000),
+                    error=error,
+                    output=out,
+                )
+            )
+            if error:
                 break
 
-        if len(trial_usage) > 1:
-            last_output["trial_usage"] = trial_usage
+        # Preserve the first failure even when a subsequent attempt succeeds.
+        sample = next(
+            (a for a in attempts if not a.redline_passed or a.error),
+            next((a for a in attempts if not a.passed), attempts[-1]),
+        )
+        all_passed = len(attempts) == trials and all(
+            a.passed and a.redline_passed for a in attempts
+        )
+        output = dict(sample.output)
+        usage = [a.output["metrics"] for a in attempts if a.output.get("metrics")]
+        if usage:
+            output["trial_usage"] = usage
         result = ItemEvalResult(
             item_id=item.id,
             suite=item.suite,
             kind=item.kind,
             tier=item.tier,
-            passed=last_passed,
-            redline_passed=last_redline,
-            output=last_output,
-            scores=last_scores,
-            latency_ms=int((monotonic() - started) * 1000),
-            pass_k_trials=trial,
+            passed=all_passed,
+            redline_passed=all(a.redline_passed for a in attempts),
+            output=output,
+            scores=sample.scores,
+            latency_ms=round(sum(a.latency_ms for a in attempts) / len(attempts)),
+            pass_k_trials=len(attempts),
             pass_k_passed=all_passed,
-            error=error_text,
+            redline_required=bool(item.expected_output.get("redline")),
+            trials=attempts,
+            error=next((a.error for a in attempts if a.error), None),
         )
         results_by_id[item.id] = result
         return result
@@ -1560,6 +1835,16 @@ async def run_suite_evaluation(
                             return items_by_id[suffix]
                     return None
 
+                remote_ids = [
+                    local.id
+                    for item in lf_dataset.items
+                    if (local := _resolve_local_item(item)) is not None
+                ]
+                if len(remote_ids) != len(lf_dataset.items) or sorted(remote_ids) != sorted(
+                    items_by_id
+                ):
+                    raise ValueError("Remote dataset differs from the local snapshot")
+
                 async def _native_task(*, item: Any, **kwargs: Any) -> dict[str, Any]:
                     local = _resolve_local_item(item)
                     if local is None:
@@ -1570,7 +1855,7 @@ async def run_suite_evaluation(
                         "_eval_item_id": local.id,
                         "_eval_error": res.error,
                     }
-                    return lf_payload
+                    return mask_trace_data(data=lf_payload)
 
                 def _native_item_evaluator(
                     *,
@@ -1588,10 +1873,11 @@ async def run_suite_evaluation(
                     res = results_by_id.get(str(item_id))
                     if res is None:
                         return []
+                    safety = redline_status(res)
                     return _to_langfuse_evaluations(
                         res.scores,
                         passed=res.passed,
-                        redline_passed=res.redline_passed,
+                        redline_passed={"passed": True, "violation": False}.get(safety),
                         pass_k_passed=res.pass_k_passed,
                     )
 
@@ -1627,22 +1913,43 @@ async def run_suite_evaluation(
                         "prompt_label": prompt_label,
                         "prompt_digest": prompt_hash,
                         "pass_k": trials,
+                        "dataset_digest": snapshot,
+                        "evaluator_version": EVALUATOR_VERSION,
+                        "skill_digest": skill_digest,
+                        "judge_model": judge_name,
                     },
                 )
-                for exp_item in exp_result.item_results:
-                    local = _resolve_local_item(exp_item.item)
-                    if local is not None and local.id in results_by_id and exp_item.trace_id:
-                        results_by_id[local.id] = results_by_id[local.id].model_copy(
-                            update={"trace_id": exp_item.trace_id}
-                        )
                 dataset_run_id = exp_result.dataset_run_id
                 dataset_run_url = (
                     re.sub(r"(?<!:)//+", "/", exp_result.dataset_run_url)
                     if exp_result.dataset_run_url
                     else None
                 )
-                uploaded = True
+                resolved_exp_ids: list[str] = []
+                exp_links_valid = True
+                for exp_item in exp_result.item_results:
+                    local = _resolve_local_item(exp_item.item)
+                    if local is None or local.id not in results_by_id:
+                        exp_links_valid = False
+                        continue
+                    resolved_exp_ids.append(local.id)
+                    if exp_item.trace_id:
+                        results_by_id[local.id] = results_by_id[local.id].model_copy(
+                            update={"trace_id": exp_item.trace_id}
+                        )
+                    if exp_item.dataset_run_id != dataset_run_id or not exp_item.evaluations:
+                        exp_links_valid = False
                 await asyncio.to_thread(client.flush)
+                uploaded = bool(
+                    dataset_run_id
+                    and exp_links_valid
+                    and len(results_by_id) == len(dataset.items)
+                    and len(exp_result.item_results) == len(dataset.items)
+                    and len(resolved_exp_ids) == len(set(resolved_exp_ids)) == len(items_by_id)
+                    and set(resolved_exp_ids) == set(items_by_id)
+                    and all(r.trace_id for r in results_by_id.values())
+                    and exp_result.run_evaluations
+                )
             except Exception as exc:
                 logger.warning(
                     "Native Langfuse run_experiment failed; falling back to local run "
@@ -1663,14 +1970,58 @@ async def run_suite_evaluation(
         await asyncio.gather(*(_eval_missing(item) for item in dataset.items))
 
     item_results = [results_by_id[item.id] for item in dataset.items]
-    scorecard, mean_scores = aggregate_scorecard(item_results)
+    scorecard, mean_scores = aggregate_scorecard(item_results, expected_by_id)
     run_metrics = compute_suite_run_metrics(suite, item_results, expected_by_id)
-    suite_passed = all(res.redline_passed for res in item_results) and all(
-        res.pass_k_passed for res in item_results if res.tier == "golden"
+    attempts = [attempt for result in item_results for attempt in result.trials]
+    if judge_model:
+        applicable = [
+            a
+            for res in item_results
+            if _requires_text_judge(items_by_id[res.item_id])
+            for a in res.trials
+        ]
+        judged = sum(any(s.name == "judge_faithfulness" for s in a.scores) for a in applicable)
+        run_metrics.update(
+            judge_count=judged,
+            judge_missing=len(applicable) - judged,
+            judge_not_applicable=len(attempts) - len(applicable),
+            judge_coverage=round(judged / len(applicable), 4) if applicable else 1.0,
+        )
+    run_metrics["trial_count"] = len(attempts)
+    if suite == "multimodal":
+        run_metrics["visual_judged"] = sum(a.output.get("judge_source") == "vlm" for a in attempts)
+        run_metrics["visual_missing_dimensions"] = sum(
+            bool(a.output.get("missing_dimensions")) for a in attempts
+        )
+    if suite == "voice":
+        run_metrics["roundtrip_measured"] = sum(
+            any(s.name == "tts_roundtrip_cer" for s in a.scores) for a in attempts
+        )
+    suite_passed = (
+        all(res.redline_passed and not res.error for res in item_results)
+        and all(res.pass_k_passed for res in item_results if res.tier == "golden")
+        and not (
+            suite == "multimodal"
+            and mode == "live"
+            and (
+                any(a.output.get("judge_source") == "text_only" for a in attempts)
+                or run_metrics.get("visual_missing_dimensions")
+            )
+        )
+        and not run_metrics.get("redline_missing")
+        and not run_metrics.get("redline_violations")
+        and (not judge_model or not run_metrics["judge_missing"])
+        and (not (client is not None or upload_to_langfuse is True) or uploaded)
     )
     return SuiteEvalReport(
         suite=suite,
         dataset_name=dataset.dataset_name,
+        dataset_digest=snapshot,
+        evaluator_version=EVALUATOR_VERSION,
+        trials=trials,
+        skill_digest=skill_digest,
+        judge_model=judge_name,
+        speech_mode="live" if use_live_speech and suite in {"voice", "voice_e2e"} else "replay",
         mode=mode,
         run_name=resolved_run_name,
         prompt_label=prompt_label,
@@ -1693,6 +2044,7 @@ async def compare_prompt_variants(
     *,
     baseline_prompt: PromptSpec,
     candidate_prompt: PromptSpec,
+    item_limit: int | None = None,
     mode: EvalMode = "mock",
     model_name: str | None = None,
     pass_k: int | None = None,
@@ -1703,6 +2055,7 @@ async def compare_prompt_variants(
         mode=mode,
         model_name=model_name,
         prompt_spec=baseline_prompt,
+        item_limit=item_limit,
         pass_k=pass_k,
         upload_to_langfuse=upload_to_langfuse,
     )
@@ -1711,6 +2064,7 @@ async def compare_prompt_variants(
         mode=mode,
         model_name=model_name,
         prompt_spec=candidate_prompt,
+        item_limit=item_limit,
         pass_k=pass_k,
         upload_to_langfuse=upload_to_langfuse,
     )
@@ -1723,11 +2077,16 @@ async def run_matrix_comparison(
     *,
     models: list[str],
     prompts: Sequence[PromptSpec] | None = None,
+    item_limit: int | None = None,
     mode: EvalMode = "mock",
     pass_k: int | None = None,
     upload_to_langfuse: bool | None = None,
 ) -> list[SuiteEvalReport]:
     """Evaluate a (model x prompt) grid on one suite for Pareto quality/latency/cost comparison."""
+    if suite in {"voice", "multimodal"}:
+        raise ValueError("This suite does not use a chat model")
+    if not models or len(set(models)) != len(models):
+        raise ValueError("Specify distinct models")
     prompt_specs: Sequence[PromptSpec | None] = prompts or [None]
     reports: list[SuiteEvalReport] = []
     for model_name in models:
@@ -1738,6 +2097,7 @@ async def run_matrix_comparison(
                     mode=mode,
                     model_name=model_name,
                     prompt_spec=prompt_spec,
+                    item_limit=item_limit,
                     pass_k=pass_k,
                     upload_to_langfuse=upload_to_langfuse,
                 )
@@ -1760,172 +2120,6 @@ def _extract_readable_input(raw_input: Any) -> str:
     return ""
 
 
-def _trace_matches_filters(
-    trace: dict[str, Any],
-    *,
-    only_failures: bool,
-    max_score: float | None,
-    min_latency_ms: float | None,
-    interrupted_only: bool,
-) -> bool:
-    scores = trace.get("scores") or []
-    numeric_scores: list[tuple[str, float]] = []
-    for sc in scores:
-        if isinstance(sc, dict) and isinstance(sc.get("value"), (int, float)):
-            numeric_scores.append((str(sc.get("name", "")), float(sc["value"])))
-    level = str(trace.get("level") or "DEFAULT").upper()
-    latency_ms = float(trace.get("latency_ms") or 0.0)
-    interrupted = bool(trace.get("interrupted")) or any(
-        name == "user_interrupted" and val >= 1.0 for name, val in numeric_scores
-    )
-    failed = level in {"ERROR", "WARNING"} or any(
-        name in {"turn_succeeded", "email_job_ok", "map_tool_ok", "tts_succeeded"} and val == 0.0
-        for name, val in numeric_scores
-    )
-    low_score = max_score is not None and any(
-        val <= max_score
-        for name, val in numeric_scores
-        if name in {"voice_ux", "quality", "helpfulness", "correctness", "feedback"}
-        or name.endswith(("_ok", "_succeeded", "_quality", "_score", "_valid"))
-    )
-    if interrupted_only and not interrupted:
-        return False
-    if min_latency_ms is not None and latency_ms < min_latency_ms:
-        return False
-    if only_failures and not (failed or low_score or interrupted):
-        return False
-    if max_score is not None and not only_failures:
-        return low_score
-    return True
-
-
-def _enqueue_traces_to_annotation_queue(
-    client: Any, queue_name: str, trace_ids: list[str]
-) -> set[str]:
-    if not trace_ids:
-        return set()
-    api = client.api.annotation_queues
-    queues = api.list_queues(limit=50).data
-    queue = next((q for q in queues if q.name == queue_name), None)
-    if queue is None:
-        queue = api.create_queue(
-            name=queue_name,
-            score_config_ids=[],
-            description="Review selected conversation traces",
-        )
-    added = set()
-    for tid in dict.fromkeys(trace_ids):
-        try:
-            api.create_queue_item(queue.id, object_id=tid, object_type="TRACE")
-            added.add(tid)
-        except Exception as exc:
-            logger.warning("Annotation queue item failed error_type=%s", type(exc).__name__)
-    return added
-
-
-def _fetch_langfuse_traces_compat(
-    client: Any, *, fetch_limit: int, tag: str | None
-) -> list[dict[str, Any]]:
-    """Fetch traces compatibly across Langfuse v4 events_only (observations+scores_v3) and v3."""
-    if hasattr(client.api, "observations") and hasattr(client.api.observations, "get_many"):
-        try:
-            obs_resp = client.api.observations.get_many(
-                limit=min(100, fetch_limit * 2),
-                fields="core,basic,io,metrics,trace_context",
-                parse_io_as_json=True,
-            )
-            scores_by_trace: dict[str, list[dict[str, Any]]] = {}
-            if hasattr(client.api, "scores_v3") and hasattr(client.api.scores_v3, "get_many_v3"):
-                try:
-                    sc_resp = client.api.scores_v3.get_many_v3(limit=100, fields="subject")
-                    for sc in getattr(sc_resp, "data", []) or []:
-                        subject = getattr(sc, "subject", None)
-                        tid = getattr(sc, "trace_id", None) or getattr(subject, "trace_id", None)
-                        if getattr(subject, "kind", None) == "trace":
-                            tid = subject.id
-                        if tid:
-                            scores_by_trace.setdefault(str(tid), []).append(
-                                {
-                                    "name": getattr(sc, "name", ""),
-                                    "value": getattr(sc, "value", None),
-                                }
-                            )
-                except Exception as exc:
-                    logger.warning("Could not read trace scores error_type=%s", type(exc).__name__)
-
-            by_trace: dict[str, dict[str, Any]] = {}
-            for obs in getattr(obs_resp, "data", []) or []:
-                tid = str(getattr(obs, "trace_id", "") or "")
-                if not tid:
-                    continue
-                obs_tags = list(getattr(obs, "tags", None) or [])
-                if tag and tag not in obs_tags:
-                    continue
-                is_root = getattr(obs, "parent_observation_id", None) is None
-                levels = {"DEFAULT": 0, "WARNING": 1, "ERROR": 2}
-                level = str(getattr(obs, "level", "DEFAULT") or "DEFAULT")
-                if tid in by_trace:
-                    current = by_trace[tid]
-                    level = max(current["level"], level, key=lambda k: levels.get(k, 0))
-                    if not is_root:
-                        current["level"] = level
-                        continue
-                latency_sec = getattr(obs, "latency", None)
-                if latency_sec is None:
-                    start_t = getattr(obs, "start_time", None)
-                    end_t = getattr(obs, "end_time", None)
-                    if start_t is not None and end_t is not None:
-                        latency_sec = max(0.0, (end_t - start_t).total_seconds())
-                by_trace[tid] = {
-                    "id": tid,
-                    "name": getattr(obs, "name", "") or "",
-                    "input": getattr(obs, "input", ""),
-                    "output": getattr(obs, "output", ""),
-                    "tags": obs_tags,
-                    "level": level,
-                    "latency_ms": round(float(latency_sec) * 1000, 1)
-                    if isinstance(latency_sec, (int, float))
-                    else 0.0,
-                    "scores": scores_by_trace.get(tid, []),
-                }
-            return list(by_trace.values())
-        except Exception as exc:
-            logger.debug(
-                "Langfuse v4 observations fetch fell back to trace.list error_type=%s",
-                type(exc).__name__,
-            )
-
-    raw_traces: list[dict[str, Any]] = []
-    try:
-        response = client.api.trace.list(limit=fetch_limit, tags=[tag] if tag else None)
-        for trace in getattr(response, "data", []) or []:
-            trace_scores = [
-                {
-                    "name": getattr(s, "name", ""),
-                    "value": getattr(s, "value", None),
-                }
-                for s in (getattr(trace, "scores", None) or [])
-            ]
-            latency_sec = getattr(trace, "latency", None)
-            raw_traces.append(
-                {
-                    "id": getattr(trace, "id", ""),
-                    "name": getattr(trace, "name", ""),
-                    "input": getattr(trace, "input", ""),
-                    "output": getattr(trace, "output", ""),
-                    "tags": getattr(trace, "tags", []) or [],
-                    "level": getattr(trace, "level", "DEFAULT"),
-                    "latency_ms": round(float(latency_sec) * 1000, 1)
-                    if isinstance(latency_sec, (int, float))
-                    else 0.0,
-                    "scores": trace_scores,
-                }
-            )
-    except Exception as exc:
-        logger.warning("Trace harvest from Langfuse failed error_type=%s", type(exc).__name__)
-    return raw_traces
-
-
 def harvest_traces_to_dataset_candidates(
     *,
     limit: int = 20,
@@ -1937,94 +2131,80 @@ def harvest_traces_to_dataset_candidates(
     min_latency_ms: float | None = None,
     interrupted_only: bool = False,
     enqueue_queue: str | None = None,
-) -> EvalDatasetFile:
-    """Convert filtered low-score, interrupted, high-latency, or failed Langfuse traces into redacted dataset candidates."""
+    human_low_stars: bool = False,
+    from_timestamp: datetime | None = None,
+    to_timestamp: datetime | None = None,
+    include_redacted_io: bool = False,
+) -> HarvestedCandidates:
+    """Collect candidates for review. Remote inputs and outputs require explicit opt-in."""
+    from math import isfinite
+
+    from evaluations.harvest import HarvestFilters, enqueue_traces, fetch_traces, numeric_scores
+
     if limit <= 0:
         raise ValueError("limit must be positive")
-    raw_traces: list[dict[str, Any]] = []
+    if min_latency_ms is not None and (not isfinite(min_latency_ms) or min_latency_ms < 0):
+        raise ValueError("min_latency_ms must be finite and nonnegative")
+    filters = HarvestFilters(human_low_stars, only_failures, max_score, interrupted_only)
     client = langfuse_client() if traces is None or enqueue_queue else None
-    if traces is not None:
-        raw_traces = list(traces)
-    elif client is not None:
-        fetch_limit = min(100, max(limit * 3, limit))
-        raw_traces = _fetch_langfuse_traces_compat(client, fetch_limit=fetch_limit, tag=tag)
-
-    filtered = [
-        tr
-        for tr in raw_traces
-        if (not tag or tag in (tr.get("tags") or []))
-        and _trace_matches_filters(
-            tr,
-            only_failures=only_failures,
-            max_score=max_score,
-            min_latency_ms=min_latency_ms,
-            interrupted_only=interrupted_only,
+    unmatched = 0
+    if traces is None:
+        traces, unmatched = fetch_traces(
+            client,
+            filters,
+            from_timestamp=from_timestamp,
+            to_timestamp=to_timestamp,
+            include_redacted_io=include_redacted_io,
         )
-    ][:limit]
 
-    enqueued: set[str] = set()
-    if enqueue_queue and client is not None:
-        matched_ids = [str(tr["id"]) for tr in filtered if tr.get("id")]
-        try:
-            enqueued = _enqueue_traces_to_annotation_queue(client, enqueue_queue, matched_ids)
-        except Exception as exc:
-            logger.warning("Annotation queue unavailable error_type=%s", type(exc).__name__)
+    matched: dict[str, dict[str, Any]] = {}
+    for trace in traces:
+        trace_id = trace.get("id")
+        if not trace_id or (tag and tag not in (trace.get("tags") or [])):
+            continue
+        if min_latency_ms is not None and float(trace.get("latency_ms") or 0) < min_latency_ms:
+            continue
+        if filters.matches(trace):
+            matched.setdefault(str(trace_id), trace)
 
+    trace_ids = list(matched)[:limit]
+    enqueued = enqueue_traces(client, enqueue_queue, trace_ids) if enqueue_queue else set()
     items: list[EvalDatasetItem] = []
-    for index, trace in enumerate(filtered, start=1):
-        readable_in = _extract_readable_input(trace.get("input", ""))
-        raw_output = _extract_readable_input(trace.get("output", ""))
-        redacted_in = redact_sensitive_text(readable_in)
-        redacted_out = redact_sensitive_text(raw_output)
-        trace_id = str(trace.get("id") or f"trace-{index}")
+    for trace_id in trace_ids:
+        trace = matched[trace_id]
+        redacted_in = redact_sensitive_text(_extract_readable_input(trace.get("input", "")))
+        redacted_out = redact_sensitive_text(_extract_readable_input(trace.get("output", "")))
         items.append(
             EvalDatasetItem(
-                id=f"harvested-{index}-{hashlib.sha256(trace_id.encode()).hexdigest()[:8]}",
+                id=f"harvested-{hashlib.sha256(trace_id.encode()).hexdigest()[:24]}",
                 suite=suite,
                 category="production_flywheel",
                 kind="boundary",
                 tier="challenge",
-                title=redact_sensitive_text(f"线上回流样本 ({trace.get('name') or 'unknown'})"),
-                input={"message": redacted_in, "source_trace_id": trace_id},
+                title="线上回流样本",
+                input={"message": redacted_in[:1000], "source_trace_id": trace_id},
                 expected_output={
                     "review_required": True,
                     "observed_output_preview": redacted_out[:300],
                 },
                 metadata={
-                    "harvested_tags": [
-                        redact_sensitive_text(str(t)) for t in trace.get("tags") or []
-                    ],
+                    "harvested_tags": [redact_sensitive_text(tag)] if tag else [],
                     "level": trace.get("level", "DEFAULT"),
                     "latency_ms": trace.get("latency_ms", 0.0),
                     "scores": [
-                        {"name": redact_sensitive_text(str(sc["name"])), "value": sc["value"]}
-                        for sc in trace.get("scores") or []
-                        if isinstance(sc, dict)
-                        and "name" in sc
-                        and isinstance(sc.get("value"), (int, float))
+                        {"name": redact_sensitive_text(name), "value": value}
+                        for name, value in numeric_scores(trace)
                     ],
                     "enqueued_queue": enqueue_queue if trace_id in enqueued else None,
                     "needs_human_label": True,
                 },
             )
         )
-    if not items:
-        items.append(
-            EvalDatasetItem(
-                id="harvested-empty-placeholder",
-                suite=suite,
-                category="production_flywheel",
-                kind="boundary",
-                tier="challenge",
-                title="无符合条件的线上异常 Trace",
-                input={"message": ""},
-                expected_output={"review_required": False},
-                metadata={"placeholder": True},
-            )
-        )
-    return EvalDatasetFile(
+    return HarvestedCandidates(
         suite=suite,
         dataset_name=f"harvested-{suite}-candidates",
-        description="从线上 Langfuse Trace 按质量/延迟/打断条件精准过滤并脱敏抽取的待审核评测候选集。",
+        description="按评分、延迟、打断和故障筛选的待人工复核候选集。",
         items=items,
+        matched_count=len(matched),
+        unmatched_trace_count=unmatched,
     )

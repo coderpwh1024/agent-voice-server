@@ -1,3 +1,4 @@
+import re
 from functools import cache, lru_cache, partial
 
 import httpx
@@ -13,6 +14,7 @@ from pydantic import SecretStr
 
 from app.core.gateway_config import GatewayPurpose
 from app.core.gateway_transport import gateway_http_clients
+from app.core.judge_config import JUDGE_TIMEOUT_SECONDS, ONLINE_JUDGE_MODELS
 from app.core.settings import settings
 from app.schemas.llm import (
     AllModelEnum,
@@ -85,6 +87,26 @@ def _select_model(
     enable_thinking: bool | None = None,
     purpose: GatewayPurpose = "chat",
 ) -> ModelT:
+    if purpose in ("eval_judge", "eval_target", "eval_vision"):
+        # Authorize before looking in the cache. In particular, a DeepSeek judge must
+        # never fall through to the direct DeepSeek client or a gateway fallback.
+        name = str(model_name)
+        if purpose == "eval_judge":
+            if name not in ONLINE_JUDGE_MODELS or name != settings.ONLINE_JUDGE_MODEL:
+                raise ValueError("Text evaluation requires the active Nacos Bailian judge")
+        elif not settings.is_dashscope_model(name):
+            raise ValueError("Live evaluation requires a configured Bailian model")
+        base = settings.DASHSCOPE_BASE_URL.removesuffix("/")
+        if (
+            not re.fullmatch(
+                r"https://(?:dashscope|[a-z0-9-]+\.cn-beijing\.maas)\.aliyuncs\.com/compatible-mode/v1",
+                base,
+            )
+            or not settings.DASHSCOPE_API_KEY
+        ):
+            raise ValueError("Live evaluation requires mainland Bailian in Beijing")
+        builder = _evaluation_model if cached else _evaluation_model.__wrapped__
+        return builder(name, base, settings.DASHSCOPE_API_KEY, purpose, enable_thinking)
     # Resolve the live policy before every cache lookup, including approval revocations.
     gateway = settings.LLM_GATEWAY
     policy = gateway.routes.get(purpose) if gateway.enabled else None
@@ -116,6 +138,39 @@ def _select_model(
         fallback_alias=route.fallback_alias,
         enable_thinking=enable_thinking,
     )
+
+
+@lru_cache(maxsize=16)
+def _evaluation_model(
+    name: str, base: str, key: SecretStr, purpose: GatewayPurpose, thinking: bool | None
+) -> ChatOpenAI:
+    judge = purpose == "eval_judge"
+    # The compatibility protocol is OpenAI-shaped. Both transports stay on Bailian.
+    sync_client: httpx.Client | None = None
+    try:
+        sync_client = httpx.Client(trust_env=False, follow_redirects=False)
+        return ChatOpenAI(
+            model=name,
+            base_url=base,
+            api_key=key,
+            openai_proxy=None,
+            http_client=sync_client,
+            http_async_client=httpx.AsyncClient(trust_env=False, follow_redirects=False),
+            timeout=JUDGE_TIMEOUT_SECONDS if judge else 120,
+            max_retries=0,
+            use_responses_api=False,
+            streaming=not judge,
+            stream_usage=not judge,
+            max_completion_tokens=4096 if judge else None,
+            temperature=0 if judge else None,
+            extra_body={"enable_thinking": False if judge else thinking}
+            if judge or thinking is not None
+            else None,
+        )
+    except Exception:
+        if sync_client is not None:
+            sync_client.close()
+    raise ValueError("Could not initialize the Bailian evaluation client")
 
 
 @lru_cache(maxsize=32)
@@ -269,6 +324,7 @@ def clear_gateway_model_cache() -> None:
 
 
 def clear_model_cache() -> None:
+    _evaluation_model.cache_clear()
     clear_gateway_model_cache()
     _direct_model.cache_clear()
 

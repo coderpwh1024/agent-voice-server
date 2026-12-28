@@ -56,6 +56,9 @@ class EmailIntent(BaseModel):
 
     action: Literal["none", "send", "draft", "cancel"]
     recipient: Literal["current_user", "other"] = "current_user"
+    new_message: bool = False
+    hold: bool = False
+    review_requested: bool = False
     subject: str = Field(default="", max_length=200)
     body: str = Field(default="", max_length=20000)
     timing: Literal["immediate", "scheduled", "unclear"] = "immediate"
@@ -67,7 +70,14 @@ class EmailIntent(BaseModel):
     def discard_echoed_context(cls, value: Any) -> Any:
         if not isinstance(value, dict):
             return value
-        echoed = {"pending", "user_input", "current_time", "timezone"}
+        echoed = {
+            "pending",
+            "user_input",
+            "current_time",
+            "timezone",
+            "composing",
+            "recent_dialogue",
+        }
         return {key: item for key, item in value.items() if key not in echoed}
 
     @field_validator("subject", "body", mode="before")
@@ -91,6 +101,11 @@ class EmailDialogue(BaseModel):
     body: str = ""
     timing: Literal["immediate", "scheduled", "unclear"] = "immediate"
     send_at: AwareDatetime | None = None
+    requires_confirmation: bool = False
+    composing: bool = False
+    edit_pending: bool = False
+    paused: bool = False
+    previewed: bool = False
     expires_at: float = 0
 
 

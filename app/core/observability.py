@@ -3,12 +3,13 @@
 import asyncio
 import concurrent.futures
 import logging
+import os
 import re
-from collections import OrderedDict
 from collections.abc import AsyncIterator, Iterator
 from contextlib import ExitStack, asynccontextmanager, contextmanager
+from datetime import datetime
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from langchain_core.callbacks import BaseCallbackHandler
 from langfuse import Langfuse, get_client, propagate_attributes
@@ -16,6 +17,7 @@ from langfuse.langchain import CallbackHandler as _LangfuseCallbackHandler
 from langfuse.types import TraceContext
 
 from app.core.settings import settings
+from app.core.trace_privacy import mask_exported_spans, mask_trace_data
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +52,6 @@ ScoreDataType = Literal["NUMERIC", "CATEGORICAL", "BOOLEAN"]
 
 _OTEL_TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
 _MARKDOWN_NOISE_RE = re.compile(r"(```|\*\*|^#{1,6}\s|^\s*\|.+\|\s*$)", re.MULTILINE)
-_RUN_TRACE_CACHE_LIMIT = 4096
-_RUN_TRACE_MAP: OrderedDict[str, str] = OrderedDict()
 
 
 def score_voice_friendliness(text: str, *, max_chars: int = 320) -> float:
@@ -70,26 +70,6 @@ def score_voice_friendliness(text: str, *, max_chars: int = 320) -> float:
     return round(max(0.0, score), 4)
 
 
-def register_run_trace(run_id: str | None, trace_id: str | None) -> None:
-    """Remember run_id -> Langfuse trace_id so /feedback can attach user scores reliably."""
-    if not run_id or not trace_id:
-        return
-    valid_trace = _normalized_trace_id(trace_id)
-    if valid_trace is None:
-        return
-    _RUN_TRACE_MAP[run_id] = valid_trace
-    _RUN_TRACE_MAP.move_to_end(run_id)
-    if len(_RUN_TRACE_MAP) > _RUN_TRACE_CACHE_LIMIT:
-        _RUN_TRACE_MAP.popitem(last=False)
-
-
-def resolve_run_trace_id(run_id: str) -> str | None:
-    if mapped := _RUN_TRACE_MAP.get(run_id):
-        return mapped
-    compact = run_id.replace("-", "").strip().lower()
-    return _normalized_trace_id(compact)
-
-
 def _write_score_safe(
     client: Langfuse,
     *,
@@ -100,28 +80,38 @@ def _write_score_safe(
     data_type: ScoreDataType | None = None,
     comment: str | None = None,
     metadata: dict[str, Any] | None = None,
+    score_id: str | None = None,
+    timestamp: datetime | None = None,
 ) -> bool:
     try:
+        comment = mask_trace_data(data=comment)
+        metadata = mask_trace_data(data=metadata)
+        name = mask_trace_data(data=name)
+        extra: dict[str, Any] = {"timestamp": timestamp} if timestamp is not None else {}
         if isinstance(value, str):
             client.create_score(
                 name=name,
-                value=value,
+                value=mask_trace_data(data=value),
+                score_id=score_id,
                 trace_id=trace_id,
                 observation_id=observation_id,
                 data_type="CATEGORICAL",
                 comment=comment,
                 metadata=metadata,
+                **extra,
             )
             return True
         if isinstance(value, bool):
             client.create_score(
                 name=name,
                 value=1.0 if value else 0.0,
+                score_id=score_id,
                 trace_id=trace_id,
                 observation_id=observation_id,
                 data_type="BOOLEAN",
                 comment=comment,
                 metadata=metadata,
+                **extra,
             )
             return True
         num_type: Literal["NUMERIC", "BOOLEAN"] | None = (
@@ -130,11 +120,13 @@ def _write_score_safe(
         client.create_score(
             name=name,
             value=float(value),
+            score_id=score_id,
             trace_id=trace_id,
             observation_id=observation_id,
             data_type=num_type,
             comment=comment,
             metadata=metadata,
+            **extra,
         )
         return True
     except Exception as exc:
@@ -184,12 +176,23 @@ async def langfuse_lifespan() -> AsyncIterator[None]:
         "public_key": public_key,
         "secret_key": secret_key.get_secret_value(),
         "base_url": settings.LANGFUSE_HOST,
+        "mask": mask_trace_data,
+        "mask_otel_spans": mask_exported_spans,
     }
     if settings.LANGFUSE_ENVIRONMENT:
         init_kwargs["environment"] = settings.LANGFUSE_ENVIRONMENT
 
+    # Langfuse extracts media before applying the mask and reads this flag at startup.
+    previous = os.environ.get("LANGFUSE_MEDIA_UPLOAD_ENABLED")
     try:
-        client = Langfuse(**init_kwargs)
+        os.environ["LANGFUSE_MEDIA_UPLOAD_ENABLED"] = "false"
+        try:
+            client = Langfuse(**init_kwargs)
+        finally:
+            if previous is None:
+                os.environ.pop("LANGFUSE_MEDIA_UPLOAD_ENABLED", None)
+            else:
+                os.environ["LANGFUSE_MEDIA_UPLOAD_ENABLED"] = previous
     except Exception as exc:
         logger.warning(
             "Langfuse initialization failed; tracing disabled error_type=%s", type(exc).__name__
@@ -234,6 +237,19 @@ def langfuse_callbacks(
     except Exception as exc:
         logger.warning("Langfuse callback creation failed error_type=%s", type(exc).__name__)
         return []
+
+
+def langfuse_run_callbacks(
+    *, enabled: bool = True, trace_id: str | None = None
+) -> tuple[str | None, list[BaseCallbackHandler]]:
+    """Use the voice turn, active parent, or a fresh explicit root, in that order."""
+    if not enabled:
+        return None, []
+    selected = (
+        _normalized_trace_id(trace_id) or current_langfuse_trace_id() or new_langfuse_trace_id()
+    )
+    callbacks = langfuse_callbacks(trace_id=selected)
+    return (selected if callbacks else None), callbacks
 
 
 async def langfuse_connected() -> bool:
@@ -541,29 +557,82 @@ def record_online_score(
     )
 
 
+_ANNOTATION_SCORE_RE = re.compile(r"^v[0-9a-f]{10}_")
+_RESERVED_FEEDBACK_KEYS = frozenset(
+    {
+        "turn_e2e_ttfa_ms",
+        "turn_first_text_ms",
+        "first_playback_ack_ms",
+        "asr_accepted",
+        "asr_endpoint_ms",
+        "turn_succeeded",
+        "user_interrupted",
+        "tts_succeeded",
+        "tts_retries",
+        "tts_first_audio_ms",
+        "tts_text_to_audio_ms",
+        "tts_speech_rate_cps",
+        "voice_ux",
+        "map_hops",
+        "map_tool_ok",
+        "map_duration_ms",
+        "memory_retrieve_ok",
+        "memory_retrieve_ms",
+        "memory_reflection_ok",
+        "memory_items_promoted",
+        "email_job_ok",
+        "barge_in_cutoff_ms",
+        "barge_in_overrun_ms",
+        "response_chars",
+        "llm_tool_valid",
+    }
+)
+
+
+def is_reserved_feedback_key(key: str) -> bool:
+    """Block internal metrics, scorecard keys, and annotation score names on /feedback."""
+    name = key.strip()
+    return (
+        name in _RESERVED_FEEDBACK_KEYS
+        or name.startswith("card_")
+        or bool(_ANNOTATION_SCORE_RE.match(name))
+    )
+
+
 def record_langfuse_feedback(
     *,
     run_id: str,
+    trace_id: str | None,
     key: str,
     score: float,
     comment: str | None = None,
     metadata: dict[str, Any] | None = None,
+    timestamp: datetime | None = None,
 ) -> bool:
     """Record explicit user feedback from /feedback into Langfuse Scores."""
+    if is_reserved_feedback_key(key):
+        logger.info("Langfuse feedback skipped reason=reserved_key")
+        return False
     client = langfuse_client()
     if client is None:
+        logger.info("Langfuse feedback skipped reason=tracing_unavailable")
         return False
-    trace_id = resolve_run_trace_id(run_id)
+    trace_id = _normalized_trace_id(trace_id)
     if not trace_id:
+        logger.info("Langfuse feedback skipped reason=missing_trace")
         return False
+    # AG-UI run IDs and feedback names may contain separators.
+    score_id = uuid5(NAMESPACE_URL, f"agent-voice/feedback/{trace_id}/{len(run_id)}/{run_id}/{key}")
     return _write_score_safe(
         client,
+        score_id=str(score_id),
         trace_id=trace_id,
         name=key,
         value=float(score),
         data_type="NUMERIC",
         comment=comment,
         metadata={**(metadata or {}), "run_id": run_id, "source": "user_feedback"},
+        timestamp=timestamp,
     )
 
 

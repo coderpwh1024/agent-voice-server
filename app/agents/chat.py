@@ -16,6 +16,7 @@ from app.agents.amap_chat import answer_amap
 from app.agents.amap_chat import load_tool as load_amap_tool
 from app.core import settings
 from app.core.chat_context import prepare_chat_prompt
+from app.core.evaluation_evidence import current_evidence
 from app.core.model_metrics import invoke_chat_model
 from app.services.execution import progress
 from app.services.location import amap_coordinates, device_location, needs_device_location
@@ -68,6 +69,8 @@ async def _run_archive_recall(
             bool(args.get("scope")),
         )
         archive_output = await recall_memory_archive.ainvoke(args)
+        if evidence := current_evidence():
+            evidence.archive(archive_output)
         await progress("memory.archive", "回查历史记忆", "succeeded")
     except (ValidationError, Exception) as exc:
         logger.warning("Archive recall tool failed error_type=%s", type(exc).__name__)
@@ -194,6 +197,8 @@ async def answer_chat(
             response_metadata={invalid_status: "invalid"},
         )
     if not response.tool_calls:
+        if evidence := current_evidence():
+            evidence.direct_reply(maps_available=map_enabled)
         return response
     if len(response.tool_calls) != 1:
         return AIMessage(

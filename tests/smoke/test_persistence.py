@@ -1,7 +1,15 @@
 import os
+from uuid import uuid4
 
+import psycopg
 import pytest
+from psycopg.conninfo import make_conninfo
+from psycopg.sql import SQL, Identifier
 
+from app.core.database import get_postgres_connection_string
+from app.core.exceptions import ServiceError
+from app.repositories.runs import RunRepository
+from app.repositories.voice import VoiceRepository
 from client import AgentClient
 
 # Shared with scripts/smoke_test.sh via the environment so the script can verify
@@ -64,3 +72,63 @@ def test_threads_lists_user_threads():
 
     other_threads = client.get_user_threads(user_id=other_user_id).threads
     assert [t.thread_id for t in other_threads] == [f"{THREAD_ID}-other"]
+
+
+@pytest.mark.docker
+@pytest.mark.asyncio
+async def test_run_traces_survive_legacy_schema_upgrade_and_reconnect() -> None:
+    schema = "runs_smoke_" + uuid4().hex
+    conninfo = get_postgres_connection_string()
+    scoped = make_conninfo(conninfo, options=f"-csearch_path={schema}")
+    async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as conn:
+        await conn.execute(SQL("CREATE SCHEMA {}").format(Identifier(schema)))
+    first = RunRepository(scoped)
+    second = VoiceRepository(scoped)
+    try:
+        async with await psycopg.AsyncConnection.connect(scoped) as conn:
+            await conn.execute("""
+                CREATE TABLE app_runs (
+                    run_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                )
+            """)
+            await conn.execute("""
+                INSERT INTO app_runs(run_id, user_id, thread_id) VALUES ('legacy', 'u1', 't')
+            """)
+        await first.open()
+        assert await first.run_trace_id("legacy", "u1") is None
+        await first.register_run("r1", "u1", "t", trace_id="a" * 32)
+        await first.register_run("r2", "u1", "t", trace_id="b" * 32)
+        await first.register_run("no-tracing", "u1", "t")
+        await first.close()
+        await second.open()
+        assert await second.run_trace_id("r2", "u1") == "b" * 32
+        assert await second.run_trace_id("r1", "u1") == "a" * 32
+        trace_id, created_at = await second.run_trace("r1", "u1")
+        assert trace_id == "a" * 32 and created_at is not None
+        assert await second.run_user_id("r1", "t") == "u1"
+        assert await second.run_user_id("r1", "wrong-thread") is None
+        assert await second.run_trace_id("no-tracing", "u1") is None
+        assert await second.register_run("r1", "u1", "t", trace_id="c" * 32) == "a" * 32
+        for owner, thread in (("u2", "t"), ("u1", "other")):
+            with pytest.raises(ServiceError) as exc:
+                await second.register_run("r1", owner, thread, trace_id="d" * 32)
+            assert exc.value.status_code == 403
+        with pytest.raises(ServiceError) as exc:
+            await second.run_trace_id("r1", "u2")
+        assert exc.value.status_code == 403
+        assert await second.run_trace_id("r1", None) == "a" * 32
+        async with second.pool.connection() as conn:
+            indexes = await conn.execute("""
+                SELECT indexname FROM pg_indexes
+                WHERE schemaname = current_schema() AND tablename = 'app_runs'
+            """)
+            assert {row["indexname"] for row in await indexes.fetchall()} >= {
+                "app_runs_pkey",
+                "app_runs_user_created",
+            }
+    finally:
+        await first.close()
+        await second.close()
+        async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as conn:
+            await conn.execute(SQL("DROP SCHEMA {} CASCADE").format(Identifier(schema)))

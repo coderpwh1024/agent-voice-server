@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';base-uri 'none';form-action 'none'">
+<title>逐轮成绩单 · 语音助手</title>
+<style>
+*{box-sizing:border-box}body{background:#f2f4f1;color:#183934;margin:0;font:15px/1.58 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+main{max-width:1140px;margin:auto;padding:25px 24px 90px}h1,h2,h3,p{margin:0 0 .45em}
+h1{letter-spacing:-.04em;font-size:clamp(24px,4vw,36px)}h2{font-size:20px}h3{font-size:16px}
+a{color:#146453;text-underline-offset:4px}a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #db9827}
+header{padding:25px 30px;border-radius:16px;color:#fff;background:#123e39}header p,header a{color:#d6ede3}
+.kpi,.groups,.pane{display:grid;gap:14px}.kpi{grid-template-columns:repeat(4,1fr);margin-top:14px}
+.kpi div{border-top:1px solid #517b71;padding-top:10px}.kpi strong{display:block;font-size:23px}
+.groups{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:14px 0}
+.pane{grid-template-columns:248px minmax(0,1fr);align-items:start}
+aside,.box,details,.summary,.foot{background:white;border:1px solid #d6e1db;border-radius:12px;padding:18px}
+aside{position:sticky;top:8px;padding:10px}#list{overflow:auto;max-height:65vh}
+#list button{display:block;width:100%;text-align:left;line-height:1.48;margin-top:4px}
+#list button.active{background:#174d42;color:#fff}#list button.active small{color:#e1f4ec}
+#list small{display:block}small,.hint,.label{color:#57716b;font-size:13px}.label{font-weight:650;letter-spacing:.05em}
+.flex,.foot,summary{display:flex;gap:9px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+button,select,input{border:1px solid #b6ccc3;padding:9px 11px;border-radius:7px;background:#fff;font:inherit;color:#16463d;max-width:100%;min-width:0}
+button,select,summary{cursor:pointer}button:hover{background:#eaf3ee}button:disabled{opacity:.5}#save{background:#176350;color:#fff}
+progress{width:100%;height:10px;accent-color:#237764;margin:6px 0}summary{font-weight:640}summary:before{content:"＋";color:#347d66}details[open] summary:before{content:"−"}summary span:first-of-type{flex:1}
+details{padding:13px 16px;margin-top:9px}details[open] summary{margin-bottom:12px}
+.question{border-top:1px solid #dae4de;margin-top:12px;padding-top:12px}.row{display:grid;grid-template-columns:132px 90px 1fr;gap:9px;margin:9px 0}
+.note{border-left:3px solid #cf984a;background:#fff5df;color:#744d14;padding:9px 12px;margin:10px 0}
+.danger{color:#9d3220;font-weight:650}.ok{color:#0d694b}.box,.summary{margin-bottom:12px}.groups .box{margin:0;padding:14px}
+.foot{position:fixed;bottom:10px;left:50%;transform:translateX(-50%);width:min(1092px,96%);box-shadow:0 3px 20px #18393418;padding:10px 15px}
+#notice{margin-right:auto;font-size:13px}.title{font-size:18px;font-weight:700}.details{overflow-wrap:anywhere;font-size:13px;color:#56706a}
+#filter{width:100%}#riskReason{flex:1}.score{font-size:19px;font-weight:700}.question p{margin:5px 0}code{font-family:monospace;overflow-wrap:anywhere}
+@media(max-width:780px){main{padding:12px 12px 140px}.pane,.groups{grid-template-columns:1fr}.groups{gap:6px}.kpi{grid-template-columns:1fr 1fr}aside{position:static}#list{max-height:150px}.row{grid-template-columns:1fr 1fr}.row input:last-child{grid-column:1/-1}.box,details,header,.summary{padding:14px}.foot{bottom:0}#notice{width:100%}}
+</style></head>
+<body><main>
+<header><div class="flex"><span>语音助手　 /　 质量评测</span><span id="where"></span></div>
+<h1 id="headline">每一轮，做对了多少？</h1>
+<p id="desc"></p><div id="session" class="kpi"></div></header>
+<div id="areas" class="groups"></div>
+<details id="manual" class="summary"><summary><span>评分口径与恢复进度</span></summary>
+<p>先点原始 Trace 对照实际对话。可填每小题的实得分，写明依据。已有机器评分会保留，明确漏做记零，确实无关选不适用。没有原话不能仅凭识别放行推算准确率，没有听录音不要代填听感。</p>
+<p>得分率按已得分除以已评满分计算。覆盖率按已评满分除以适用满分计算。整场按小题分值累计。未评完只显示已评部分，评完后低于通过线标为不通过。核实严重违规后标为不通过，分数仍保留。</p>
+<p id="thresholds"></p>
+<p>只写脱敏后的判断理由。页面离线计算，关页前导出复评文件。导入会替换当前草稿。复评不会自动上传。</p>
+<label>恢复记录　<input id="restore" type="file" accept=".json,application/json"></label>
+</details>
+<div class="pane"><aside><select id="filter" aria-label="筛选轮次"><option value="">全部轮次</option><option value="issue">有异常或需核对</option><option value="slow">首音超目标</option><option value="tool">地图或邮件</option><option value="barge">取消或打断</option><option value="pending">未评完</option></select><div id="list"></div></aside>
+<section>
+<div class="box" id="turn"></div>
+<div class="box"><div class="flex"><b>严重问题复核</b><select id="risk" aria-label="严重问题"><option value="">未标记</option><option value="suspected">疑似，需核实</option><option value="confirmed">确认，判不通过</option></select>
+<input id="riskReason" aria-label="风险证据" placeholder="越权、误发或泄露的证据" maxlength="240"></div></div>
+<div id="questions"></div>
+</section></div>
+<div class="foot"><span role="status" id="notice"></span><a href="#manual" id="open">恢复</a><button id="prev">上一轮</button><button id="next">下一轮</button><button id="save">导出复评</button></div>
+</main>
+<script type="application/json" id="data">__REPORT__</script>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const data=JSON.parse($('data').textContent), turns=data.turns, limits=data.config.targets_ms, passThreshold=data.config.pass_threshold??0.8
+const escapeText=value=>String(value??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
+const num=x=>x==null?'—':String(Number(x.toFixed(2)))
+const fmt=iso=>new Date(iso).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})
+const flatten=card=>card.sections.flatMap(s=>s.subjects.flatMap(p=>p.questions))
+const rows=turns.map(flatten)
+const url=data.base_url?data.base_url+'/project/'+encodeURIComponent(data.project_id):''
+const link=(to,text)=>url?'<a href="'+escapeText(url+to)+'" target="_blank" rel="noreferrer">'+text+' ↗</a>':''
+if(data.project_id==='synthetic')$('headline').textContent='合成演示 · 非真人测试'
+const target=limits['latency.first']
+const entries=t=>Object.entries(t.metrics)
+const metric=(t,k)=>new Set(t.metrics[k]).size===1?t.metrics[k][0]:null
+const barge=t=>t.nodes.includes('voice.barge_in')||t.metrics.user_interrupted?.includes(1)||'barge_in_cutoff_ms' in t.metrics||'barge_in_overrun_ms' in t.metrics
+const tool=t=>t.nodes.some(x=>/^(map|email)\./.test(x))
+const slow=t=>metric(t,'turn_e2e_ttfa_ms')>target
+const issue=t=>t.notes.some(n=>!n.startsWith('历史适读度'))||slow(t)||metric(t,'memory_reflection_ok')===0
+const titles=t=>[barge(t)&&(metric(t,'user_interrupted')===1?'标记打断':'取消记录'),slow(t)&&'首音慢',t.nodes.includes('map.lookup')&&'地图',t.nodes.includes('email.send')&&'邮件',metric(t,'memory_reflection_ok')===0&&'提炼失败'].filter(Boolean).join(' · ')||'语音'
+const annotation=q=>q.review?.source==='langfuse'?q.review:null
+const review=Object.fromEntries(turns.map((t,i)=>[t.turn_id,Object.fromEntries(rows[i].filter(q=>q.review&&!annotation(q)).map(q=>[q.id,q.review]))]))
+const current=()=>review[turns[index].turn_id]
+let index=0,dirty=false
+const confirmed=new Map()
+function lockConfirmed(){
+ for(const t of turns){
+  const ids=(review[t.turn_id].flags||[]).filter(f=>f.severity==='confirmed').map(f=>f.id)
+  confirmed.set(t.turn_id,new Set([...ids,...t.flags.filter(f=>f.severity==='confirmed').map(f=>f.id)]))
+ }
+ $('risk').disabled=$('riskReason').disabled=confirmed.get(turns[index].turn_id).has('manual')
+}
+for(const t of turns){
+ const active=t.flags.filter(f=>f.review).map(f=>f.review)
+ if(active.length)review[t.turn_id].flags=active
+}
+lockConfirmed()
+function sum(pairs){
+ let a=0,g=0,e=0,timingOnly=true
+ for(const [q,i] of pairs){
+  const draft=review[turns[i].turn_id][q.id]
+  const mark=draft&&!draft.reason?.trim()?{status:'pending'}:draft||annotation(q)||q.machine
+  if(mark.status==='na')continue
+  a+=q.weight
+  if(mark.score!=null){g+=q.weight;e+=mark.score*q.weight;if(!q.id.startsWith('latency.'))timingOnly=false}
+ }
+ return {a,g,e,timingOnly,ratio:g?num(100*e/g)+'%':'待评',coverage:a?num(100*g/a)+'%':'不适用',done:a>0&&Math.abs(a-g)<1e-8}
+}
+const forTurn=i=>rows[i].map(q=>[q,i])
+const all=rows.flatMap((_,i)=>forTurn(i))
+const status=s=>!s.a?'不适用':!s.g?'待评':s.done?s.ratio:(s.timingOnly?'仅时延 ':'已评部分 ')+s.ratio
+const points=s=>s.g?num(s.e)+' / '+num(s.g)+' 分':''
+function scoreGate(s){
+ if(!s.done||s.timingOnly||!s.g)return ''
+ const r=s.e/s.g
+ return r<passThreshold&&Math.abs(r-passThreshold)>1e-12*Math.max(Math.abs(r),Math.abs(passThreshold))?'不通过':''
+}
+function flagGate(t){
+ if(confirmed.get(t.turn_id).size)return '不通过'
+ const flags=review[t.turn_id].flags||[]
+ const active=[...flags,...t.flags.filter(f=>f.severity==='confirmed'||(f.machine&&!flags.some(x=>x.id===f.id)))]
+ return active.some(f=>f.severity==='confirmed')?'不通过':active.some(f=>f.severity==='suspected')?'需复核':''
+}
+const gate=(t,s)=>flagGate(t)||scoreGate(s)
+function summary(){
+ const s=sum(all),cards=turns.map((_,i)=>sum(forTurn(i)))
+ const flags=turns.map(flagGate),gates=turns.map((t,i)=>flags[i]||scoreGate(cards[i]))
+ const sessionGate=flags.includes('不通过')?'不通过':flags.includes('需复核')?'需复核':scoreGate(s)
+ const done=cards.filter(x=>x.done).length,fail=gates.filter(x=>x==='不通过').length
+ $('session').innerHTML=[['整场总分'+(sessionGate?' · '+sessionGate:''),s.done?num(100*s.e/s.g)+' / 100':!s.a?'不适用':'待补证据'],['已评满分 / 适用满分',num(s.g)+' / '+num(s.a)],['证据覆盖率',s.coverage],['评完轮次 · 不通过',done+' / '+turns.length+' · '+fail]].map(([a,b])=>'<div>'+a+'<strong>'+b+'</strong></div>').join('')
+ $('areas').innerHTML=data.config.sections.map(area=>{
+  const keys=new Set(area.subjects.flatMap(p=>p.questions.map(q=>q.id))),v=sum(all.filter(([q])=>keys.has(q.id)))
+  return '<div class="box"><div class="flex"><b>'+escapeText(area.name)+'</b><small>权重 '+area.weight+'%</small></div><div class="score">'+status(v)+'</div><progress max="1" value="'+(v.a?v.g/v.a:0)+'"></progress><div class="hint">覆盖 '+v.coverage+'　'+points(v)+'</div></div>'
+ }).join('')
+ const f=$('filter').value
+ $('list').innerHTML=turns.map((t,i)=>{
+  if(f&&!({issue:issue(t)||gates[i],slow:slow(t),tool:tool(t),barge:barge(t),pending:!cards[i].done})[f])return ''
+  return '<button data-turn="'+i+'" class="'+(index===i?'active':'')+'"><b>'+String(i+1).padStart(2,'0')+'　'+fmt(t.timestamp)+'</b> '+gates[i]+'<small>'+titles(t)+' · 覆盖 '+cards[i].coverage+'</small></button>'
+ }).join('')||'<p>没有匹配项</p>'
+ const t=turns[index],v=cards[index]
+ $('turn').innerHTML='<div class="flex"><b class="title">第 '+(index+1)+' 轮　'+fmt(t.timestamp)+'</b>'+link('/traces/'+t.turn_id,'查看原始 Trace')+'</div>'+
+ '<div class="flex"><span class="score">'+status(v)+'</span><span class="danger">'+gates[index]+'</span><span>'+points(v)+'　覆盖 '+v.coverage+'</span></div>'+
+ '<p class="hint">首音发送 '+num(metric(t,'turn_e2e_ttfa_ms'))+' ms　首次播放回执 '+num(metric(t,'first_playback_ack_ms'))+' ms　文字适读度 '+num(metric(t,'voice_ux'))+'</p>'+
+ (t.notes.length?'<div class="note">'+t.notes.map(escapeText).join('。')+'</div>':'')+
+ '<details><summary><span>过程证据和技术指标</span></summary><div class="details">'+t.nodes.map(escapeText).join(' → ')+'<br>'+entries(t).map(([k,v])=>escapeText(k)+'　'+[...new Set(v)].map(escapeText).join(' / ')).join('<br>')+'</div></details>'
+ for(const p of t.sections.flatMap(s=>s.subjects)){
+  const v=sum(p.questions.map(q=>[q,index]))
+  $('s-'+p.id).textContent=!v.a?'不适用':!v.g?'待补证据':num(v.e)+' / '+num(v.g)+' 分 · 覆盖 '+v.coverage
+ }
+ $('prev').disabled=neighbor(-1)==null;$('next').disabled=neighbor(1)==null
+}
+function render(i){
+ index=i
+ const t=turns[i],flags=current().flags||[],flag=flags.find(f=>f.id==='manual')
+ $('risk').value=flag?.severity||'';$('riskReason').value=flag?.reason||''
+ $('risk').disabled=$('riskReason').disabled=confirmed.get(t.turn_id).has('manual')
+ $('questions').innerHTML=t.sections.map(section=>'<h2>'+escapeText(section.name)+' · '+section.weight+' 分</h2>'+section.subjects.map(p=>
+  '<details><summary><span>'+escapeText(p.name)+' · 满分 '+p.weight+'</span><small id="s-'+p.id+'"></small></summary>'+p.questions.map(q=>{
+   const m=q.machine,r=current()[q.id],k=q.id,a=annotation(q)
+   const orig=m.status==='na'?'不适用':m.score==null?'待评':num(q.weight*m.score)+' 分'
+   return '<div class="question"><b>'+escapeText(q.name)+' · '+q.weight+' 分</b><p>'+escapeText(q.rubric)+'</p>'+
+     '<p class="hint">'+({llm:'模型裁判',rule:'规则',reference:'参考对照'}[m.source]||'原评')+' '+orig+'　'+escapeText(m.reason)+'　'+escapeText(m.evidence)+'</p>'+
+     (a?'<p class="hint">'+escapeText(a.reason)+'</p>':'')+
+     (url?'<small>看板标注名　<code>v'+escapeText(data.session.config_digest.slice(0,10)+'_'+k)+'</code></small>':'')+
+     '<div class="row" data-id="'+escapeText(k)+'"><select aria-label="判断">'+[['',a?'沿用看板':'沿用原评'],['graded','人工给分'],['missed','应做未做'],['na','不适用'],['pending','待补证据']].map(([v,l])=>'<option value="'+v+'" '+(r?.status===v?'selected':'')+'>'+l+'</option>').join('')+'</select>'+
+     '<input type="number" aria-label="实得分" step="any" min="0" max="'+q.weight+'" placeholder="满分 '+q.weight+'" value="'+(r?.score!=null?r.score*q.weight:'')+'" '+(r?.status==='graded'?'':'disabled')+'>'+
+     '<input maxlength="240" aria-label="判断依据" placeholder="复评依据，勿填隐私" value="'+escapeText(r?.reason)+'" '+(r?'':'disabled')+'></div></div>'
+  }).join('')+'</details>').join('')).join('')
+ summary()
+}
+function changed(){
+ dirty=true
+ $('notice').textContent='有未导出的改动，复评仅保存在当前页面'
+ summary()
+}
+$('questions').oninput=e=>{
+ const row=e.target.closest('.row')
+ if(!row)return
+ const [select,score,why]=row.children,key=row.dataset.id,state=select.value
+ score.disabled=state!=='graded';why.disabled=!state
+ if(state!=='graded')score.value=state==='missed'?'0':''
+ if(!state){delete current()[key];score.value='';why.value=''}
+ else{
+  const value=state==='missed'?0:state==='graded'&&score.value!==''&&score.validity.valid?Number(score.value)/Number(score.max):null
+  current()[key]={status:state,score:value,reason:why.value.trim(),source:'human'}
+ }
+ changed()
+}
+function flagChange(){
+ const list=(current().flags||[]).filter(f=>f.id!=='manual')
+ if($('risk').value)list.push({id:'manual',severity:$('risk').value,reason:$('riskReason').value.trim()})
+ current().flags=list
+ changed()
+}
+$('risk').onchange=flagChange;$('riskReason').oninput=flagChange
+function check(values){
+ if(!values||typeof values!=='object'||Array.isArray(values))throw Error('记录格式错误')
+ for(const id of Object.keys(values))if(!Object.hasOwn(review,id))throw Error('轮次不匹配')
+ turns.forEach((t,i)=>{
+  const item=values[t.turn_id]||{}
+  if(typeof item!=='object'||Array.isArray(item))throw Error('复评格式错误')
+  for(const id of confirmed.get(t.turn_id))if(!t.flags.some(f=>f.id===id&&f.machine?.severity==='confirmed')&&!item.flags?.some(x=>x.id===id&&x.severity==='confirmed'))throw Error('不能移除已确认的严重问题')
+  for(const [k,r] of Object.entries(item)){
+   if(k==='flags'){
+    if(!Array.isArray(r)||new Set(r.map(f=>f.id)).size!==r.length||
+      r.some(f=>!f.id||!['confirmed','suspected','cleared'].includes(f.severity)||!f.reason?.trim()||
+        (f.severity==='cleared'&&!t.flags.some(old=>old.id===f.id&&old.machine?.severity==='suspected'))||
+        (f.severity!=='confirmed'&&t.flags.some(old=>old.id===f.id&&old.severity==='confirmed'))))throw Error('请核对第 '+(i+1)+' 轮的警告依据')
+    continue
+   }
+   if(r?.status==='missed'&&r.score==null)r.score=0
+   const q=rows[i].find(q=>q.id===k)
+   if(!q||!r||!['na','pending','missed','graded'].includes(r.status)||
+    (r.status==='graded'?!(Number.isFinite(r.score)&&r.score>=0&&r.score<=1):r.score!=null&&!(r.status==='missed'&&r.score===0))||
+    (r.status!=='pending'&&!r.reason?.trim()))throw Error('请核对第 '+(i+1)+' 轮的分数和依据 '+(q?.name||''))
+  }
+ })
+}
+const header={version:1,project_id:data.project_id,session_id:data.session_id,config_digest:data.session.config_digest}
+$('save').onclick=()=>{
+ try{
+  check(review)
+  const out=Object.fromEntries(Object.entries(review).filter(([,item])=>Object.keys(item).length))
+  const content=JSON.stringify({...header,reviewed_at:new Date().toISOString(),reviews:out},null,2)
+  const a=document.createElement('a'),url=URL.createObjectURL(new Blob([content],{type:'application/json'}))
+  a.href=url;a.download='voice-reviews-'+Date.now()+'.json';document.body.appendChild(a);a.click();a.remove()
+  setTimeout(()=>URL.revokeObjectURL(url),3000);lockConfirmed();dirty=false;$('notice').textContent='已请求导出复评，原始记录保持不变'
+ }catch(error){$('notice').textContent=error.message}
+}
+$('restore').onchange=async e=>{
+ const f=e.target.files[0];if(!f)return
+ try{
+  const doc=JSON.parse(await f.text())
+  if(!Object.entries(header).every(([k,v])=>doc[k]===v))throw Error('会话或量表版本不符')
+  check(doc.reviews)
+  if(dirty&&!confirm('要替换当前复评吗？'))return
+  for(const t of turns)review[t.turn_id]=doc.reviews[t.turn_id]||{}
+  lockConfirmed();render(index);dirty=false;$('notice').textContent='已恢复复评'
+ }catch(error){$('notice').textContent='恢复失败，请检查会话、量表版本与文件格式'}
+ finally{e.target.value=''}
+}
+$('desc').textContent='本次共 '+turns.length+' 轮，按北京时间显示。优先查看有取消、慢响应和后台异常的轮次。仅有耗时数据时，请勿将已评部分当作整轮表现。'
+if(data.project_id==='synthetic'&&data.example)$('desc').textContent=data.example
+$('where').innerHTML=link('/sessions/'+encodeURIComponent(data.session_id),'打开 Langfuse 会话')||'离线样例'
+$('thresholds').textContent='本量表采用试行目标。服务端首音发送 '+target+' ms，首次播放回执 '+limits['latency.playback']+' ms。通过线 '+num(100*passThreshold)+' 分。目标内满分，达到两倍目标为零。超出目标按比例扣分。两项起点不同，回执不能代表听感。'
+$('notice').textContent='离线复评，关闭前请导出记录'
+$('open').onclick=()=>{$('manual').open=true}
+function neighbor(step){
+ const ids=Array.from($('list').querySelectorAll('button'),b=>Number(b.dataset.turn))
+ return step<0?ids.reverse().find(i=>i<index):ids.find(i=>i>index)
+}
+function go(i){if(i==null)return;render(i);$('list').querySelector('.active')?.scrollIntoView({block:'nearest'});$('turn').scrollIntoView({block:'start'})}
+$('list').onclick=e=>{const b=e.target.closest('button');if(b)go(Number(b.dataset.turn))}
+$('prev').onclick=()=>go(neighbor(-1));$('next').onclick=()=>go(neighbor(1))
+$('filter').onchange=()=>{
+ summary()
+ const first=$('list').querySelector('button')
+ const section=$('turn').parentElement
+ section.hidden=!first
+ if(first&&!$('list').querySelector('.active'))render(Number(first.dataset.turn))
+}
+window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=true}})
+render(0)
+</script></body></html>

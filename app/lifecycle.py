@@ -13,10 +13,11 @@ from app.core import settings
 from app.core.database import get_postgres_connection_string
 from app.core.llm import clear_model_cache
 from app.core.nacos import NacosIntegration
-from app.core.observability import langfuse_lifespan
+from app.core.observability import langfuse_client, langfuse_lifespan
 from app.core.persistence import initialize_database, initialize_store
 from app.repositories.files import FileRepository
 from app.repositories.image import ImageRepository
+from app.repositories.runs import RunRepository
 from app.repositories.users import UserRepository
 from app.repositories.verification_codes import AsyncRedisProtocol, VerificationCodeStore
 from app.repositories.video import VideoRepository
@@ -43,6 +44,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         await nacos.load_remote_config()
         await nacos.load_gateway_config()
+        await nacos.watch_online_judge()
         clear_model_cache()
         settings.require_amap_mcp_configuration()
         # Initialize both checkpointer (for short-term memory) and store (for long-term memory)
@@ -232,10 +234,31 @@ async def image_lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 @asynccontextmanager
 async def voice_lifespan(app: FastAPI):
+    from evaluations.voice_sync import scoring_lifespan
+
+    app.state.voice_scorer = None
     app.state.voice_repository = None
+    app.state.run_repository = None
     app.state.voice_connections = {}
     if not settings.VOICE_ENABLED and not settings.APP_TOKEN_SECRET:
-        yield
+        # Traced service-only deployments still need feedback after a restart, without
+        # enabling user-bound thread ownership or voice locks.
+        if langfuse_client() is None:
+            yield
+            return
+        runs = RunRepository(get_postgres_connection_string())
+        try:
+            await runs.open()
+            app.state.run_repository = runs
+            async with scoring_lifespan(
+                langfuse_client() if settings.LANGFUSE_ONLINE_SCORING else None
+            ) as scorer:
+                app.state.voice_scorer = scorer
+                yield
+        finally:
+            app.state.voice_scorer = None
+            app.state.run_repository = None
+            await runs.close()
         return
     if settings.VOICE_ENABLED and not settings.AUTH_SECRET:
         raise ValueError("AUTH_SECRET is required for realtime voice")
@@ -250,8 +273,12 @@ async def voice_lifespan(app: FastAPI):
     try:
         await repo.open()
         app.state.voice_repository = repo
-        yield
+        observe = settings.LANGFUSE_ONLINE_SCORING
+        async with scoring_lifespan(langfuse_client() if observe else None) as scorer:
+            app.state.voice_scorer = scorer
+            yield
     finally:
+        app.state.voice_scorer = None
         connections = list(app.state.voice_connections.values())
         await asyncio.gather(*(c.stop() for c in connections), return_exceptions=True)
         tasks = [getattr(c, "task", None) for c in connections]

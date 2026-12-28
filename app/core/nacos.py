@@ -22,6 +22,7 @@ from v2.nacos.ai.model.ai_param import DownloadSkillParam, GetPromptParam
 from v2.nacos.ai.nacos_ai_service import NacosAIService
 
 from app.core.gateway_config import parse_gateway_config
+from app.core.judge_config import EVALUATION_FIELDS, parse_online_judge_config
 from app.core.llm import clear_gateway_model_cache
 from app.core.settings import Settings
 from app.core.skills import (
@@ -36,7 +37,7 @@ from app.schemas.prompts import ChatPrompts
 
 logger = logging.getLogger(__name__)
 
-type _GatewayListener = Callable[[str, str, str, str], Awaitable[None]]
+type _ConfigListener = Callable[[str, str, str, str], Awaitable[None]]
 
 
 _CONFIG_DATA_ID_FALLBACKS = {
@@ -105,16 +106,7 @@ _NESTED_SETTINGS: dict[str, Any] = {
             "online_scoring": "LANGFUSE_ONLINE_SCORING",
         },
     },
-    "evaluations": {
-        "enabled": "EVAL_ENABLED",
-        "dataset_prefix": "EVAL_DATASET_PREFIX",
-        "judge_model": "EVAL_JUDGE_MODEL",
-        "vlm_judge_model": "EVAL_VLM_JUDGE_MODEL",
-        "max_concurrency": "EVAL_MAX_CONCURRENCY",
-        "upload_to_langfuse": "EVAL_UPLOAD_TO_LANGFUSE",
-        "allow_live_media_generation": "EVAL_ALLOW_LIVE_MEDIA_GENERATION",
-        "pass_k": "EVAL_PASS_K",
-    },
+    "evaluations": EVALUATION_FIELDS,
     "image": {
         "enabled": "IMAGE_ENABLED",
         "max_active_tasks": "IMAGE_MAX_ACTIVE_TASKS",
@@ -506,6 +498,14 @@ def apply_remote_settings(
     validated.require_amap_mcp_configuration()
     for name in type(config).model_fields:
         setattr(config, name, getattr(validated, name))
+    if config.NACOS_ENABLED:
+        try:
+            config._online_judge_policy = parse_online_judge_config(
+                content, config.EVAL_MAX_CONCURRENCY
+            )
+        except ValueError:
+            config._online_judge_policy = None
+            logger.warning("Invalid initial judge policy; online judging is disabled")
     return sorted(payload)
 
 
@@ -518,7 +518,9 @@ class NacosIntegration:
         self.naming_client: NacosNamingService | None = None
         self.ai_client: NacosAIService | None = None
         self._registration: RegisterInstanceParam | None = None
-        self._gateway_watch: tuple[str, str, _GatewayListener] | None = None
+        self._loaded_config_id: str | None = None
+        self._gateway_watch: tuple[str, str, _ConfigListener] | None = None
+        self._judge_watch: tuple[str, str, _ConfigListener | None] | None = None
 
     def _client_config(self) -> ClientConfig:
         _prepare_runtime_directory(self.config.NACOS_CACHE_DIR)
@@ -579,6 +581,7 @@ class NacosIntegration:
             content,
             required_fields=required_fields,
         )
+        self._loaded_config_id = data_id
         logger.info(
             "Applied Nacos startup configuration %s/%s fields: %s",
             group,
@@ -587,6 +590,90 @@ class NacosIntegration:
         )
         await self.load_remote_prompts()
         await self.load_remote_skills()
+
+    async def watch_online_judge(self, *, watch: bool = True) -> None:
+        """Follow the actual startup Data ID, applying only its judge fields while running."""
+        if not self.config.NACOS_ENABLED or (
+            self._judge_watch is not None and self._judge_watch[2] is not None
+        ):
+            return
+        data_id = self._loaded_config_id or self.config.NACOS_CONFIG_DATA_ID
+        if not data_id or data_id == self.config.NACOS_GATEWAY_DATA_ID:
+            return
+        group = self.config.NACOS_GROUP_NAME or "DEFAULT_GROUP"
+        namespace = self.config.NACOS_NAMESPACE_ID
+        lock = asyncio.Lock()
+        previous = self.config._online_judge_policy
+
+        async def update(content: str, *, initial: bool = False) -> None:
+            async with lock:
+                if self._judge_watch is not subscription:
+                    return
+                # A newer publication can arrive as the SDK installs its listener.
+                if initial and self.config._online_judge_policy is not previous:
+                    return
+                try:
+                    candidate = await asyncio.to_thread(
+                        parse_online_judge_config, content, self.config.EVAL_MAX_CONCURRENCY
+                    )
+                except ValueError:
+                    logger.warning("Rejected online judge update; retaining prior policy")
+                    return
+                if self._judge_watch is subscription:
+                    self.config._online_judge_policy = candidate
+                    logger.info(
+                        "Applied online judge policy enabled=%s", candidate.model is not None
+                    )
+
+        async def on_change(tenant: str, event_group: str, event_id: str, content: str) -> None:
+            if (tenant, event_group, event_id) == (namespace, group, data_id):
+                await update(content)
+
+        subscription = (data_id, group, on_change if watch else None)
+        self._judge_watch = subscription
+        try:
+            if self.config_client is None:
+                self.config_client = await NacosConfigService.create_config_service(
+                    self._client_config()
+                )
+            # The SDK seeds a new listener's comparison hash from the on-disk cache.
+            # Prime it first so an immediate delete after startup is also observable.
+            content = None
+            if not self._loaded_config_id:
+                try:
+                    content = await self.config_client.get_config(
+                        ConfigParam(data_id=data_id, group=group)
+                    )
+                except Exception:
+                    logger.warning("Online judge policy unavailable; continuing voice service")
+            if self._judge_watch is not subscription:
+                return
+            if watch:
+                await self.config_client.add_listener(data_id, group, on_change)
+            if content is not None:
+                await update(content, initial=True)
+        except asyncio.CancelledError:
+            await self._stop_judge_listener()
+            raise
+        except Exception:
+            await self._stop_judge_listener()
+            self._loaded_config_id = None
+            logger.warning("Online judge subscription unavailable; continuing voice service")
+
+    async def _stop_judge_listener(self) -> None:
+        watch, self._judge_watch = self._judge_watch, None
+        if watch is None:
+            return
+        data_id, group, listener = watch
+        if listener is None:
+            # A one-shot CLI still needs the immutable snapshot after closing Nacos.
+            return
+        self.config._online_judge_policy = None
+        if self.config_client is not None:
+            try:
+                await self.config_client.remove_listener(data_id, group, listener)
+            except Exception:
+                logger.warning("Failed to remove online judge listener")
 
     async def load_gateway_config(self, *, watch: bool = True) -> None:
         """Load the independent gateway policy, optionally following future publications."""
@@ -775,6 +862,7 @@ class NacosIntegration:
         )
 
     async def shutdown(self) -> None:
+        await self._stop_judge_listener()
         await self._stop_gateway_listener()
         if self.ai_client is not None:
             try:

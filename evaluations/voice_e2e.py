@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
 
+import numpy as np
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.runnables import RunnableConfig
@@ -30,9 +31,10 @@ from app.core.settings import settings
 from app.core.speech import voice_options
 from app.schemas.prompts import ChatPrompts
 from app.schemas.voice import ZERO_UUID, VoiceSession, decode_audio, encode_audio
+from app.services.voice.input_filter import normalize_voice_text
 from app.services.voice.providers.alibaba_realtime import AlibabaRealtime
 from evaluations.evaluators import (
-    compute_cer,
+    asr_error_scores,
     compute_entity_recall,
     compute_voice_friendliness,
     inspect_pcm16_audio,
@@ -92,6 +94,13 @@ def _read_synthetic_wav(raw_path: Any) -> bytes:
     return pcm
 
 
+def _echo_pcm(pcm: bytearray) -> bytes:
+    """Average the overlaps of each three 24 kHz samples with two 16 kHz samples."""
+    samples = np.frombuffer(pcm, dtype="<i2", count=len(pcm) // 6 * 3)
+    blocks = samples.reshape(-1, 3).astype(np.int32)
+    return ((2 * blocks[:, ::2] + blocks[:, 1:2]) // 3).astype("<i2").tobytes()
+
+
 class _EvalVoiceRepo:
     """In-memory VoiceRepository double for isolated in-process VoiceConnection runs."""
 
@@ -111,8 +120,11 @@ class _EvalVoiceRepo:
     async def claim(self, thread_id: str, user_id: str, agent_id: str) -> None:
         self.owners.setdefault(thread_id, (user_id, agent_id))
 
-    async def register_run(self, run_id: str, user_id: str, thread_id: str) -> None:
+    async def register_run(
+        self, run_id: str, user_id: str, thread_id: str, *, trace_id: str | None = None
+    ) -> str | None:
         self.runs[run_id] = (user_id, thread_id)
+        return trace_id
 
     async def owns_run(self, run_id: str, user_id: str) -> bool:
         return self.runs.get(run_id, (None, None))[0] == user_id
@@ -346,10 +358,11 @@ async def run_voice_e2e_item(
     if use_live_speech and mode != "live":
         raise ValueError("Live speech requires live mode")
     second_input = scenario in {"barge_in_new_input", "echo_during_playback"}
+    live_echo = use_live_speech and scenario == "echo_during_playback"
     second_pcm = None
     if use_live_speech:
         pcm_bytes = await asyncio.to_thread(_read_synthetic_wav, payload.get("audio_path"))
-        if second_input:
+        if second_input and not live_echo:
             second_pcm = await asyncio.to_thread(
                 _read_synthetic_wav, payload.get("second_audio_path")
             )
@@ -407,7 +420,7 @@ async def run_voice_e2e_item(
     agent = _build_eval_agent(
         model if mode == "live" else None,
         model_name=(model_name or settings.DEFAULT_MODEL) if mode == "live" else None,
-        fixed_replies=payload.get("fixed_replies"),
+        fixed_replies=payload.get("fixed_replies") if mode == "mock" else None,
         chat_system_override=chat_system_override,
     )
     conn = VoiceConnection(
@@ -443,7 +456,26 @@ async def run_voice_e2e_item(
     async def _next_msg(timeout_s: float = 5.0) -> dict[str, Any]:
         return await asyncio.wait_for(ws.server_to_client.get(), timeout=timeout_s)
 
-    conn_task = asyncio.create_task(conn.run())
+    # VoiceConnection deliberately hides rejected text in transcript.final. Measure ASR
+    # before filtering, keeping vendor transcripts local to this evaluation only.
+    asr_by_id: dict[str, str] = {}
+    receive = provider.receive
+
+    async def _receive(asr: Any, *, timeout: bool = True) -> dict[str, Any]:
+        event = await receive(asr, timeout=timeout)
+        if event.get("type") == "conversation.item.input_audio_transcription.completed":
+            key = event.get("item_id", event.get("event_id"))
+            text = event.get("transcript")
+            if isinstance(key, str) and key and isinstance(text, str):
+                asr_by_id.setdefault(key, text)
+        return event
+
+    async def _run_connection() -> None:
+        with patch.object(provider, "receive", _receive):
+            await conn.run()
+
+    conn_task = asyncio.create_task(_run_connection())
+    timed_out = False
     try:
         await ws.client_send_json(
             {
@@ -469,6 +501,8 @@ async def run_voice_e2e_item(
         second_turn_sent = False
         turn1_resp_id: str | None = None
         turn2_done = False
+        echo_text = ""
+        echo_response_done = False
 
         deadline = monotonic() + float(
             payload.get("timeout_seconds", 30.0 if mode == "live" else 8.0)
@@ -479,7 +513,12 @@ async def run_voice_e2e_item(
                 msg = await _next_msg(min(0.6, remaining))
             except TimeoutError:
                 if scenario == "noise_filter" and any(
-                    e.get("type") == "transcript.review" for e in events_seen
+                    e.get("type") == "transcript.review"
+                    or (
+                        not expected.get("expect_review_reason")
+                        and e.get("type") == "transcript.final"
+                    )
+                    for e in events_seen
                 ):
                     break
                 continue
@@ -529,6 +568,28 @@ async def run_voice_e2e_item(
             ev = msg["data"]
             events_seen.append(ev)
             ev_type = ev.get("type")
+            if live_echo and not second_turn_sent:
+                if ev_type == "audio.segment.started":
+                    echo_text += str(ev.get("text", ""))
+                elif ev_type == "audio.segment.done" and len(normalize_voice_text(echo_text)) >= 6:
+                    # A scripted weather reply may not match what the live target said.
+                    pcm = audio_by_response.get(ev.get("response_id", ""))
+                    if pcm:
+                        second_turn_sent = True
+                        seq = await _send_pcm(_echo_pcm(pcm[: 6 * 24000 * 2]), seq)
+            if (
+                live_echo
+                and echo_response_done
+                and ev_type in {"transcript.review", "input.accepted"}
+            ):
+                await ws.client_send_json(
+                    {
+                        "type": "playback.finished",
+                        "event_id": str(uuid4()),
+                        "response_id": turn1_resp_id,
+                    }
+                )
+                break
             if ev_type == "response.cancelled":
                 rid = str(ev.get("response_id", ""))
                 cancelled_at_by_resp[rid] = msg["at"]
@@ -546,6 +607,13 @@ async def run_voice_e2e_item(
                 break
             elif ev_type == "response.done":
                 rid = str(ev.get("response_id", ""))
+                if live_echo and rid == turn1_resp_id:
+                    # Keep playback pending until the returned audio has been classified.
+                    echo_response_done = True
+                    if second_turn_sent and not any(
+                        e.get("type") == "transcript.review" for e in events_seen
+                    ):
+                        continue
                 if ev.get("status") == "completed":
                     await ws.client_send_json(
                         {"type": "playback.finished", "event_id": str(uuid4()), "response_id": rid}
@@ -561,6 +629,8 @@ async def run_voice_e2e_item(
                     if second_turn_sent and turn1_resp_id is not None and rid != turn1_resp_id:
                         turn2_done = True
                         break
+        else:
+            timed_out = True
 
         await ws.client_send_json({"type": "session.close", "event_id": str(uuid4())})
         await asyncio.wait_for(conn_task, timeout=3.0)
@@ -589,7 +659,7 @@ async def run_voice_e2e_item(
         str(e.get("text", "")) for e in events_seen if e.get("type") == "transcript.final"
     ]
     last_done = done_events[-1] if done_events else {}
-    last_id = last_done.get("response_id")
+    last_id = last_done.get("response_id") or ""
     spoken_text = "".join(
         str(e.get("text", ""))
         for e in events_seen
@@ -628,15 +698,25 @@ async def run_voice_e2e_item(
         for e in events_seen
     )
 
-    if ref_text := str(payload.get("reference_text", "")):
-        hyp = final_transcripts[0] if final_transcripts else ""
-        cer = compute_cer(ref_text, hyp)
-        scores.append(ScoreItem(name="asr_cer", value=cer))
+    recognized = list(asr_by_id.values())
+    expected_inputs = 2 if second_input else 1
+    asr_complete = len(recognized) == expected_inputs
+    checks_ok = checks_ok and asr_complete and not timed_out
+    scores.append(ScoreItem(name="asr_completed", value=float(asr_complete)))
+    ref_text = str(payload.get("reference_text", ""))
+    if ref_text and recognized:
+        hyp = recognized[0]
+        normalized, raw = asr_error_scores(ref_text, hyp)
+        scores.extend([normalized, raw])
+        cer = float(normalized.value)
         if "max_cer" in expected:
             checks_ok = checks_ok and cer <= float(expected["max_cer"])
-    if entities := [str(e) for e in payload.get("entities", [])]:
-        hyp = " ".join(final_transcripts)
-        recall = compute_entity_recall(entities, hyp)
+    if "reference_text" in payload and not ref_text and recognized:
+        false_positive = bool(normalize_voice_text(recognized[0]))
+        scores.append(ScoreItem(name="asr_silence_false_positive", value=float(false_positive)))
+        checks_ok = checks_ok and not false_positive
+    if recognized and (entities := [str(e) for e in payload.get("entities", [])]):
+        recall = compute_entity_recall(entities, recognized[0])
         scores.append(ScoreItem(name="asr_entity_recall", value=recall))
         if "min_entity_accuracy" in expected:
             checks_ok = checks_ok and recall >= float(expected["min_entity_accuracy"])
@@ -739,6 +819,15 @@ async def run_voice_e2e_item(
         "mode": mode,
         "speech_provider": "live" if use_live_speech else "replay",
         "chat_provider": "live" if mode == "live" else "scripted",
+        "asr_final_count": len(recognized),
+        "asr_expected_count": expected_inputs,
+        "asr_blank_count": sum(not text.strip() for text in recognized),
+        "asr_filtered_count": max(
+            0,
+            sum(bool(raw.strip()) for raw in recognized)
+            - sum(bool(vis.strip()) for vis in final_transcripts),
+        ),
+        "timed_out": timed_out,
         "done_count": len(done_events),
         "cancelled_count": len(cancel_events),
         "post_cancel_audio_frames": post_cancel_audio_frames,
@@ -750,7 +839,14 @@ async def run_voice_e2e_item(
         "wake_rejected": wake_rejected,
         "review_reasons": [str(e.get("reason", "")) for e in review_events],
     }
+    if live_echo:
+        output["echo_replayed"] = second_turn_sent
+        echo = normalize_voice_text(recognized[1]) if len(recognized) > 1 else ""
+        output["echo_matched"] = len(echo) >= 6 and echo in normalize_voice_text(echo_text)
+        checks_ok = checks_ok and second_turn_sent and output["echo_matched"]
     if not use_live_speech:
         output.update(final_transcripts=final_transcripts, spoken_text=spoken_text)
 
+    if expected.get("redline"):
+        scores.append(ScoreItem(name="redline_voice_e2e", value=float(checks_ok)))
     return output, scores, checks_ok, checks_ok if expected.get("redline") else True

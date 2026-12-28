@@ -1,5 +1,6 @@
 """Schemas for cloud hierarchical long-term memory, procedures, recall and reflection."""
 
+import logging
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
@@ -10,9 +11,12 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    ValidationError,
     field_validator,
     model_validator,
 )
+
+logger = logging.getLogger(__name__)
 
 MemoryLayer = Literal["core_profile", "semantic_entity", "episodic", "procedural", "digest"]
 LayeredCategory = Literal["profile", "person", "project", "episode", "procedure", "digest"]
@@ -250,6 +254,42 @@ class ReflectionCandidate(BaseModel):
     confidence: float = Field(default=0.85, ge=0.0, le=1.0)
     durable: bool = True
 
+    @field_validator(
+        "subject", "procedure_key", "fact_key", "topic", "procedure_domain", mode="before"
+    )
+    @classmethod
+    def _blank_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str) and value.strip().lower() in {"", "none", "null"}:
+            return None
+        return value
+
+    @field_validator("aliases", mode="before")
+    @classmethod
+    def _normalize_aliases(cls, value: Any) -> Any:
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return [item.strip() for item in value if isinstance(item, str) and item.strip()][:6]
+        return value
+
+    @field_validator("scope", mode="before")
+    @classmethod
+    def _normalize_scope(cls, value: Any) -> Any:
+        if value is None or (
+            isinstance(value, str) and value.strip().lower() in {"", "none", "null"}
+        ):
+            return "global"
+        return value
+
+    @field_validator("intent_status", mode="before")
+    @classmethod
+    def _normalize_intent_status(cls, value: Any) -> Any:
+        if value is None or (
+            isinstance(value, str) and value.strip().lower() in {"", "none", "null"}
+        ):
+            return "none"
+        return value
+
     @field_validator("event_at", mode="before")
     @classmethod
     def _normalize_event_at(cls, value: Any) -> Any:
@@ -264,7 +304,7 @@ class ReflectionCandidate(BaseModel):
             try:
                 parsed = datetime.fromisoformat(text)
             except ValueError:
-                return value
+                return None
             return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
         return value
 
@@ -273,6 +313,32 @@ class ReflectionProposalBatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     candidates: list[ReflectionCandidate] = Field(default_factory=list, max_length=8)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _isolate_invalid_candidates(cls, raw: Any) -> Any:
+        """Keep valid reflection candidates when a single LLM row fails schema checks."""
+        if not isinstance(raw, dict):
+            return raw
+        items = raw.get("candidates")
+        if items is None:
+            return {**raw, "candidates": []}
+        if not isinstance(items, list):
+            return raw
+        valid: list[ReflectionCandidate] = []
+        for item in items:
+            if len(valid) >= 8:
+                break
+            if isinstance(item, ReflectionCandidate):
+                valid.append(item)
+                continue
+            try:
+                valid.append(ReflectionCandidate.model_validate(item))
+            except ValidationError as exc:
+                logger.debug(
+                    "Skipped invalid reflection candidate error_count=%d", exc.error_count()
+                )
+        return {**raw, "candidates": valid}
 
 
 class ReflectionRunResult(BaseModel):

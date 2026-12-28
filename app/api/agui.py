@@ -21,8 +21,12 @@ from langchain_core.runnables import RunnableConfig
 from pydantic import ValidationError
 
 from app.agents import DEFAULT_AGENT, AgentGraph
-from app.api.dependencies import get_agent, repository
-from app.core.observability import langfuse_callbacks, langfuse_trace_metadata
+from app.api.dependencies import get_agent, repository, run_repository
+from app.core.observability import (
+    langfuse_callbacks,
+    langfuse_run_callbacks,
+    langfuse_trace_metadata,
+)
 from app.repositories.voice import VoiceRepository
 from app.schemas.location import DeviceLocation
 from app.services.agent_runner import thread_guard
@@ -72,7 +76,6 @@ def _base_config(input_data: RunAgentInput, agent_id: str) -> RunnableConfig:
             trace_name=f"agui.{agent_id}",
             extra={"execution_run_id": input_data.run_id, "model_purpose": "chat"},
         ),
-        callbacks=langfuse_callbacks(),
     )
 
 
@@ -142,7 +145,11 @@ async def agui_run(
     if not isinstance(configurable, dict):
         raise HTTPException(422, "configurable must be an object")
     configurable = dict(configurable)
-    configurable["user_id"] = bind_user(request.state.principal, configurable.get("user_id"))
+    runs = run_repository(request)
+    requested_user = configurable.get("user_id")
+    if request.state.principal.admin and not requested_user and runs and input_data.run_id:
+        requested_user = await runs.run_user_id(input_data.run_id, input_data.thread_id)
+    configurable["user_id"] = bind_user(request.state.principal, requested_user)
     props["configurable"] = configurable
     input_data.forwarded_props = props
     repo = repository(request)
@@ -155,12 +162,20 @@ async def agui_run(
         configurable["user_id"],
         create=True,
     )
-    if repo and input_data.run_id:
-        await repo.register_run(
-            str(input_data.run_id), configurable["user_id"], input_data.thread_id
-        )
     config = _base_config(input_data, agent_id)
     config["configurable"]["authenticated_user_id"] = request.state.principal.user_id
+    trace_id, callbacks = langfuse_run_callbacks()
+    if runs and input_data.run_id:
+        registered = await runs.register_run(
+            str(input_data.run_id), configurable["user_id"], input_data.thread_id, trace_id=trace_id
+        )
+        if registered != trace_id and callbacks:
+            callbacks = langfuse_callbacks(trace_id=registered) if registered else []
+            # Resuming a run still traces its continuation, without a second chat.turn root.
+            trace_id = None
+    if callbacks and trace_id:
+        config["metadata"]["evaluation_trace_id"] = trace_id
+    config["callbacks"] = callbacks
     encoder = EventEncoder(accept=request.headers.get("accept", ""))
     return StreamingResponse(
         _event_stream(agent_id, graph, input_data, config, encoder, repo, location),

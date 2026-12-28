@@ -13,21 +13,15 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from app.core.exceptions import ServiceError
+from app.repositories.runs import RunRepository
 from app.schemas.voice import VoiceSession, VoiceTurn
 
 logger = logging.getLogger(__name__)
 
 
-class VoiceRepository:
+class VoiceRepository(RunRepository):
     def __init__(self, conninfo: str):
-        self.conninfo = conninfo
-        self.pool = AsyncConnectionPool[AsyncConnection[dict[str, Any]]](
-            conninfo,
-            min_size=1,
-            max_size=8,
-            open=False,
-            kwargs={"autocommit": True, "row_factory": dict_row},
-        )
+        super().__init__(conninfo)
         # Keep session-level advisory locks isolated from query pool connections to prevent deadlocks.
         self.lock_pool = AsyncConnectionPool[AsyncConnection[dict[str, Any]]](
             conninfo,
@@ -38,7 +32,7 @@ class VoiceRepository:
         )
 
     async def open(self) -> None:
-        await self.pool.open(wait=True)
+        await super().open()
         try:
             await self.lock_pool.open(wait=True)
         except Exception:
@@ -53,12 +47,6 @@ class VoiceRepository:
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS app_thread_owners (
                     thread_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, agent_id TEXT NOT NULL
-                )
-            """)
-            await conn.execute("""
-                CREATE TABLE IF NOT EXISTS app_runs (
-                    run_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, thread_id TEXT NOT NULL,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 )
             """)
             await conn.execute("""
@@ -82,10 +70,6 @@ class VoiceRepository:
             await conn.execute("""
                 CREATE INDEX IF NOT EXISTS voice_sessions_user_expiry
                 ON voice_sessions(user_id, expires_at)
-            """)
-            await conn.execute("""
-                CREATE INDEX IF NOT EXISTS app_runs_user_created
-                ON app_runs(user_id, created_at DESC)
             """)
 
     async def close(self) -> None:
@@ -146,26 +130,6 @@ class VoiceRepository:
             )
         if await self.owner(thread_id) != (user_id, agent_id):
             raise ServiceError(403, "Thread belongs to another user or agent")
-
-    async def register_run(self, run_id: str, user_id: str, thread_id: str) -> None:
-        async with self.pool.connection() as conn:
-            await conn.execute(
-                """
-                INSERT INTO app_runs(run_id, user_id, thread_id) VALUES (%s, %s, %s)
-                ON CONFLICT (run_id) DO NOTHING
-                """,
-                (run_id, user_id, thread_id),
-            )
-
-    async def owns_run(self, run_id: str, user_id: str) -> bool:
-        async with self.pool.connection() as conn:
-            row = await (
-                await conn.execute(
-                    "SELECT 1 FROM app_runs WHERE run_id=%s AND user_id=%s",
-                    (run_id, user_id),
-                )
-            ).fetchone()
-        return row is not None
 
     async def save_session(self, session: VoiceSession) -> None:
         async with self.pool.connection() as conn:

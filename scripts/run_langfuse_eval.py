@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -17,9 +18,10 @@ if str(ROOT) not in sys.path:
 from app.core.nacos import NacosIntegration
 from app.core.observability import langfuse_lifespan
 from app.core.settings import settings
-from evaluations.evaluators import calibrate_judge, compare_suite_reports
+from evaluations.evaluators import calibrate_judge, compare_matrix_reports, compare_suite_reports
 from evaluations.langfuse_runner import (
     ALL_SUITES,
+    MEDIA_SUITES,
     audit_all_datasets,
     compare_prompt_variants,
     eval_model_name,
@@ -32,7 +34,7 @@ from evaluations.langfuse_runner import (
     sync_prompts_to_langfuse,
 )
 from evaluations.report_html import write_evaluation_html
-from evaluations.schemas import EvalMode, EvalSuiteName, SuiteEvalReport
+from evaluations.schemas import EvalDatasetFile, EvalMode, EvalSuiteName, SuiteEvalReport
 
 
 def _resolve_suites(raw: list[str]) -> list[EvalSuiteName]:
@@ -86,7 +88,9 @@ async def _cmd_sync_datasets(args: argparse.Namespace) -> int:
     async with langfuse_lifespan():
         for suite in suites:
             dataset = load_dataset(suite)
-            results.append(sync_dataset_to_langfuse(dataset, prefix=args.prefix))
+            results.append(
+                await asyncio.to_thread(sync_dataset_to_langfuse, dataset, prefix=args.prefix)
+            )
     print(json.dumps(results, ensure_ascii=False, indent=2))
     return 0 if all(r.get("synced") for r in results) else 1
 
@@ -94,7 +98,7 @@ async def _cmd_sync_datasets(args: argparse.Namespace) -> int:
 async def _cmd_sync_prompts(args: argparse.Namespace) -> int:
     await _bootstrap_nacos(args.load_nacos)
     async with langfuse_lifespan():
-        results = sync_prompts_to_langfuse(label=args.label)
+        results = await asyncio.to_thread(sync_prompts_to_langfuse, label=args.label)
     print(json.dumps(results, ensure_ascii=False, indent=2))
     return 0 if all(r.get("synced") for r in results) else 1
 
@@ -119,6 +123,17 @@ async def _cmd_run(args: argparse.Namespace) -> int:
     suites = _resolve_suites(args.suite)
     mode: EvalMode = args.mode
     reports: list[SuiteEvalReport] = []
+    if mode == "live" and not args.live_media:
+        if not args.suite or "all" in args.suite:
+            suites = [s for s in suites if s not in MEDIA_SUITES]
+            print("Skipped live video, image and multimodal suites")
+        elif MEDIA_SUITES.intersection(suites):
+            raise ValueError("Media suites require explicit --live-media in live mode")
+    dataset = (
+        EvalDatasetFile.model_validate_json(args.dataset.read_bytes()) if args.dataset else None
+    )
+    skill_text = args.skill_file.read_text(encoding="utf-8") if args.skill_file else None
+    _check_budget(args, suites, dataset=dataset)
     async with langfuse_lifespan():
         for suite in suites:
             report = await run_suite_evaluation(
@@ -133,6 +148,9 @@ async def _cmd_run(args: argparse.Namespace) -> int:
                 upload_to_langfuse=False if args.no_upload else None,
                 allow_live_media=args.live_media,
                 use_live_speech=args.live_speech,
+                item_limit=args.item_limit,
+                dataset=dataset,
+                skill_text=skill_text,
             )
             reports.append(report)
 
@@ -187,10 +205,12 @@ async def _cmd_run(args: argparse.Namespace) -> int:
 async def _cmd_compare_prompts(args: argparse.Namespace) -> int:
     await _prepare_evaluation(args)
     suite: EvalSuiteName = args.suite
+    _check_budget(args, [suite], variants=2)
     async with langfuse_lifespan():
         baseline, candidate, comparison = await compare_prompt_variants(
             suite,
             baseline_prompt=args.baseline_prompt,
+            item_limit=args.item_limit,
             candidate_prompt=args.candidate_prompt,
             mode=args.mode,
             model_name=args.model,
@@ -232,19 +252,26 @@ async def _cmd_compare_matrix(args: argparse.Namespace) -> int:
     if not args.model and args.mode == "live" and not default_model:
         raise ValueError("Set --model or configure a default model for live comparison")
     models = args.model or [str(default_model) if args.mode == "live" else "eval-mock-model"]
+    _check_budget(args, [suite], variants=len(models) * max(1, len(args.prompt)))
     async with langfuse_lifespan():
         reports = await run_matrix_comparison(
             suite,
             models=models,
+            item_limit=getattr(args, "item_limit", None),
             prompts=args.prompt or None,
             mode=args.mode,
             pass_k=args.pass_k,
             upload_to_langfuse=False if args.no_upload else None,
         )
+    comparisons = compare_matrix_reports(reports)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(
-            {"suite": suite, "reports": [r.model_dump(mode="json") for r in reports]},
+            {
+                "suite": suite,
+                "reports": [r.model_dump(mode="json") for r in reports],
+                "comparisons": [c.model_dump(mode="json") for c in comparisons],
+            },
             ensure_ascii=False,
             indent=2,
         )
@@ -263,22 +290,36 @@ async def _cmd_compare_matrix(args: argparse.Namespace) -> int:
         write_evaluation_html(
             html_path,
             reports,
+            comparisons=comparisons,
             title=f"多模型 × Prompt 矩阵对比战报 ({suite})",
             langfuse_host=settings.LANGFUSE_HOST,
         )
         print(f"HTML matrix report written to {html_path}")
     print(f"Matrix report written to {args.output}")
-    return 0 if all(r.passed for r in reports) else 1
+    return 0 if all(r.passed for r in reports) and all(c.gate_passed for c in comparisons) else 1
 
 
 async def _cmd_calibrate_judge(args: argparse.Namespace) -> int:
     raw = json.loads(args.input.read_text(encoding="utf-8"))
-    if isinstance(raw, list):
-        human = [float(row["human"]) for row in raw]
-        judge = [float(row["judge"]) for row in raw]
+    if isinstance(raw, list) and all(isinstance(row, dict) for row in raw):
+        human_raw = [row.get("human") for row in raw]
+        judge_raw = [row.get("judge") for row in raw]
+    elif isinstance(raw, dict):
+        human_raw = raw.get("human_scores")
+        judge_raw = raw.get("judge_scores")
     else:
-        human = [float(v) for v in raw.get("human_scores", [])]
-        judge = [float(v) for v in raw.get("judge_scores", [])]
+        raise ValueError("Expected paired calibration data")
+    if (
+        not isinstance(human_raw, list)
+        or not isinstance(judge_raw, list)
+        or any(
+            not isinstance(value, int | float | str) or isinstance(value, bool)
+            for value in [*human_raw, *judge_raw]
+        )
+    ):
+        raise ValueError("Missing or invalid calibration scores")
+    human = [float(v) for v in human_raw]
+    judge = [float(v) for v in judge_raw]
     report = calibrate_judge(human, judge, tolerance=args.tolerance, threshold=args.threshold)
     print(report.model_dump_json(indent=2))
     return 0 if report.calibrated else 1
@@ -297,17 +338,51 @@ async def _cmd_harvest_traces(args: argparse.Namespace) -> int:
             min_latency_ms=args.min_latency_ms,
             interrupted_only=args.interrupted_only,
             enqueue_queue=args.enqueue_queue,
+            human_low_stars=args.human_low_stars,
+            from_timestamp=args.from_timestamp,
+            to_timestamp=args.to_timestamp,
+            include_redacted_io=args.include_redacted_io,
         )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(candidates.model_dump_json(indent=2) + "\n", encoding="utf-8")
-    items = [i for i in candidates.items if not i.metadata.get("placeholder")]
+    items = candidates.items
     print(f"Harvested {len(items)} redacted candidates to {args.output}")
     if args.enqueue_queue:
         enqueued = sum(bool(i.metadata.get("enqueued_queue")) for i in items)
         print(f"Enqueued {enqueued}/{len(items)} candidates")
         if enqueued != len(items):
             return 1
+    if candidates.unmatched_trace_count or candidates.matched_count > len(items):
+        print(
+            f"Incomplete harvest: {candidates.unmatched_trace_count} unmatched, "
+            f"{candidates.matched_count - len(items)} truncated. Narrow the window or raise --limit."
+        )
+        return 1
     return 0
+
+
+def _check_budget(
+    args: argparse.Namespace,
+    suites: list[EvalSuiteName],
+    *,
+    variants: int = 1,
+    dataset: EvalDatasetFile | None = None,
+) -> None:
+    # A trial can include multiple tool turns and a judge. Do not equate trials with API calls.
+    limit = getattr(args, "item_limit", None)
+    count = sum(min(len((dataset or load_dataset(s)).items), limit or sys.maxsize) for s in suites)
+    trials = count * variants * (args.pass_k or settings.EVAL_PASS_K)
+    cap = getattr(args, "max_trials", None)
+    if cap is not None and trials > cap:
+        raise ValueError(f"Planned {trials} trials exceeds --max-trials {cap}")
+    print(f"Planned trials: {trials} ({variants} configurations)")
+
+
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return number
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -322,7 +397,7 @@ def build_parser() -> argparse.ArgumentParser:
     sync_p = sub.add_parser(
         "sync-prompts", help="Mirror active Nacos & core rule prompts into Langfuse Prompts"
     )
-    sync_p.add_argument("--label", default="production")
+    sync_p.add_argument("--label", default="evaluation")
     sync_p.add_argument("--load-nacos", action="store_true")
 
     audit = sub.add_parser("audit-datasets", help="Audit dataset coverage, balance, and tiers")
@@ -338,6 +413,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--prompt", default=None, help="Prompt file path, inline text, or langfuse:<name>@<label>"
     )
     run.add_argument("--run-name", default=None)
+    run.add_argument("--dataset", type=Path, help="Reviewed, local dataset for a single suite")
+    run.add_argument(
+        "--skill-file",
+        type=Path,
+        help="Email, image or video Skill instructions for a sandbox A/B run",
+    )
     run.add_argument("--pass-k", type=int, choices=range(1, 6), default=None)
     run.add_argument("--baseline", type=Path, default=None)
     run.add_argument("--no-upload", action="store_true")
@@ -395,6 +476,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     harvest.add_argument("--suite", choices=ALL_SUITES, default="agent")
     harvest.add_argument("--tag", default=None)
+    harvest.add_argument("--human-low-stars", action="store_true")
+    harvest.add_argument("--from-timestamp", type=datetime.fromisoformat)
+    harvest.add_argument("--to-timestamp", type=datetime.fromisoformat)
+    harvest.add_argument("--include-redacted-io", action="store_true")
     harvest.add_argument("--limit", type=int, default=20)
     harvest.add_argument("--only-failures", action="store_true")
     harvest.add_argument("--max-score", type=float, default=None)
@@ -405,6 +490,13 @@ def build_parser() -> argparse.ArgumentParser:
     harvest.add_argument(
         "--output", type=Path, default=ROOT / "output/evaluations/harvested_candidates.json"
     )
+    for command in (run, cmp_cmd, matrix_cmd):
+        command.add_argument("--item-limit", type=_positive_int, help="First N items of each suite")
+        command.add_argument(
+            "--max-trials",
+            type=_positive_int,
+            help="Reject oversized experiment plans before model execution",
+        )
     return parser
 
 
@@ -413,8 +505,18 @@ def main() -> int:
     args = parser.parse_args()
     if getattr(args, "live_speech", False) and args.mode != "live":
         parser.error("--live-speech requires --mode live")
-    if getattr(args, "baseline", None) and len(_resolve_suites(args.suite)) != 1:
-        parser.error("--baseline requires one suite")
+    if args.command == "run":
+        suites = _resolve_suites(args.suite)
+        if (args.baseline or args.dataset or args.skill_file) and len(suites) != 1:
+            parser.error("--baseline, --dataset and --skill-file require one suite")
+        if args.live_media and (args.mode != "live" or not set(suites) <= MEDIA_SUITES):
+            parser.error("--live-media requires an explicit media suite and --mode live")
+        if args.live_speech and not {"voice", "voice_e2e"}.intersection(suites):
+            parser.error("--live-speech requires voice or voice_e2e")
+        if args.dataset and not args.no_upload:
+            parser.error("Local datasets require --no-upload")
+    if args.command == "harvest-traces" and args.human_low_stars and args.max_score is not None:
+        parser.error("Select either --human-low-stars or --max-score")
     if hasattr(args, "no_html"):
         outputs = {args.output.resolve()}
         if not args.no_html:
@@ -422,8 +524,10 @@ def main() -> int:
             if html_path in outputs:
                 parser.error("--html-report and --output must be different files")
             outputs.add(html_path)
-        if getattr(args, "baseline", None) and args.baseline.resolve() in outputs:
-            parser.error("--baseline cannot be overwritten by a report")
+        for name in ("baseline", "dataset", "skill_file"):
+            source = getattr(args, name, None)
+            if source and source.resolve() in outputs:
+                parser.error(f"--{name} cannot be overwritten by a report")
     handlers = {
         "sync-datasets": _cmd_sync_datasets,
         "sync-prompts": _cmd_sync_prompts,
@@ -434,7 +538,15 @@ def main() -> int:
         "calibrate-judge": _cmd_calibrate_judge,
         "harvest-traces": _cmd_harvest_traces,
     }
-    return asyncio.run(handlers[args.command](args))
+    try:
+        return asyncio.run(handlers[args.command](args))
+    except (OSError, RuntimeError, ValueError) as exc:
+        # Provider and validation errors may contain private inputs.
+        print(
+            f"{args.command} failed ({type(exc).__name__}). Check arguments and connectivity.",
+            file=sys.stderr,
+        )
+        return 2
 
 
 if __name__ == "__main__":

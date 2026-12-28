@@ -26,5 +26,8 @@ async def health_check() -> ApiResponse[dict[str, str]]:
         except Exception as e:
             logger.warning("Langfuse connection check failed (%s)", type(e).__name__)
             health_status["langfuse"] = "disconnected"
+        if settings.LANGFUSE_ONLINE_SCORING and settings.ONLINE_JUDGE_MODEL:
+            # Reports the selected policy only. Health checks never invoke a paid model.
+            health_status["configured_judge"] = settings.ONLINE_JUDGE_MODEL
 
     return api_success(health_status)

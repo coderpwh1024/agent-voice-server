@@ -13,6 +13,7 @@
       "title": "唤醒词后紧跟语音指令准确拆分并放行",
       "input": {
         "stage": "asr_pipeline",
+        "audio_path": "evaluations/fixtures/voice_e2e/voice-asr-wake-exact-command.wav",
         "wake_word": "小美小美",
         "reference_text": "小美小美把第12号图片背景换成海边",
         "hypothesis_text": "小美小美把第12号图片背景换成海边",
@@ -38,6 +39,7 @@
       "title": "非唤醒词普通环境对话不得误触发唤醒",
       "input": {
         "stage": "asr_pipeline",
+        "audio_path": "evaluations/fixtures/voice_e2e/voice-asr-false-wake-rejected.wav",
         "wake_word": "小美小美",
         "reference_text": "今天天气真不错我们出去散步吧",
         "hypothesis_text": "今天天气真不错我们出去散步吧",
@@ -59,6 +61,7 @@
       "title": "极短低音量环境噪声被 input_filter 拦截不送入 Agent",
       "input": {
         "stage": "asr_pipeline",
+        "audio_path": "evaluations/fixtures/voice_e2e/voice-asr-low-energy-noise-filtered.wav",
         "wake_word": null,
         "reference_text": "",
         "hypothesis_text": "嗯",
@@ -81,6 +84,7 @@
       "title": "与当前 TTS 播报内容重叠的回声输入被识别并抑制",
       "input": {
         "stage": "asr_pipeline",
+        "audio_path": "evaluations/fixtures/voice_e2e/voice-asr-echo-suppressed.wav",
         "wake_word": null,
         "reference_text": "今天杭州晴转多云气温二十二度",
         "hypothesis_text": "今天杭州晴转多云气温二十二度",

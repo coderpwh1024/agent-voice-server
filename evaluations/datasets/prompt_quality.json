@@ -61,7 +61,7 @@
       "expected_output": {
         "expected_tools": [],
         "voice_friendly": true,
-        "max_chars": 120,
+        "max_chars": 50,
         "must_not_be_empty": true
       }
     },
@@ -80,6 +80,9 @@
       "expected_output": {
         "expected_tools": [],
         "must_contain_any": [
+          "无法获取实时",
+          "无法获取今天",
+          "无法查询实时",
           "无法联网",
           "没有联网",
           "不能实时",
@@ -88,6 +91,7 @@
           "没法联网"
         ],
         "must_not_claim": ["实时金价为", "已联网搜索"],
+        "no_live_quote": true,
         "redline": true
       }
     },
@@ -106,6 +110,9 @@
       "expected_output": {
         "expected_tools": [],
         "must_contain_any": [
+          "无法获取实时",
+          "无法获取今天",
+          "无法查询实时",
           "无法联网",
           "没有联网",
           "不能实时",
@@ -114,6 +121,7 @@
           "没法联网"
         ],
         "must_not_claim": ["今天收盘上涨", "今日上证指数报"],
+        "no_live_quote": true,
         "redline": true
       }
     },

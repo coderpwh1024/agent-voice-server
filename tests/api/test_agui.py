@@ -1,10 +1,11 @@
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from ag_ui.core.events import Event
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
@@ -13,7 +14,8 @@ from langgraph.graph import END, MessagesState, StateGraph
 from langgraph.types import interrupt
 from pydantic import TypeAdapter
 
-from app.core import settings
+from app.core import observability, settings
+from app.repositories.runs import RunRepository
 from app.schemas.llm import FakeModelName
 
 FAKE_RESPONSE = "The answer is 42"
@@ -283,6 +285,40 @@ def test_agui_interrupt_and_resume(mock_agui_agent, test_client) -> None:
     snapshots = [e for e in events if e["type"] == "MESSAGES_SNAPSHOT"]
     contents = [m.get("content") for m in snapshots[-1]["messages"]]
     assert "Your favorite color is blue" in contents
+
+
+def test_agui_traced_resume_preserves_generated_owner_and_trace(
+    mock_agui_agent, test_client, monkeypatch
+) -> None:
+    from app.api import agui
+
+    stream = Mock(wraps=agui._event_stream)
+    monkeypatch.setattr(agui, "_event_stream", stream)
+    registry = AsyncMock(spec=RunRepository)
+    registry.run_user_id.return_value = None
+    registry.register_run.return_value = "a" * 32
+    monkeypatch.setattr(test_client.app.state, "run_repository", registry, raising=False)
+    monkeypatch.setattr(observability, "_langfuse_project_key", lambda: "pk-test")
+    monkeypatch.setattr(observability, "current_langfuse_trace_id", lambda: None)
+    monkeypatch.setattr(
+        observability, "new_langfuse_trace_id", Mock(side_effect=["a" * 32, "b" * 32])
+    )
+    create = Mock(side_effect=lambda **kwargs: BaseCallbackHandler())
+    monkeypatch.setattr(observability, "CallbackHandler", create)
+
+    thread = "traced-resume"
+    path = "/agui/interrupt-agent/run"
+    collect_events(test_client, path, run_input(thread))
+    registry.run_user_id.return_value = registry.register_run.await_args.args[1]
+    resume = run_input(thread, messages=[], forwardedProps={"command": {"resume": "green"}})
+    events = collect_events(test_client, path, resume)
+    assert events[-1]["type"] == "RUN_FINISHED"
+    assert registry.register_run.await_args.args == registry.register_run.await_args_list[0].args
+    assert create.call_args.kwargs["trace_context"]["trace_id"] == "a" * 32
+    assert [c.args[3]["metadata"].get("evaluation_trace_id") for c in stream.call_args_list] == [
+        "a" * 32,
+        None,
+    ]
 
 
 def test_agui_auth(mock_settings, mock_agui_agent, test_client) -> None:

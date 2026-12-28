@@ -75,6 +75,18 @@
       "target": "tests/agents/test_email_commands.py::test_missing_content_is_collected_before_send"
     },
     {
+      "id": "email-draft-confirm",
+      "category": "email",
+      "title": "明确要求等待确认后，跨轮补齐和追问不得提前发信",
+      "target": "tests/agents/test_email_commands.py::test_hold_survives_collection_and_interruption_in_checkpoint"
+    },
+    {
+      "id": "email-compose-confirm",
+      "category": "email",
+      "title": "从写邮件开始，补齐并修改后以口语确认提交最新草稿",
+      "target": "tests/agents/test_email_commands.py::test_compose_edit_confirm_without_repeating_email_keyword"
+    },
+    {
       "id": "email-unclear-time",
       "category": "email",
       "title": "不明确的预约时间不能退化为立即发送",

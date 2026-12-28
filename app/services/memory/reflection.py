@@ -7,6 +7,7 @@ import logging
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from contextvars import copy_context
 from time import monotonic
 from typing import Literal
 from weakref import WeakValueDictionary
@@ -14,10 +15,12 @@ from weakref import WeakValueDictionary
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
+from langchain_core.runnables.config import var_child_runnable_config
 from langchain_openai.chat_models.base import BaseChatOpenAI
 from langgraph.store.base import BaseStore
 
 from app.core import get_model, settings
+from app.core.evaluation_evidence import current_evidence
 from app.core.observability import (
     langfuse_callbacks,
     langfuse_observation,
@@ -142,7 +145,13 @@ class MemoryReflectionService:
                 if task is not None:
                     self._running.discard(task)
 
-        self._timers[key] = asyncio.create_task(_debounced(), name=f"memory-reflection:{thread_id}")
+        # Preserve the active OpenTelemetry trace, but don't merge the foreground
+        # graph's callbacks with the reflection and digest models' own callbacks.
+        context = copy_context()
+        context.run(var_child_runnable_config.set, None)
+        self._timers[key] = asyncio.create_task(
+            _debounced(), name=f"memory-reflection:{thread_id}", context=context
+        )
         logger.info(
             "Memory reflection scheduled thread_id=%s messages=%d", thread_id, len(snapshot)
         )
@@ -327,7 +336,20 @@ class MemoryReflectionService:
                 source_thread_id=thread_id,
                 event_at=sanitized.event_at,
             )
-            _, count = await service.upsert_item(user_id, payload)
+            saved, count = await service.upsert_item(user_id, payload)
+            if (
+                (evidence := current_evidence())
+                and saved.user_id == user_id
+                and saved.layer == "core_profile"
+                and saved.category == "profile"
+                and saved.fact_key in {"response_style", "preference"}
+                and saved.enabled
+                and saved.is_active
+                and not saved.requires_confirmation
+                and saved.evidence
+                and saved.evidence in dialogue[latest_human]
+            ):
+                evidence.saved(saved.text, dialogue[latest_human])
             superseded += count
             if sanitized.layer == "episodic":
                 episodes_added += 1

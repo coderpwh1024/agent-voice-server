@@ -2,6 +2,7 @@ import asyncio
 import importlib
 import json
 import logging
+from contextlib import nullcontext
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
@@ -11,6 +12,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.store.memory import InMemoryStore
 
 from app.agents import DEFAULT_AGENT, get_all_agent_info
+from app.core import chat_evaluation
 from app.core.gateway_config import GatewayConfig
 from app.core.settings import Settings, settings
 from app.schemas.layered_memory import (
@@ -81,6 +83,36 @@ def agent_setup(monkeypatch):
 
 def config(user="alice", thread="thread-a"):
     return {"configurable": {"user_id": user, "thread_id": thread}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["http", "sse", "agui"])
+async def test_text_chat_evidence_is_bound_to_registered_turn(agent_setup, monkeypatch, channel):
+    graph, _, _, _ = agent_setup
+    scorer = Mock()
+    trace = "b" * 32
+    observe = Mock(return_value=nullcontext(Mock(trace_id=trace)))
+    monkeypatch.setattr(chat_evaluation, "langfuse_observation", observe)
+    monkeypatch.setattr(chat_evaluation, "settings", Mock(ONLINE_JUDGE_MODEL="test-judge"))
+    monkeypatch.setattr(chat_evaluation, "_scorer", scorer)
+    invocation = config()
+    invocation["configurable"]["model"] = "test-executor"
+    await graph.ainvoke({"messages": [HumanMessage(content="请简短回答")]}, invocation)
+    invocation["metadata"] = {
+        "langfuse_tags": [f"channel:{channel}"],
+        "evaluation_trace_id": trace,
+        "langfuse_session_id": "thread-a",
+    }
+    await graph.ainvoke({"messages": [HumanMessage(content="问好")]}, invocation)
+    observe.assert_called_once_with(
+        "chat.turn", trace_id=trace, session_id="thread-a", user_id="alice"
+    )
+    evidence = scorer.notify.call_args.kwargs["evidence"]
+    scorer.notify.assert_called_once_with(
+        "thread-a", trace, user="问好", answer="你好", evidence=evidence
+    )
+    assert evidence.executor_model == "test-executor"
+    assert evidence.snapshot() == {"context": "前一轮要求，表达偏好为精简"}
 
 
 def _gateway(*purposes: str) -> GatewayConfig:

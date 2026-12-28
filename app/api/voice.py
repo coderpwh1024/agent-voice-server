@@ -231,6 +231,7 @@ async def voice_websocket(websocket: WebSocket, session_id: UUID):
                 settings,
                 identity.expires_at,
                 authenticated_user_id=identity.user_id,
+                scorer=getattr(websocket.app.state, "voice_scorer", None),
             )
             connection.task = asyncio.current_task()
             connections[str(session_id)] = connection

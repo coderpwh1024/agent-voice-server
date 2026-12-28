@@ -11,9 +11,10 @@ from langchain_core.messages import BaseMessage
 from langchain_core.runnables import RunnableConfig
 
 from app.agents import DEFAULT_AGENT, AgentGraph, get_all_agent_info
-from app.api.dependencies import get_agent, repository
+from app.api.dependencies import get_agent, repository, run_repository
 from app.core import settings
-from app.core.observability import record_langfuse_feedback
+from app.core.observability import is_reserved_feedback_key, record_langfuse_feedback
+from app.repositories.runs import RunRepository
 from app.repositories.voice import VoiceRepository
 from app.schemas import (
     ApiResponse,
@@ -82,7 +83,12 @@ async def invoke(
         )
         return api_success(
             await invoke_agent(
-                user_input, agent, agent_id, repo, authenticated_user_id=identity.user_id
+                user_input,
+                agent,
+                agent_id,
+                repo,
+                runs=run_repository(request),
+                authenticated_user_id=identity.user_id,
             )
         )
 
@@ -92,6 +98,7 @@ async def message_generator(
     agent_id: str = DEFAULT_AGENT,
     repo: VoiceRepository | None = None,
     *,
+    runs: RunRepository | None = None,
     authenticated_user_id: str | None = None,
 ) -> AsyncGenerator[str, None]:
     agent = get_agent(agent_id)
@@ -99,7 +106,12 @@ async def message_generator(
     try:
         async with thread_guard(repo, user_input.thread_id):
             kwargs, run_id = await build_run_input(
-                user_input, agent, agent_id, repo, authenticated_user_id=authenticated_user_id
+                user_input,
+                agent,
+                agent_id,
+                repo,
+                runs=runs,
+                authenticated_user_id=authenticated_user_id,
             )
             async for event in graph_events(
                 agent,
@@ -231,7 +243,13 @@ async def stream(
         create=True,
     )
     return StreamingResponse(
-        message_generator(user_input, agent_id, repo, authenticated_user_id=identity.user_id),
+        message_generator(
+            user_input,
+            agent_id,
+            repo,
+            runs=run_repository(request),
+            authenticated_user_id=identity.user_id,
+        ),
         media_type="text/event-stream",
     )
 
@@ -239,24 +257,32 @@ async def stream(
 @router.post("/feedback", response_model=ApiResponse[FeedbackResponse])
 async def feedback(feedback: Feedback, request: Request) -> ApiResponse[FeedbackResponse]:
     """Accept feedback for an authorized run. Recording in Langfuse is best effort."""
+    if is_reserved_feedback_key(feedback.key):
+        raise HTTPException(422, "Feedback key is reserved for internal metrics")
     identity = request.state.principal
-    repo = repository(request)
-    if not identity.admin:
-        if (
-            not identity.user_id
-            or repo is None
-            or not await repo.owns_run(feedback.run_id, identity.user_id)
-        ):
-            raise HTTPException(403, "Run belongs to another user")
+    runs = run_repository(request)
+    if not identity.admin and (not identity.user_id or runs is None):
+        raise HTTPException(403, "Run belongs to another user")
+    trace_id: str | None = None
+    created_at = None
+    if runs is not None:
+        if hasattr(runs, "run_trace"):
+            trace_id, created_at = await runs.run_trace(feedback.run_id, identity.user_id)
+        else:
+            trace_id = await runs.run_trace_id(feedback.run_id, identity.user_id)
 
     kwargs = feedback.kwargs or {}
     comment = kwargs.get("comment") if isinstance(kwargs.get("comment"), str) else None
+    reserved = {"comment", "run_id", "trace_id", "observation_id", "score_id", "source"}
+    timestamp_arg = {"timestamp": created_at} if created_at is not None else {}
     record_langfuse_feedback(
         run_id=feedback.run_id,
+        trace_id=trace_id,
         key=feedback.key,
         score=feedback.score,
         comment=comment,
-        metadata={k: v for k, v in kwargs.items() if k != "comment"} or None,
+        metadata={k: v for k, v in kwargs.items() if k not in reserved} or None,
+        **timestamp_arg,
     )
     return api_success(FeedbackResponse())
 

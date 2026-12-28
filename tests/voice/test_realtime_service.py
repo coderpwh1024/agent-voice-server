@@ -1,7 +1,8 @@
 import asyncio
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from time import monotonic, sleep
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -9,6 +10,7 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models.fake_chat_models import (
     FakeListChatModel,
     FakeMessagesListChatModel,
@@ -22,7 +24,7 @@ from langgraph.types import interrupt
 from pydantic import SecretStr
 from starlette.websockets import WebSocketDisconnect
 
-from app.core import settings
+from app.core import observability, settings
 from app.main import app
 from app.schemas.voice import ZERO_UUID, VoiceOption, VoiceTurn, decode_audio, encode_audio
 from app.services.location import device_location
@@ -35,6 +37,7 @@ class MemoryRepository:
         self.records = {}
         self.owners = {}
         self.runs = {}
+        self.run_times = {}
         self.locks = set()
 
     @asynccontextmanager
@@ -55,11 +58,25 @@ class MemoryRepository:
         if self.owners[thread_id] != (user_id, agent_id):
             raise HTTPException(403, "wrong owner")
 
-    async def register_run(self, run_id, user_id, thread_id):
-        self.runs.setdefault(run_id, (user_id, thread_id))
+    async def register_run(self, run_id, user_id, thread_id, *, trace_id=None):
+        if run_id not in self.runs:
+            self.runs[run_id] = (user_id, thread_id, trace_id)
+            self.run_times[run_id] = datetime.now(UTC)
+        return await self.run_trace_id(run_id, user_id, thread_id=thread_id)
 
-    async def owns_run(self, run_id, user_id):
-        return self.runs.get(run_id, (None, None))[0] == user_id
+    async def run_trace(self, run_id, user_id, *, thread_id=None):
+        owner, thread, trace_id = self.runs.get(run_id, (None, None, None))
+        if (user_id and owner != user_id) or (thread_id and thread != thread_id):
+            raise HTTPException(403, "wrong owner")
+        return trace_id, self.run_times.get(run_id)
+
+    async def run_trace_id(self, run_id, user_id, *, thread_id=None):
+        trace_id, _ = await self.run_trace(run_id, user_id, thread_id=thread_id)
+        return trace_id
+
+    async def run_user_id(self, run_id, thread_id):
+        owner, thread, _ = self.runs.get(run_id, (None, None, None))
+        return owner if thread == thread_id else None
 
     async def save_session(self, session):
         self.sessions[session.session_id] = session.model_copy(deep=True)
@@ -739,10 +756,64 @@ def test_input_modes_preserve_default_and_session_ownership(voice_env):
         assert client.post("/voice/sessions", headers=headers("bob"), json=body).status_code == 403
 
 
+@pytest.mark.parametrize(
+    "source", ["invoke", "ws_text", "ws_asr", "ws_memory_confirmation", "ws_approval"]
+)
+def test_voice_ux_scored_once_per_turn(voice_env, monkeypatch, source):
+    async def ask(*args, **kwargs):
+        return AIMessage(content=f"已确认：{interrupt('确认执行？')}")
+
+    module = import_module("app.agents.voice_chat")
+    client, _, agents, headers = voice_env
+    graph = module.voice_chat.copy()
+    graph.checkpointer = MemorySaver()
+    agents["chatbot"] = graph
+    model = FakeListChatModel(responses=["这是模拟回复。"])
+    monkeypatch.setattr(module, "get_model", lambda *args, **kwargs: model)
+    if source == "ws_approval":
+        monkeypatch.setattr(module, "answer_chat", ask)
+    monkeypatch.setattr(observability, "langfuse_callbacks", lambda **kw: [BaseCallbackHandler()])
+    monkeypatch.setattr(settings, "LANGFUSE_TRACE_VOICE", True)
+    trace_id = "a" * 32
+    sdk = Mock()
+    sdk.get_current_trace_id.return_value = trace_id
+    sdk.start_as_current_observation.side_effect = lambda **kw: nullcontext(Mock(trace_id=trace_id))
+    monkeypatch.setattr(observability, "langfuse_client", lambda: sdk)
+    auth = headers()
+    if source == "invoke":
+        response = client.post("/chatbot/invoke", headers=auth, json={"message": "你好"})
+        assert response.status_code == 200
+    else:
+        session = create(client, auth)
+        with connect(client, session, auth) as ws:
+            ready = configure(ws)
+            if source == "ws_asr":
+                ws.send_bytes(
+                    encode_audio(
+                        b"\0\0" * 320, ready["connection_id"], str(ZERO_UUID), 0, 0, kind=1
+                    )
+                )
+            elif source == "ws_memory_confirmation":
+                event(ws, "memory.confirm", confirmation_id="a" * 64, approved=True)
+            else:
+                event(ws, "input.text", text="你好")
+                if source == "ws_approval":
+                    events = read_until(ws, "response.done")
+                    required = next(e for e in events if e["type"] == "approval.required")
+                    event(
+                        ws, "approval.submit", interrupt_id=required["interrupt_id"], value="同意"
+                    )
+            assert read_until(ws, "response.done")[-1]["execution_status"] == "completed"
+            event(ws, "session.close")
+            read_until(ws, "session.closed")
+    names = [call.kwargs["name"] for call in sdk.create_score.call_args_list]
+    assert names.count("voice_ux") == 1
+    assert names.count("response_chars") == 1
+
+
 def test_voice_trace_follows_asr_through_late_playback_and_cancellation(voice_env, monkeypatch):
     import app.api.voice as voice_routes
     import app.api.voice_connection as voice
-    import app.services.chat as chat
 
     class TimedSpeech(FakeSpeech):
         async def append_audio(self, ws, pcm):
@@ -757,16 +828,16 @@ def test_voice_trace_follows_asr_through_late_playback_and_cancellation(voice_en
                 }
             )
 
-    client, _, _, headers = voice_env
+    client, repo, _, headers = voice_env
     monkeypatch.setattr(settings, "LANGFUSE_TRACING", False)
     monkeypatch.setattr(settings, "LANGFUSE_TRACE_VOICE", True)
     monkeypatch.setattr(voice_routes, "AlibabaRealtime", TimedSpeech)
     spans = Mock(wraps=voice.langfuse_observation)
-    scores, events, callbacks = Mock(), Mock(), Mock(return_value=[])
+    scores, events, callbacks = Mock(), Mock(), Mock(return_value=[BaseCallbackHandler()])
     monkeypatch.setattr(voice, "langfuse_observation", spans)
     monkeypatch.setattr(voice, "record_online_score", scores)
     monkeypatch.setattr(voice, "record_langfuse_event", events)
-    monkeypatch.setattr(chat, "langfuse_callbacks", callbacks)
+    monkeypatch.setattr(observability, "langfuse_callbacks", callbacks)
     auth = headers()
     session = create(client, auth)
     with connect(client, session, auth) as ws:
@@ -794,7 +865,18 @@ def test_voice_trace_follows_asr_through_late_playback_and_cancellation(voice_en
     trace_id = asr.kwargs["trace_id"]
     assert trace_id and "请介绍一下你自己" not in str(asr.kwargs)
     assert asr.kwargs["scores"]["asr_endpoint_ms"] == done["latency_ms"]["asr_endpoint_ms"]
-    callbacks.assert_called_once_with(enabled=True, trace_id=trace_id)
+    callbacks.assert_called_once_with(trace_id=trace_id)
+    run_id = next(iter(repo.runs))
+    assert repo.runs[run_id] == (session["user_id"], session["thread_id"], trace_id)
+    client_mock = Mock()
+    monkeypatch.setattr(observability, "langfuse_client", lambda: client_mock)
+    response = client.post(
+        "/feedback",
+        headers=auth,
+        json={"run_id": run_id, "key": "human-feedback-stars", "score": 0.2},
+    )
+    assert response.status_code == 200
+    assert client_mock.create_score.call_args.kwargs["trace_id"] == trace_id
     assert [call.args[0] for call in spans.call_args_list] == ["voice.turn", "voice.tts"]
     for call in [asr, *spans.call_args_list, cancelled]:
         assert call.kwargs["trace_id"] == trace_id
@@ -809,8 +891,76 @@ def test_voice_trace_follows_asr_through_late_playback_and_cancellation(voice_en
     assert cancelled.kwargs["scores"]["barge_in_overrun_ms"] > 0
 
 
+@pytest.mark.parametrize("channel", ["invoke", "stream", "agui"])
+def test_feedback_returns_to_first_graph_run_after_second_turn(voice_env, monkeypatch, channel):
+    client, repo, _, headers = voice_env
+    auth = headers()
+    captured = {}
+
+    class RecordingCallback(BaseCallbackHandler):
+        def __init__(self, *, public_key, trace_context):
+            self.trace_id = trace_context["trace_id"]
+
+        def on_chain_start(self, *args, parent_run_id=None, metadata=None, **kwargs):
+            if parent_run_id is None:
+                captured[metadata["execution_run_id"]] = self.trace_id
+
+    sdk = Mock()
+    sdk.get_current_trace_id.return_value = None
+    monkeypatch.setattr(observability, "_langfuse_project_key", lambda: "pk-test")
+    monkeypatch.setattr(observability, "langfuse_client", lambda: sdk)
+    monkeypatch.setattr(observability, "CallbackHandler", RecordingCallback)
+    thread = str(uuid4())
+    runs = []
+    for index in (1, 2):
+        if channel == "agui":
+            run_id = f"agui-run-{index}"
+            body = {
+                "threadId": thread,
+                "runId": run_id,
+                "messages": [{"id": f"m-{index}", "role": "user", "content": "hello"}],
+                "tools": [],
+                "context": [],
+                "state": {},
+                "forwardedProps": {},
+            }
+            result = client.post("/agui/chatbot/run", headers=auth, json=body)
+            assert result.status_code == 200 and "RUN_FINISHED" in result.text
+        else:
+            result = client.post(
+                f"/chatbot/{channel}", headers=auth, json={"thread_id": thread, "message": "hello"}
+            )
+            assert result.status_code == 200
+            if channel == "invoke":
+                run_id = result.json()["data"]["run_id"]
+            else:
+                events = [
+                    json.loads(line[6:])
+                    for line in result.text.splitlines()
+                    if line.startswith("data: {")
+                ]
+                run_id = next(e["content"]["run_id"] for e in events if e["type"] == "message")
+        runs.append(run_id)
+        assert repo.runs[run_id] == ("alice", thread, captured[run_id])
+    assert captured[runs[0]] != captured[runs[1]]
+    feedback = {
+        "run_id": runs[0],
+        "key": "human-feedback-stars",
+        "score": 0.2,
+        "kwargs": {"trace_id": captured[runs[1]], "run_id": runs[1]},
+    }
+    assert client.post("/feedback", headers=headers("bob"), json=feedback).status_code == 403
+    sdk.create_score.assert_not_called()
+    assert client.post("/feedback", headers=auth, json=feedback).status_code == 200
+    score = sdk.create_score.call_args.kwargs
+    assert score["trace_id"] == captured[runs[0]]
+    assert score["timestamp"] == repo.run_times[runs[0]]
+    assert score["metadata"]["run_id"] == runs[0]
+    assert "trace_id" not in score["metadata"]
+
+
 @pytest.mark.asyncio
-async def test_cancelled_queued_turn_never_runs_or_synthesizes():
+async def test_cancelled_queued_turn_never_runs_or_synthesizes(monkeypatch):
     from app.api.voice_connection import VoiceConnection
     from app.schemas.voice import VoiceSession
 
@@ -818,16 +968,20 @@ async def test_cancelled_queued_turn_never_runs_or_synthesizes():
         user_id="synthetic", voice="Cherry", expires_at=datetime.now(UTC) + timedelta(minutes=1)
     )
     repo = MemoryRepository()
-    connection = VoiceConnection(Mock(), session, repo, Mock(), Mock(), settings)
+    scorer = Mock()
+    monkeypatch.setattr(settings, "LANGFUSE_TRACE_VOICE", True)
+    connection = VoiceConnection(Mock(), session, repo, Mock(), Mock(), settings, scorer=scorer)
     connection.generate = AsyncMock()
     connection.speak = AsyncMock()
     await connection.submit("我现在在哪里？", "queued", request_location=True)
     turn, resume, source = connection.inputs.get_nowait()
     pending = connection.location_requests[turn.response_id]
     await connection.cancel_response(turn.response_id, "client")
+    connection._record_cancellation(turn.response_id, "client")
     await connection.execute(turn, resume, source)
     connection.generate.assert_not_awaited()
     connection.speak.assert_not_awaited()
+    scorer.notify.assert_not_called()
     saved = repo.records[turn.turn_id]
     assert saved.status == saved.audio_status == saved.execution_status == "cancelled"
     assert pending.cancelled()
@@ -2701,3 +2855,94 @@ def test_execution_snapshots_recover_with_thread_authorization(voice_env, monkey
     assert client.get("/chatbot/executions", params=query).status_code == 401
     history = client.post("/chatbot/history", headers=auth, json=query).json()["data"]["messages"]
     assert history[-1]["response_metadata"]["execution"]["run_id"] == snapshots[-1]["run_id"]
+
+
+def test_late_playback_finished_skips_interrupted_turns(voice_env, monkeypatch):
+    import app.api.voice_connection as voice
+
+    client, repo, _, headers = voice_env
+    monkeypatch.setattr(settings, "LANGFUSE_TRACING", False)
+    monkeypatch.setattr(settings, "LANGFUSE_TRACE_VOICE", True)
+    scores = Mock()
+    monkeypatch.setattr(voice, "record_online_score", scores)
+    auth = headers()
+    session = create(client, auth)
+    with connect(client, session, auth) as ws:
+        configure(ws)
+        responses = []
+        for text in ("写一份会议提醒草稿", "改到四点", "只说最后一句"):
+            event(ws, "input.text", text=text)
+            seen = read_until(ws, "response.done")
+            assert seen[-1]["status"] == "completed"
+            if responses:
+                cancelled = next(item for item in seen if item["type"] == "response.cancelled")
+                assert cancelled["response_id"] == responses[-1]
+                assert cancelled["reason"] == "new_input"
+            responses.append(seen[-1]["response_id"])
+
+        # The phone reports completion late and retries the last receipt.
+        for response_id in [*responses, responses[-1]]:
+            event(ws, "playback.finished", response_id=response_id)
+        event(ws, "session.close")
+        read_until(ws, "session.closed")
+
+    assert [turn.interrupted for turn in repo.records.values()] == [True, True, False]
+    first_frames, receipts = [], []
+    for call in scores.call_args_list:
+        if call.args[0] == "turn_e2e_ttfa_ms":
+            first_frames.append(call.kwargs["trace_id"])
+        elif call.args[0] == "first_playback_ack_ms":
+            receipts.append(call.kwargs["trace_id"])
+    assert len(first_frames) == len(set(first_frames)) == 3
+    assert receipts == [first_frames[-1]]
+
+
+def test_voice_chat_composes_email_across_text_turns_and_sends_once(voice_env, monkeypatch):
+    from app.core.skills import EMAIL_SKILL_NAME, EmailSkill
+    from app.schemas.email_skill import EmailContent, EmailIntent, EmailSendResult
+    from app.services.skills import email
+
+    client, _, agents, headers = voice_env
+    module = import_module("app.agents.voice_chat")
+    graph = module.voice_chat.copy()
+    graph.checkpointer = MemorySaver()
+    agents["voice-chat"] = graph
+    content = EmailContent(subject="会议提醒", body="明天下午三点开会。")
+    intents = iter(
+        [
+            EmailIntent(action="draft"),
+            EmailIntent(action="draft", subject=content.subject),
+            EmailIntent(action="draft", body=content.body),
+            EmailIntent(action="send"),
+        ]
+    )
+    model = Mock()
+    model.with_structured_output.return_value = RunnableLambda(lambda _: next(intents))
+    monkeypatch.setattr(module, "get_model", lambda *args, **kwargs: model)
+    send = AsyncMock(return_value=EmailSendResult(status="sent"))
+    monkeypatch.setattr(email, "_service", Mock(send=send))
+    monkeypatch.setattr(settings, "EMAIL_SKILL_ENABLED", True)
+    monkeypatch.setattr(
+        settings, "_email_skill", EmailSkill(EMAIL_SKILL_NAME, "发邮件", "Workflow", "digest")
+    )
+    auth = headers("7")
+    session = create(client, auth, agent_id="voice-chat", input_mode="text")
+    with connect(client, session, auth) as ws:
+        configure(ws)
+        for text, expected in [
+            ("帮我写一封邮件", ("主题", "正文")),
+            ("标题是会议提醒", ("正文",)),
+            ("正文是明天下午三点开会。", (content.subject, content.body, "确认")),
+            ("好的，可以发了。", ("提交发送",)),
+        ]:
+            send.assert_not_awaited()
+            event(ws, "input.text", text=text)
+            seen = read_until(ws, "response.done")
+            assert seen[-1]["status"] == "completed"
+            reply = "".join(item["text"] for item in seen if item["type"] == "text.delta")
+            assert all(part in reply for part in expected), reply
+            event(ws, "playback.finished", response_id=seen[-1]["response_id"])
+        event(ws, "session.close")
+        read_until(ws, "session.closed")
+    confirmation = next(item for item in seen if item["type"] == "input.accepted")
+    send.assert_awaited_once_with("7", f"voice-input-{confirmation['turn_id']}", content)

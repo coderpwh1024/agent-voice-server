@@ -14,11 +14,12 @@ from langgraph.func import entrypoint
 from app.agents.chat import answer_chat
 from app.agents.email_commands import handle_email_command
 from app.core import get_model, settings
+from app.core.chat_evaluation import chat_evaluation
+from app.core.evaluation_evidence import current_evidence
 from app.core.observability import (
     current_langfuse_trace_id,
     langfuse_observation,
     record_online_score,
-    register_run_trace,
     score_voice_friendliness,
 )
 from app.schemas.layered_memory import LayeredMemoryRecallContext
@@ -85,6 +86,12 @@ def _chat_prompt(
         SystemMessage(content=settings.chat_prompts.chat_system),
     ]
     recent_messages = _recent_dialogue(messages, limit=limit, stride=stride)
+    if evidence := current_evidence():
+        previous = next(
+            (m.content for m in reversed(recent_messages[:-1]) if isinstance(m, HumanMessage)),
+            None,
+        )
+        evidence.prompt(previous, facts, has_other_memory=bool(episodes or procedures))
     prefix.extend(recent_messages[:-1])
     prefix.append(
         SystemMessage(
@@ -139,6 +146,7 @@ async def _voice_chat(
         and message.content.strip()
     ]
     messages = (previous["messages"] if previous else []) + new_messages
+    email_dialogue = previous.get("email_dialogue") if previous else None
     video_dialogue = previous.get("video_dialogue") if previous else None
     image_dialogue = previous.get("image_dialogue") if previous else None
     store = get_store()
@@ -153,6 +161,8 @@ async def _voice_chat(
         if model_name is None:
             raise ValueError("No approved default model for this purpose")
         configurable["model"] = model_name
+    if (evidence := current_evidence()) and isinstance(model_name, str):
+        evidence.executor_model = model_name
     thinking = configurable.get(
         "voice_enable_thinking",
         configurable.get("enable_thinking", settings.CHAT_LLM_ENABLE_THINKING),
@@ -168,9 +178,10 @@ async def _voice_chat(
         )
         email_response, email_dialogue = await handle_email_command(
             human,
-            previous.get("email_dialogue") if previous else None,
+            email_dialogue,
             model,
             config,
+            history=messages[:-1],
         )
         if email_response is not None:
             logger.info(
@@ -357,6 +368,7 @@ async def _voice_chat(
             value={"messages": [response]},
             save={
                 "messages": messages + [response],
+                "email_dialogue": email_dialogue,
                 "video_dialogue": video_dialogue,
                 "image_dialogue": image_dialogue,
             },
@@ -374,7 +386,9 @@ async def _voice_chat(
                 schedule_kwargs["model_name"] = str(model_name)
             if parent_trace_id := current_langfuse_trace_id():
                 schedule_kwargs["parent_trace_id"] = parent_trace_id
-            reflection.schedule(**schedule_kwargs)
+            scheduled = reflection.schedule(**schedule_kwargs)
+            if evidence := current_evidence():
+                evidence.reflection_scheduled = bool(scheduled)
     response.response_metadata["memory_status"] = status
     logger.info(
         "Voice chat completed memory_status=%s duration_ms=%d",
@@ -385,6 +399,7 @@ async def _voice_chat(
         value={"messages": [response]},
         save={
             "messages": messages + [response],
+            "email_dialogue": email_dialogue,
             "video_dialogue": video_dialogue,
             "image_dialogue": image_dialogue,
         },
@@ -404,25 +419,30 @@ async def voice_chat(
             raise ValueError(f"A bound {name} is required for voice-chat")
     latest = inputs["messages"][-1] if inputs["messages"] else None
     trace = ExecutionTrace(config, get_store(), get_stream_writer(), latest.id if latest else None)
+    voice = _is_voice_channel(config)
     async with trace.bind():
-        result = await _voice_chat(inputs, previous=previous, config=config)
-        response = result.value["messages"][-1]
-        await trace.finish(response)
-        run_id = config.get("metadata", {}).get("execution_run_id")
-        if isinstance(run_id, str):
-            register_run_trace(run_id, current_langfuse_trace_id())
-        if isinstance(response, AIMessage):
-            reply_text = response.content if isinstance(response.content, str) else ""
-            if reply_text.strip():
-                record_online_score("voice_ux", score_voice_friendliness(reply_text))
-                record_online_score("response_chars", len(reply_text))
-            for status_key in (
-                "email_status",
-                "image_status",
-                "video_status",
-                "map_status",
-                "tool_status",
-            ):
-                if status_val := response.response_metadata.get(status_key):
-                    record_online_score(status_key, str(status_val), data_type="CATEGORICAL")
-        return result
+        with nullcontext() if voice else chat_evaluation(config, latest):
+            result = await _voice_chat(inputs, previous=previous, config=config)
+            response = result.value["messages"][-1]
+            await trace.finish(response)
+            if isinstance(response, AIMessage):
+                reply_text = response.content if isinstance(response.content, str) else ""
+                if evidence := current_evidence():
+                    evidence.complete()
+                    if not voice:
+                        evidence.finish(reply_text)
+                if reply_text.strip():
+                    # The voice transport scores the text it streamed, including interruptions.
+                    if not voice:
+                        record_online_score("voice_ux", score_voice_friendliness(reply_text))
+                    record_online_score("response_chars", len(reply_text))
+                for status_key in (
+                    "email_status",
+                    "image_status",
+                    "video_status",
+                    "map_status",
+                    "tool_status",
+                ):
+                    if status_val := response.response_metadata.get(status_key):
+                        record_online_score(status_key, str(status_val), data_type="CATEGORICAL")
+            return result

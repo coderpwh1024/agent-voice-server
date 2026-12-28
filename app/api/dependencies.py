@@ -8,6 +8,7 @@ from app.agents import get_agent as main_agent
 from app.core import settings
 from app.core.agent_ids import canonical_agent_id
 from app.core.exceptions import ServiceError
+from app.repositories.runs import RunRepository
 from app.repositories.voice import VoiceRepository
 from app.services.auth import Principal, authenticate
 
@@ -21,6 +22,10 @@ def principal(request: Request) -> Principal:
 
 def repository(request: Request) -> VoiceRepository | None:
     return getattr(request.app.state, "voice_repository", None)
+
+
+def run_repository(request: Request) -> RunRepository | None:
+    return repository(request) or getattr(request.app.state, "run_repository", None)
 
 
 def verify_bearer(

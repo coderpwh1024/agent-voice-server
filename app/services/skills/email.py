@@ -12,6 +12,7 @@ from psycopg import Error as PostgresError
 from pydantic import ValidationError
 from redis.exceptions import RedisError
 
+from app.core.evaluation_evidence import current_evidence
 from app.core.observability import langfuse_observation
 from app.core.settings import settings
 from app.schemas import UserProfile
@@ -163,6 +164,8 @@ class EmailSkillService:
             },
         ) as obs:
             result = await self._send(user_id, request_id, content, send_at=send_at)
+            if evidence := current_evidence():
+                evidence.email(result.status)
             obs.update(
                 output={
                     "status": result.status,

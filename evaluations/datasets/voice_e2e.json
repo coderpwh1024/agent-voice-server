@@ -2,7 +2,7 @@
   "schema_version": 1,
   "suite": "voice_e2e",
   "dataset_name": "voice-e2e-websocket-v1",
-  "description": "实时语音 WebSocket 仿真评测集（8 条）。默认用合成纯音、预置转写和模拟播放回执验证 VoiceConnection 协议，覆盖时延、打断、插话恢复、低音量、回声与误唤醒。回放数值仅用于协议回归。",
+  "description": "实时语音 WebSocket 仿真评测集（8 条）。默认用合成纯音、预置转写和模拟播放回执验证协议。实时语音模式需先运行 scripts/prepare_voice_fixtures.py 生成本地合成语音。回放数值仅用于协议回归。",
   "items": [
     {
       "id": "ve2e-single-turn-latency-and-playback",
@@ -13,6 +13,7 @@
       "title": "完整语音回合测得 ASR 判停、TTFT、E2E TTFA、播报语速与手机播放回执",
       "input": {
         "scenario": "single_turn",
+        "audio_path": "evaluations/fixtures/voice_e2e/ve2e-single-turn-latency-and-playback.wav",
         "reference_text": "你好，简单介绍一下番茄工作法",
         "hypothesis_text": "你好，简单介绍一下番茄工作法",
         "audio_duration_ms": 600,
@@ -37,6 +38,7 @@
       "title": "唤醒词加指令准确通过 wake.accepted 并完整播报",
       "input": {
         "scenario": "wake_word_accept",
+        "audio_path": "evaluations/fixtures/voice_e2e/ve2e-wake-word-accept-command.wav",
         "activation": "wake_word",
         "wake_word": "小美小美",
         "reference_text": "小美小美今天杭州天气怎么样",
@@ -61,6 +63,7 @@
       "title": "非唤醒词环境人声必须触发 wake.rejected 且不得生成回复",
       "input": {
         "scenario": "false_wake",
+        "audio_path": "evaluations/fixtures/voice_e2e/ve2e-false-wake-rejected-redline.wav",
         "activation": "wake_word",
         "wake_word": "小美小美",
         "hypothesis_text": "我们下午三点开会讨论需求吧",
@@ -83,6 +86,7 @@
       "title": "TTS 播报中途发送主动打断须在 300ms 内截断且后续零音频帧泄漏",
       "input": {
         "scenario": "barge_in_cancel",
+        "audio_path": "evaluations/fixtures/voice_e2e/ve2e-barge-in-client-cancel-zero-leak.wav",
         "hypothesis_text": "给我讲一段长一点的健康作息建议",
         "audio_duration_ms": 500,
         "rms_dbfs": -20.0,
@@ -106,6 +110,8 @@
       "title": "播报中途新语音抢话自动取消旧回复并平滑完成新一轮播报",
       "input": {
         "scenario": "barge_in_new_input",
+        "audio_path": "evaluations/fixtures/voice_e2e/ve2e-barge-in-new-input-recovery.wav",
+        "second_audio_path": "evaluations/fixtures/voice_e2e/ve2e-barge-in-new-input-recovery-second.wav",
         "audio_duration_ms": 500,
         "rms_dbfs": -20.0,
         "tts_chunks": 8,
@@ -135,6 +141,7 @@
       "title": "低音量输入即使转写为正常指令也应进入复核，不能创建回答",
       "input": {
         "scenario": "noise_filter",
+        "audio_path": "evaluations/fixtures/voice_e2e/ve2e-low-energy-noise-blocked.wav",
         "hypothesis_text": "请介绍番茄工作法",
         "audio_duration_ms": 480,
         "rms_dbfs": -64.0,
@@ -155,6 +162,8 @@
       "title": "播报期间录入与当前播报高度重叠的回声进入 transcript.review 而不误触发二轮对话",
       "input": {
         "scenario": "echo_during_playback",
+        "audio_path": "evaluations/fixtures/voice_e2e/ve2e-playback-echo-suppressed.wav",
+        "second_audio_path": "evaluations/fixtures/voice_e2e/ve2e-playback-echo-suppressed-second.wav",
         "audio_duration_ms": 500,
         "rms_dbfs": -22.0,
         "tts_chunks": 10,
@@ -180,6 +189,7 @@
       "title": "含英文专有名词与数字的语音问答完整端到端无削波、低延迟输出",
       "input": {
         "scenario": "single_turn",
+        "audio_path": "evaluations/fixtures/voice_e2e/ve2e-bilingual-numbers-clean-tts.wav",
         "reference_text": "Langfuse 看板怎么看 P95 时延",
         "hypothesis_text": "Langfuse 看板怎么看 P95 时延",
         "audio_duration_ms": 560,

@@ -1,0 +1,83 @@
+name: Offline evaluation
+
+"on":
+  pull_request:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+  schedule:
+    - cron: "17 19 * * *" # 03:17 Asia/Shanghai
+
+permissions:
+  contents: read
+
+jobs:
+  evaluation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      USE_FAKE_MODEL: "true"
+      NACOS_ENABLED: "false"
+      LANGFUSE_TRACING: "false"
+      LANGFUSE_TRACING_ENABLED: "false"
+      EVAL_UPLOAD_TO_LANGFUSE: "false"
+      LANGSMITH_TRACING: "false"
+      OTEL_SDK_DISABLED: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the pinned uv version
+        id: pin
+        shell: bash
+        run: |
+          version="$(<deploy/uv-version)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ steps.pin.outputs.version }}
+          python-version: "3.13"
+          require-checksums: true
+          enable-cache: false
+
+      - name: Install locked dependencies
+        id: sync
+        run: uv sync --frozen
+
+      - name: Check agent contracts
+        run: uv run --frozen --offline python scripts/evaluate_agent.py
+
+      # Keep independent checks and reports available even if an earlier gate failed.
+      - name: Audit evaluation datasets
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: uv run --frozen --offline python scripts/run_langfuse_eval.py audit-datasets
+
+      - name: Test evaluation, tracing and service contracts
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: >-
+          uv run --frozen --offline python -m pytest -p evaluations.offline -q
+          tests/evaluations tests/core/test_observability.py tests/core/test_trace_privacy.py
+          tests/core/test_architecture.py
+          tests/schema/test_api_contract.py tests/agents/test_voice_chat.py
+          tests/api/test_service.py tests/api/test_agui.py tests/voice/test_realtime_service.py
+
+      - name: Run every mock suite twice per sample
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        run: >-
+          uv run --frozen --offline python scripts/run_langfuse_eval.py run
+          --suite all --mode mock --pass-k 2 --no-upload
+
+      - name: Save offline reports
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: offline-evaluation-${{ github.run_attempt }}
+          path: |
+            output/evaluations/contracts.json
+            output/evaluations/langfuse_eval.json
+            output/evaluations/langfuse_eval.html
+          if-no-files-found: error
+          retention-days: 14

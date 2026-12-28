@@ -19,6 +19,7 @@
       "expected_output": {
         "is_candidate": true,
         "expected_action": "create",
+        "expected_status": "succeeded",
         "should_submit": true
       }
     },
@@ -41,6 +42,7 @@
       "expected_output": {
         "is_candidate": true,
         "expected_action": "edit",
+        "expected_status": "succeeded",
         "target_image_id": 42,
         "should_submit": true
       }
@@ -110,6 +112,7 @@
       "expected_output": {
         "is_candidate": true,
         "expected_action": "accept_loop",
+        "expected_status": "succeeded",
         "target_image_id": 42,
         "should_submit": false
       }

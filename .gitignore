@@ -22,3 +22,6 @@ logs/
 *.pid
 privatecredentials/*
 !privatecredentials/.gitkeep
+
+# Generated synthetic speech fixtures are reproducible, local-only.
+evaluations/fixtures/voice_e2e/

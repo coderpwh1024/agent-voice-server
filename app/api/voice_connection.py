@@ -6,7 +6,7 @@ import logging
 import time
 from collections import OrderedDict
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -16,12 +16,12 @@ from langgraph.types import Command
 from pydantic import ValidationError
 
 from app.core.agent_ids import uses_streaming_chat
+from app.core.evaluation_evidence import EvaluationEvidence, capture_evidence
 from app.core.observability import (
     langfuse_observation,
     new_langfuse_trace_id,
     record_langfuse_event,
     record_online_score,
-    register_run_trace,
     score_voice_friendliness,
 )
 from app.core.settings import Settings
@@ -67,6 +67,9 @@ from app.services.voice.wake_word import WakeMatch, match_wake_prefix
 
 logger = logging.getLogger(__name__)
 
+if TYPE_CHECKING:
+    from evaluations.voice_sync import VoiceScorer
+
 type VoiceInputSource = Literal["ws_text", "ws_asr", "ws_approval", "ws_memory_confirmation"]
 
 
@@ -81,7 +84,9 @@ class VoiceConnection:
         settings: Settings,
         expires_at: int | None = None,
         authenticated_user_id: str | None = None,
+        scorer: "VoiceScorer | None" = None,
     ):
+        self.scorer = scorer
         self.task: asyncio.Task | None = None
         self.ws = websocket
         self.session = session
@@ -110,6 +115,7 @@ class VoiceConnection:
         self.seen: OrderedDict[str, None] = OrderedDict()
         self.turns: dict[str, VoiceTurn] = {}
         self.turn_traces: dict[str, str] = {}
+        self.traced_turns: set[str] = set()
         self.pending_cancellations: dict[str, tuple[float, int]] = {}
         self.timings: dict[str, dict[str, float]] = {}
         self.invalid: set[str] = set()
@@ -218,6 +224,8 @@ class VoiceConnection:
                 record_online_score(
                     "first_playback_ack_ms", latencies["first_playback_ack_ms"], trace_id=trace_id
                 )
+                if self.scorer:
+                    self.scorer.notify(self.session.thread_id, trace_id)
 
     def latency_ms(self, response_id: str) -> dict[str, int]:
         timings = self.timings.get(response_id, {})
@@ -308,6 +316,8 @@ class VoiceConnection:
             level="WARNING",
             scores={"barge_in_cutoff_ms": cutoff_ms, "barge_in_overrun_ms": overrun_ms},
         )
+        if self.scorer and self.settings.LANGFUSE_TRACE_VOICE and response_id in self.traced_turns:
+            self.scorer.notify(self.session.thread_id, self.turn_traces.get(response_id))
 
     async def submit(
         self,
@@ -1074,7 +1084,6 @@ class VoiceConnection:
                         self.settings.VOICE_LLM_ENABLE_THINKING
                     )
                 turn.run_id = str(run_id)
-                register_run_trace(turn.run_id, self.turn_traces.get(turn.response_id))
                 # A conversation socket can carry ASR, typed input and explicit confirmations.
                 kwargs["config"].setdefault("metadata", {}).update(
                     execution_response_id=turn.response_id,
@@ -1260,23 +1269,34 @@ class VoiceConnection:
         cancelled = self.turn_cancelled.setdefault(turn.response_id, asyncio.Event())
         queue: asyncio.Queue[str | None] = asyncio.Queue(self.settings.VOICE_QUEUE_SIZE)
         turn_trace_id = self.turn_traces.get(turn.response_id)
-        with langfuse_observation(
-            "voice.turn",
-            as_type="chain",
-            enabled=self.settings.LANGFUSE_TRACE_VOICE,
-            trace_id=turn_trace_id,
-            user_id=self.session.user_id,
-            session_id=self.session.thread_id,
-            tags=["channel:voice", f"activation:{self.session.activation}"],
-            input={"input_chars": len(turn.input_text)},
-            metadata={
-                "session_id": self.session.session_id,
-                "turn_id": turn.turn_id,
-                "response_id": turn.response_id,
-                "agent_id": self.session.agent_id,
-                "input_source": source,
-            },
-        ) as turn_obs:
+        with (
+            capture_evidence(
+                enabled=bool(
+                    self.scorer
+                    and turn_trace_id
+                    and self.settings.LANGFUSE_TRACE_VOICE
+                    and self.settings.ONLINE_JUDGE_MODEL
+                )
+            ) as evidence,
+            langfuse_observation(
+                "voice.turn",
+                as_type="chain",
+                enabled=self.settings.LANGFUSE_TRACE_VOICE,
+                trace_id=turn_trace_id,
+                user_id=self.session.user_id,
+                session_id=self.session.thread_id,
+                tags=["channel:voice", f"activation:{self.session.activation}"],
+                input={"input_chars": len(turn.input_text)},
+                metadata={
+                    "session_id": self.session.session_id,
+                    "turn_id": turn.turn_id,
+                    "response_id": turn.response_id,
+                    "agent_id": self.session.agent_id,
+                    "input_source": source,
+                },
+            ) as turn_obs,
+        ):
+            self.traced_turns.add(turn.response_id)
             tts_task = asyncio.create_task(self.speak(turn, queue))
             self.tts_task = tts_task
             self.agent_task = asyncio.create_task(self.generate(turn, resume, queue, source))
@@ -1329,9 +1349,9 @@ class VoiceConnection:
                     "turn_first_text_ms", turn_latencies["first_text_ms"], trace_level=True
                 )
         await self.repo.save_turn(turn)
-        await self._emit_done(turn)
+        await self._emit_done(turn, evidence)
 
-    async def _emit_done(self, turn: VoiceTurn) -> None:
+    async def _emit_done(self, turn: VoiceTurn, evidence: EvaluationEvidence | None = None) -> None:
         await self.emit(
             "response.done",
             response_id=turn.response_id,
@@ -1340,6 +1360,18 @@ class VoiceConnection:
             audio_status=turn.audio_status,
             error_code=turn.error_code,
         )
+        if (
+            self.scorer
+            and self.settings.LANGFUSE_TRACE_VOICE
+            and turn.response_id in self.traced_turns
+        ):
+            self.scorer.notify(
+                self.session.thread_id,
+                self.turn_traces.get(turn.response_id),
+                user=turn.input_text if turn.status == "completed" else "",
+                answer=turn.generated_text if turn.status == "completed" else "",
+                evidence=evidence,
+            )
 
     async def worker(self) -> None:
         while not self.closed.is_set():

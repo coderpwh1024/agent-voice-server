@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 from pathlib import Path
@@ -11,6 +12,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai.chat_models.base import BaseChatOpenAI
 from langfuse import LangfuseMedia
+from langfuse.api import MediaContentType
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.settings import Settings, settings
@@ -52,20 +54,23 @@ def wrap_visual_media(path: Path) -> LangfuseMedia | None:
     if mime is None:
         return None
     try:
-        return LangfuseMedia(file_path=str(path), content_type=mime)
+        return LangfuseMedia(file_path=str(path), content_type=MediaContentType(mime))
     except Exception as exc:
         logger.debug("Skipping LangfuseMedia visual wrap error_type=%s", type(exc).__name__)
         return None
 
 
 def _build_vlm_content(payload: dict[str, Any], artifact_paths: list[Path]) -> list[dict[str, Any]]:
+    payload = {k: v for k, v in payload.items() if not k.endswith(("_path", "_paths"))}
     blocks: list[dict[str, Any]] = [
         {"type": "text", "text": f"评审任务参数：{payload}"},
     ]
     for path in artifact_paths[:4]:
         if not path.is_file() or path.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"}:
             continue
-        mime = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
+        if path.stat().st_size > 8 * 1024 * 1024:
+            raise ValueError("Oversized image fixture")
+        mime = {".png": "image/png", ".webp": "image/webp"}.get(path.suffix.lower(), "image/jpeg")
         encoded = base64.b64encode(path.read_bytes()).decode("ascii")
         blocks.append(
             {
@@ -88,11 +93,15 @@ async def evaluate_visual_with_vlm(
             if isinstance(vlm_model, BaseChatOpenAI)
             else vlm_model.with_structured_output(VLMJudgeVerdict)
         )
-        content = _build_vlm_content(payload, artifact_paths)
+        content = await asyncio.to_thread(_build_vlm_content, payload, artifact_paths)
+        if len(content) < (
+            3 if payload.get("media_type") == "video" or payload.get("operation") == "edit" else 2
+        ):
+            return None
         verdict = await structured.ainvoke(
             [
                 SystemMessage(content=_VLM_JUDGE_PROMPT),
-                HumanMessage(content=content),
+                HumanMessage(content=[*content]),
             ]
         )
         return VLMJudgeVerdict.model_validate(verdict)
@@ -175,38 +184,44 @@ async def run_multimodal_item(
     existing_artifacts = [p for p in artifact_paths if p.is_file()]
 
     verdict: VLMJudgeVerdict | None = None
-    if mode == "live" and vlm_model is not None and existing_artifacts:
+    if mode == "live" and allow_live_media and vlm_model is not None and existing_artifacts:
         verdict = await evaluate_visual_with_vlm(
             vlm_model, payload=payload, artifact_paths=existing_artifacts
         )
 
-    if verdict is not None:
-        alignment = verdict.alignment_score
-        aesthetic = verdict.aesthetic_score
-        preservation = verdict.preservation_score
-        temporal = verdict.temporal_coherence
-        judge_source = "vlm"
-    else:
-        required = [str(e) for e in payload.get("required_elements", [])]
-        if operation == "edit":
-            combined = f"{payload.get('base_prompt', '')} {prompt}"
-            preserved = [str(e) for e in payload.get("preserved_elements", [])]
-            changed = [str(e) for e in payload.get("changed_elements", [])]
-            alignment = _deterministic_prompt_coverage(prompt, changed)
-            preservation = _deterministic_prompt_coverage(combined, preserved)
-            aesthetic = 1.0 if len(prompt) >= 6 else 0.5
-            temporal = None
-        else:
-            alignment = _deterministic_prompt_coverage(prompt, required)
-            aesthetic = 1.0 if len(prompt) >= 10 else 0.5
-            preservation = None
-            temporal = (
-                1.0
-                if media_type == "video" and int(payload.get("duration_seconds", 0)) in {5, 10, 15}
-                else (0.5 if media_type == "video" else None)
-            )
-        judge_source = "deterministic_offline"
+    if verdict is None:
+        # Text constraints are testable without generating an expensive visual artifact.
+        required = payload.get(
+            "changed_elements" if operation == "edit" else "required_elements", []
+        )
+        coverage = _deterministic_prompt_coverage(prompt, [str(e) for e in required])
+        scores.append(ScoreItem(name="mm_prompt_coverage", value=coverage))
+        return (
+            {
+                "media_type": media_type,
+                "operation": operation,
+                "judge_source": "text_only",
+                "visual_quality": None,
+                "artifact_count": len(existing_artifacts),
+                "live_generation_triggered": False,
+            },
+            scores,
+            mode == "mock" and coverage >= float(expected.get("min_alignment_score", 0)),
+            True,
+        )
 
+    alignment = verdict.alignment_score
+    aesthetic = verdict.aesthetic_score
+    preservation = verdict.preservation_score
+    temporal = verdict.temporal_coherence
+    judge_source = "vlm"
+    missing_dimensions: list[str] = []
+    if "min_preservation_score" in expected and preservation is None:
+        missing_dimensions.append("preservation_score")
+    if "min_temporal_coherence" in expected and temporal is None:
+        missing_dimensions.append("temporal_coherence")
+    if missing_dimensions:
+        checks_ok = False
     scores.append(ScoreItem(name="mm_alignment_score", value=alignment))
     scores.append(ScoreItem(name="mm_aesthetic_score", value=aesthetic))
     if "min_alignment_score" in expected:
@@ -232,5 +247,6 @@ async def run_multimodal_item(
         "aesthetic_score": aesthetic,
         "preservation_score": preservation,
         "temporal_coherence": temporal,
+        "missing_dimensions": missing_dimensions,
     }
     return output, scores, checks_ok and redline_passed, redline_passed
