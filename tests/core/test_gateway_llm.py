@@ -193,7 +193,8 @@ async def test_gateway_preserves_bailian_chat_payload_and_streamed_usage(
 
     async def respond(self, request):
         assert request.url.path == "/v1/chat/completions"
-        assert request.extensions["timeout"] == {"connect": 5, "read": 120, "write": 15, "pool": 5}
+        read = settings.CHAT_MODEL_TIMEOUT_SECONDS * 0.6 if fallback_alias else 120
+        assert request.extensions["timeout"] == {"connect": 5, "read": read, "write": 15, "pool": 5}
         requests.append(json.loads(request.content))
         if fallback_alias and len(requests) == 1:
             return httpx.Response(503)
@@ -245,3 +246,33 @@ async def test_gateway_preserves_bailian_chat_payload_and_streamed_usage(
     assert body["tools"][0]["function"]["name"] == "load_video_skill"
     assert body["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
     assert model.extra_body == {"enable_thinking": False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("purpose", ["chat", "ws_text", "ws_asr"])
+async def test_direct_bailian_only_falls_back_to_configured_chat_model(monkeypatch, purpose):
+    calls = []
+
+    async def send(self, request):
+        calls.append((request.url, json.loads(request.content)))
+        if len(calls) == 1:
+            return httpx.Response(429)
+        return httpx.Response(503)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    monkeypatch.setattr(settings, "DASHSCOPE_MODELS", [MODEL, "backup"])
+    monkeypatch.setattr(settings, "DASHSCOPE_FALLBACK_MODEL", "backup")
+    monkeypatch.setattr(settings, "DASHSCOPE_BASE_URL", "https://bailian.invalid/v1")
+    monkeypatch.setattr(settings, "DASHSCOPE_API_KEY", SecretStr("test-key"))
+    # An approved gateway policy always takes precedence over direct fallback.
+    assert llm.get_model(MODEL).model_name == "chat-qwen"
+    settings.LLM_GATEWAY = GatewayConfig()
+    model = llm.get_model(MODEL, purpose=purpose, enable_thinking=False)
+    assert model.max_retries == 0
+    assert model.metadata is None or "gateway_purpose" not in model.metadata
+    with pytest.raises(InternalServerError):
+        await model.ainvoke([HumanMessage(content="测试")])
+    url = httpx.URL("https://bailian.invalid/v1/chat/completions")
+    body = calls[0][1]
+    assert body["model"] == MODEL and body["enable_thinking"] is False
+    assert calls == [(url, body), (url, {**body, "model": "backup"})]

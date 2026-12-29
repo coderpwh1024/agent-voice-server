@@ -202,10 +202,12 @@ def test_agui_generates_user_id_when_missing(mock_agui_agent, test_client) -> No
     [
         "thread_id",
         "local_memory",
+        "device_location",
         "memory_mode",
         "model_purpose",
         "input_source",
         "voice_enable_thinking",
+        "voice_task_notice",
     ],
 )
 def test_agui_configurable_reserved_keys(mock_agui_agent, test_client, key: str) -> None:
@@ -215,13 +217,15 @@ def test_agui_configurable_reserved_keys(mock_agui_agent, test_client, key: str)
     assert "reserved" in response.json()["detail"]
 
 
-def test_agui_uses_only_fresh_device_location_for_current_place(test_client, monkeypatch):
-    from app.services.location import device_location
+def test_agui_uses_only_fresh_device_location_for_current_turn(test_client, monkeypatch):
+    from app.services.location import resolve_device_location
 
     observed = []
 
-    async def read_location(state: MessagesState) -> MessagesState:
-        observed.append(device_location())
+    async def read_location(state: MessagesState, config: RunnableConfig) -> MessagesState:
+        assert "device_location" not in config["configurable"]
+        assert "device_location" not in config["metadata"]
+        observed.append(await resolve_device_location())
         return {"messages": [AIMessage(content="收到")]}
 
     builder = StateGraph(MessagesState)
@@ -238,18 +242,29 @@ def test_agui_uses_only_fresh_device_location_for_current_place(test_client, mon
             "accuracy_meters": 20,
             "captured_at": (datetime.now(UTC) - timedelta(minutes=minutes_ago)).isoformat(),
         }
-        collect_events(
+        events = collect_events(
             test_client,
             "/agui/local/run",
             run_input(
                 thread_id=f"location-{minutes_ago}",
-                messages=[{"id": "msg-1", "role": "user", "content": "我现在在哪？"}],
+                messages=[{"id": "msg-1", "role": "user", "content": "Dónde estoy?"}],
                 forwardedProps={"device_location": location},
             ),
         )
+        assert "device_location" not in json.dumps(events)
+        assert "116.4" not in json.dumps(events)
 
     assert observed[0].longitude == 116.4
     assert observed[1] is None
+
+
+def test_agui_rejects_invalid_location_before_streaming(mock_agui_agent, test_client):
+    response = test_client.post(
+        "/agui/model-agent/run",
+        json=run_input(forwardedProps={"device_location": {"latitude": 99}}),
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Invalid device location"
 
 
 def test_agui_configurable_wrong_type(mock_agui_agent, test_client) -> None:

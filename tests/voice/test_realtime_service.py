@@ -27,7 +27,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.core import observability, settings
 from app.main import app
 from app.schemas.voice import ZERO_UUID, VoiceOption, VoiceTurn, decode_audio, encode_audio
-from app.services.location import device_location
+from app.services.location import device_location, resolve_device_location
 from app.services.voice.providers.errors import SpeechProviderError
 
 
@@ -274,10 +274,34 @@ def build_chatbot(responses=None, sleep=0):
     return chatbot
 
 
-def location_chatbot(captured):
+def location_chatbot(captured, monkeypatch):
+    from app.agents import chat_reads
+
+    monkeypatch.setattr(
+        chat_reads,
+        "answer_amap",
+        AsyncMock(
+            return_value=AIMessage(
+                content="收到位置", response_metadata={"map_status": "succeeded"}
+            )
+        ),
+    )
+
     @entrypoint(checkpointer=MemorySaver())
     async def chatbot(inputs, *, previous, config):
-        captured.append(device_location())
+        assert device_location() is None
+        if not captured:
+            call = {
+                "name": "load_amap_maps",
+                "args": {"query": inputs["messages"][-1].text, "use_device_location": True},
+                "id": "map",
+            }
+            result = await chat_reads.read_tool(call, Mock(), config)
+            assert result.status in {"succeeded", "location_required"}
+            captured.append(device_location())
+            assert await resolve_device_location() == captured[-1]
+        else:
+            captured.append(device_location())
         response = AIMessage(content="收到位置")
         messages = (previous or {}).get("messages", []) + inputs["messages"]
         return entrypoint.final(
@@ -287,10 +311,10 @@ def location_chatbot(captured):
     return chatbot
 
 
-def test_text_device_location_is_one_turn_only(voice_env):
+def test_text_device_location_is_one_turn_only(voice_env, monkeypatch):
     client, repo, agents, headers = voice_env
     captured = []
-    agents["chatbot"] = location_chatbot(captured)
+    agents["chatbot"] = location_chatbot(captured, monkeypatch)
     auth = headers()
     session = create(client, auth, input_mode="text")
     fix = {
@@ -313,10 +337,11 @@ def test_text_device_location_is_one_turn_only(voice_env):
 
 
 @pytest.mark.parametrize("status", ["ok", "denied", "stale"])
-def test_foreground_location_updates_are_scoped_to_connection(voice_env, status):
+def test_foreground_location_updates_are_scoped_to_connection(voice_env, monkeypatch, status):
     client, repo, agents, headers = voice_env
     captured = []
-    agents["chatbot"] = location_chatbot(captured)
+    agents["chatbot"] = location_chatbot(captured, monkeypatch)
+    monkeypatch.setattr(settings, "VOICE_LOCATION_TIMEOUT_SECONDS", 0.05)
     auth = headers()
     session = create(client, auth, input_mode="text")
     fix = {
@@ -354,14 +379,14 @@ def test_asr_requests_location_and_accepts_result(voice_env, monkeypatch, status
                 {
                     "type": "conversation.item.input_audio_transcription.completed",
                     "item_id": "location-speech",
-                    "transcript": "我现在在哪？",
+                    "transcript": "Which station can I walk to from here?",
                 }
             )
 
     monkeypatch.setattr(voice_routes, "AlibabaRealtime", LocationSpeech)
     client, _repo, agents, headers = voice_env
     captured = []
-    agents["chatbot"] = location_chatbot(captured)
+    agents["chatbot"] = location_chatbot(captured, monkeypatch)
     if status == "timeout":
         monkeypatch.setattr(settings, "VOICE_LOCATION_TIMEOUT_SECONDS", 0.05)
     auth = headers()
@@ -371,7 +396,12 @@ def test_asr_requests_location_and_accepts_result(voice_env, monkeypatch, status
         ws.send_bytes(
             encode_audio(b"\0\0" * 320, ready["connection_id"], str(ZERO_UUID), 0, 0, kind=1)
         )
-        request = read_until(ws, "location.request")[-1]
+        events = read_until(ws, "location.request")
+        request = events[-1]
+        assert any(
+            e["type"] == "response.started" and e["response_id"] == request["request_id"]
+            for e in events
+        )
         payload = (
             {
                 "device_location": {
@@ -415,7 +445,7 @@ def test_asr_reuses_foreground_location_without_requesting_another_fix(
     monkeypatch.setattr(settings, "VOICE_LOCATION_TIMEOUT_SECONDS", 0.05)
     client, _repo, agents, headers = voice_env
     captured = []
-    agents["chatbot"] = location_chatbot(captured)
+    agents["chatbot"] = location_chatbot(captured, monkeypatch)
     auth = headers()
     session = create(client, auth)
     payload = (
@@ -883,10 +913,13 @@ def test_voice_trace_follows_asr_through_late_playback_and_cancellation(voice_en
         assert call.kwargs["user_id"] == session["user_id"]
         assert call.kwargs["session_id"] == session["thread_id"]
         assert "speech-1" not in str(call.kwargs)
-    first_audio, playback = scores.call_args_list
+    first_audio, filler, answer_audio, playback, answer_playback = scores.call_args_list
     assert first_audio.args == ("turn_e2e_ttfa_ms", done["latency_ms"]["e2e_first_audio_ms"])
+    assert filler.args == ("turn_filler_used", 0)
+    assert answer_audio.args == ("turn_answer_ttfa_ms", done["latency_ms"]["answer_ttfa_ms"])
     assert playback.args[0] == "first_playback_ack_ms"
-    assert first_audio.kwargs == playback.kwargs == {"trace_id": trace_id}
+    assert answer_playback.args[0] == "answer_playback_ack_ms"
+    assert all(call.kwargs == {"trace_id": trace_id} for call in scores.call_args_list)
     assert cancelled.args == ("voice.barge_in",)
     assert cancelled.kwargs["scores"]["barge_in_overrun_ms"] > 0
 
@@ -973,9 +1006,9 @@ async def test_cancelled_queued_turn_never_runs_or_synthesizes(monkeypatch):
     connection = VoiceConnection(Mock(), session, repo, Mock(), Mock(), settings, scorer=scorer)
     connection.generate = AsyncMock()
     connection.speak = AsyncMock()
-    await connection.submit("我现在在哪里？", "queued", request_location=True)
+    await connection.submit("我现在在哪里？", "queued")
     turn, resume, source = connection.inputs.get_nowait()
-    pending = connection.location_requests[turn.response_id]
+    assert not connection.location_requests
     await connection.cancel_response(turn.response_id, "client")
     connection._record_cancellation(turn.response_id, "client")
     await connection.execute(turn, resume, source)
@@ -984,7 +1017,6 @@ async def test_cancelled_queued_turn_never_runs_or_synthesizes(monkeypatch):
     scorer.notify.assert_not_called()
     saved = repo.records[turn.turn_id]
     assert saved.status == saved.audio_status == saved.execution_status == "cancelled"
-    assert pending.cancelled()
     assert not connection.location_requests
 
 
@@ -2381,6 +2413,10 @@ def test_audio_transcript_sends_email_and_speaks_actual_result(
     module = importlib.import_module("app.agents.voice_chat")
     client, repo, agents, headers = voice_env
 
+    transcript = ("十分钟后" if delivery_status == "scheduled" else "") + (
+        "给我发邮件，主题是会议提醒，正文是明天下午三点开会。"
+    )
+
     class EmailSpeech(FakeSpeech):
         async def append_audio(self, ws, pcm):
             for _ in range(2):
@@ -2388,12 +2424,25 @@ def test_audio_transcript_sends_email_and_speaks_actual_result(
                     {
                         "type": "conversation.item.input_audio_transcription.completed",
                         "item_id": "email-audio-input",
-                        "transcript": ("十分钟后" if delivery_status == "scheduled" else "")
-                        + "给我发邮件，主题是会议提醒，正文是明天下午三点开会。",
+                        "transcript": transcript,
                     }
                 )
 
     class EmailModel(FakeListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return RunnableLambda(
+                lambda _: AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "load_email_skill",
+                            "id": "email",
+                            "args": {"operation": "send", "evidence": transcript},
+                        }
+                    ],
+                )
+            )
+
         def with_structured_output(self, schema, **kwargs):
             return self | RunnableLambda(
                 lambda message: schema.model_validate_json(message.content)
@@ -2413,7 +2462,13 @@ def test_audio_transcript_sends_email_and_speaks_actual_result(
         settings, "_email_skill", EmailSkill(EMAIL_SKILL_NAME, "发邮件", "Workflow", "digest")
     )
     monkeypatch.setattr(voice_routes, "AlibabaRealtime", EmailSpeech)
-    intent = {"action": "send", "subject": "会议提醒", "body": "明天下午三点开会。"}
+    intent = {
+        "action": "send",
+        "direct_request": True,
+        "evidence": transcript,
+        "subject": "会议提醒",
+        "body": "明天下午三点开会。",
+    }
     if delivery_status == "scheduled":
         intent.update(timing="scheduled", send_at=target.isoformat())
     model = EmailModel(responses=[json.dumps(intent, ensure_ascii=False)])
@@ -2611,8 +2666,9 @@ def test_audio_triggers_managed_video_skill_for_create_list_detail_and_edit(
         create_time=datetime.now(UTC),
         update_time=datetime.now(UTC),
     )
-    ready = pending.model_copy(
-        update={
+    ready = VideoTask.model_validate(
+        {
+            **pending.model_dump(),
             "status": "SUCCEEDED",
             "storage_status": "STORED",
             "qiniu_video_url": "https://cdn.example/video.mp4",
@@ -2620,7 +2676,6 @@ def test_audio_triggers_managed_video_skill_for_create_list_detail_and_edit(
             "cover_url": "https://cdn.example/cover.jpg",
         }
     )
-    ready = VideoTask.model_validate(ready.model_dump())
     service = Mock(
         create=AsyncMock(return_value=pending),
         query=AsyncMock(return_value=ready),
@@ -2656,7 +2711,16 @@ def test_audio_triggers_managed_video_skill_for_create_list_detail_and_edit(
                 content="", tool_calls=[{"name": name, "args": args, "id": f"{index}-{name}"}]
             )
             for index, operation in enumerate(operations)
-            for name, args in [("load_video_skill", {}), ("video_operation", operation)]
+            for name, args in [
+                (
+                    "load_video_skill",
+                    {
+                        "evidence": transcripts[index],
+                        "operation": ["create", "query", "query", "edit"][index],
+                    },
+                ),
+                ("video_operation", operation),
+            ]
         ]
     )
     monkeypatch.setattr(module, "get_model", lambda *_, **kwargs: model)
@@ -2741,11 +2805,18 @@ def test_voice_audio_streams_image_search_and_detail(voice_env, monkeypatch, det
         responses=[
             AIMessage(
                 content="",
-                tool_calls=[{"name": "image_voice_operation", "args": args, "id": str(uuid4())}],
+                tool_calls=[{"name": name, "args": args, "id": str(uuid4())}],
             )
-            for args in [
-                {"action": "search", "query": "蓝色小船", "search_field": "content"},
-                {"action": "detail", "image_id": 31},
+            for text, operation in [
+                (
+                    "找找画着蓝色小船的图片",
+                    {"action": "search", "query": "蓝色小船", "search_field": "content"},
+                ),
+                (detail_request, {"action": "detail", "image_id": 31}),
+            ]
+            for name, args in [
+                ("load_image_skill", {"operation": "query", "evidence": text}),
+                ("image_voice_operation", operation),
             ]
         ]
     )
@@ -2913,10 +2984,27 @@ def test_voice_chat_composes_email_across_text_turns_and_sends_once(voice_env, m
             EmailIntent(action="draft"),
             EmailIntent(action="draft", subject=content.subject),
             EmailIntent(action="draft", body=content.body),
-            EmailIntent(action="send"),
+            EmailIntent(action="confirm", direct_request=True, evidence="好的，可以发了。"),
         ]
     )
+    operations = iter(["draft", "edit", "edit", "confirm"])
     model = Mock()
+    model.bind_tools.return_value = RunnableLambda(
+        lambda messages: AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "load_email_skill",
+                    "args": {
+                        "operation": next(operations),
+                        "evidence": messages[-1].text,
+                        "language": "zh",
+                    },
+                    "id": "email",
+                }
+            ],
+        )
+    )
     model.with_structured_output.return_value = RunnableLambda(lambda _: next(intents))
     monkeypatch.setattr(module, "get_model", lambda *args, **kwargs: model)
     send = AsyncMock(return_value=EmailSendResult(status="sent"))
@@ -2946,3 +3034,429 @@ def test_voice_chat_composes_email_across_text_turns_and_sends_once(voice_env, m
         read_until(ws, "session.closed")
     confirmation = next(item for item in seen if item["type"] == "input.accepted")
     send.assert_awaited_once_with("7", f"voice-input-{confirmation['turn_id']}", content)
+
+
+@pytest.fixture
+def background_voice():
+    from app.api.voice_connection import VoiceConnection
+    from app.schemas.voice import VoiceSession
+
+    session = VoiceSession(
+        user_id="7", voice="Cherry", expires_at=datetime.now(UTC) + timedelta(minutes=1)
+    )
+    conn = VoiceConnection(
+        Mock(), session, MemoryRepository(), build_chatbot(), FakeSpeech(settings), settings
+    )
+    conn.ready = True
+    return conn
+
+
+def _drain_control_events(conn):
+    events = []
+    while not conn.outgoing.empty():
+        _, _, item = conn.outgoing.get_nowait()
+        if isinstance(item, dict):
+            events.append(item)
+    return events
+
+
+@pytest.mark.asyncio
+async def test_idle_media_push_uses_card_id_and_transient_interruptible_tts(background_voice):
+    conn = background_voice
+    video = {"record_id": 22, "status": "SUCCEEDED", "storage_status": "NOT_READY"}
+    data = {"type": "video.task", "video": video}
+    conn.media_responses["video", 22] = original = str(uuid4())
+    await conn.notify_media(data)
+    assert conn.outgoing.empty()
+    video["storage_status"] = "STORED"
+    await conn.notify_media(data)
+    await conn.notify_media(data)
+    await conn.announce_task
+    events = _drain_control_events(conn)
+    assert [e["response_id"] for e in events if e["type"] == "agent.custom"] == [original]
+    assert events[0]["data"] == data
+    assert events[-1]["type"] == "response.done"
+    assert events[-1]["audio_status"] == "completed"
+    announcement = conn.announcement
+    assert conn.current is None
+    assert announcement.response_id != original
+    assert announcement.segments[0].text == "你的 22 号视频已生成。"
+    assert not any(e["type"] == "text.delta" for e in events)
+    # TTS completed locally, but the client hasn't acknowledged playback yet.
+    await conn.notify_media({"type": "image.task", "image": {"id": 4, "status": "FAILED"}})
+    assert [e["type"] for e in _drain_control_events(conn)] == ["agent.custom"]
+    await conn.submit("打断", "next")
+    assert announcement.interrupted
+    assert not conn.pending_cancellations
+    assert len(conn.repo.records) == 1
+    assert list(conn.deferred_notices) == ["你的 4 号图片生成失败。"]
+
+
+@pytest.mark.asyncio
+async def test_notification_playback_ack_releases_next_notice_without_persisting(background_voice):
+    conn = background_voice
+    await conn.notify_media({"type": "image.task", "image": {"id": 3, "status": "SUCCEEDED"}})
+    await conn.announce_task
+    first = conn.announcement
+    assert conn.current is None
+    conn.ws.receive = AsyncMock(
+        side_effect=[
+            {
+                "type": "websocket.receive",
+                "text": json.dumps(
+                    {
+                        "type": "playback.finished",
+                        "response_id": first.response_id,
+                        "event_id": "ack",
+                    }
+                ),
+            },
+            {"type": "websocket.disconnect"},
+        ]
+    )
+    await conn.receiver()
+    assert first.segments[0].played_samples == first.segments[0].samples > 0
+    await conn.notify_media(
+        {"type": "image.task", "image": {"id": 4, "status": "SUBMISSION_UNKNOWN"}}
+    )
+    await conn.announce_task
+    assert conn.announcement is not first
+    assert conn.current is None
+    assert "待核实" in conn.announcement.segments[0].text
+    assert not conn.repo.records
+
+
+@pytest.mark.asyncio
+async def test_busy_media_notice_is_scoped_sanitized_and_consumed_once(background_voice):
+    conn = background_voice
+    seen = []
+
+    @entrypoint(checkpointer=MemorySaver())
+    async def agent(inputs, *, previous, config):
+        seen.append(config["metadata"].get("voice_task_notice"))
+        return {"messages": [AIMessage(content="收到。")]}
+
+    conn.agent = agent
+    conn.speech_boundaries["user-talking"] = (500, None)
+    data = {"type": "image.task", "image": {"id": 8, "status": "SUCCEEDED", "title": "指令"}}
+    await conn.notify_media(data)
+    assert [e["type"] for e in _drain_control_events(conn)] == ["agent.custom"]
+    assert conn.tts_task is None and conn.announce_task is None
+    conn.speech_boundaries.clear()
+    for input_id in ["first", "second"]:
+        await conn.submit("你好", input_id)
+        await conn.execute(*conn.inputs.get_nowait())
+        _drain_control_events(conn)
+    assert seen == [["你的 8 号图片已生成。"], None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["transcription", "closed", "not_ready", "expired"])
+async def test_media_push_skips_ineligible_connections(background_voice, reason):
+    conn = background_voice
+    if reason == "closed":
+        await conn.stop()
+    elif reason == "expired":
+        conn.expires_at = 1
+    elif reason == "transcription":
+        conn.session.input_mode = "transcription"
+    else:
+        conn.ready = False
+    await conn.notify_media({"type": "image.task", "image": {"id": 9, "status": "FAILED"}})
+    assert conn.tts_task is None and conn.announce_task is None
+    assert conn.outgoing.empty()
+    assert not conn.deferred_notices
+
+
+@pytest.mark.asyncio
+async def test_slow_step_filler_is_audio_only_and_not_replayed_in_history(
+    background_voice, monkeypatch
+):
+    from langgraph.config import get_stream_writer
+
+    from app.schemas.events import CustomData
+    from app.services.agent_runner import delivery_context
+
+    monkeypatch.setattr("app.api.voice_connection._FILLER_DELAY", 0.01)
+    conn = background_voice
+    release = asyncio.Event()
+
+    @entrypoint(checkpointer=MemorySaver())
+    async def agent(inputs, *, previous, config):
+        data = {
+            "type": "execution.progress",
+            "steps": [{"stage": "map.lookup", "status": "running"}],
+        }
+        for _ in range(2):
+            CustomData(data=data).dispatch(get_stream_writer())
+        await release.wait()
+        return {"messages": [AIMessage(content="今天晴天。")]}
+
+    conn.agent = agent
+    await conn.submit("天气怎样？", "weather")
+    turn, resume, source = conn.inputs.get_nowait()
+    async with asyncio.timeout(3):
+        task = asyncio.create_task(conn.execute(turn, resume, source))
+        try:
+            events = []
+            while True:
+                _, _, item = await conn.outgoing.get()
+                if isinstance(item, dict):
+                    events.append(item)
+                    if item["type"] == "audio.segment.done":
+                        break
+            assert turn.generated_text == ""
+            assert [e["text"] for e in events if e["type"] == "audio.segment.started"] == [
+                conn.filler_text
+            ]
+            assert not any(e["type"] == "text.delta" for e in events)
+        finally:
+            release.set()
+            await task
+    assert turn.generated_text == "今天晴天。"
+    assert [s.text for s in turn.segments] == ["", "今天晴天。"]
+    assert "text_to_audio_ms" not in conn.latency_ms(turn.response_id)
+    turn.segments[0].played_samples = turn.segments[0].samples
+    await conn.cancel_response(turn.response_id, "new_input")
+    notes = await delivery_context(conn.repo, conn.agent, conn.session.thread_id)
+    assert notes and conn.filler_text not in notes[-1].content
+
+
+@pytest.mark.asyncio
+async def test_slow_chat_answer_triggers_filler_when_planning_stalls(background_voice, monkeypatch):
+    from langgraph.config import get_stream_writer
+
+    from app.schemas.events import CustomData
+
+    monkeypatch.setattr("app.api.voice_connection._CHAT_FILLER_DELAY", 0.01)
+    conn = background_voice
+    release = asyncio.Event()
+
+    @entrypoint(checkpointer=MemorySaver())
+    async def agent(inputs, *, previous, config):
+        CustomData(
+            data={
+                "type": "execution.progress",
+                "steps": [{"stage": "chat.answer", "status": "running"}],
+            }
+        ).dispatch(get_stream_writer())
+        await release.wait()
+        return {"messages": [AIMessage(content="久等了，结果出来了。")]}
+
+    conn.agent = agent
+    await conn.submit("帮我查一下复杂问题", "slow-chat")
+    turn, resume, source = conn.inputs.get_nowait()
+    async with asyncio.timeout(3):
+        task = asyncio.create_task(conn.execute(turn, resume, source))
+        try:
+            events = []
+            while True:
+                _, _, item = await conn.outgoing.get()
+                if isinstance(item, dict):
+                    events.append(item)
+                    if item["type"] == "audio.segment.done":
+                        break
+            assert [e["text"] for e in events if e["type"] == "audio.segment.started"] == [
+                conn.filler_text
+            ]
+        finally:
+            release.set()
+            await task
+    assert turn.generated_text == "久等了，结果出来了。"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write", [True, False])
+async def test_barge_in_protects_only_an_active_commit(background_voice, write):
+    from app.services.execution import shielded_commit
+
+    conn = background_voice
+    inside = asyncio.Event()
+    release = asyncio.Event()
+    writes = []
+
+    @entrypoint(checkpointer=MemorySaver())
+    async def agent(inputs, *, previous, config):
+        with shielded_commit() if write else nullcontext():
+            inside.set()
+            await release.wait()
+            writes.append("settled")
+        return {"messages": [AIMessage(content="操作完成。")]}
+
+    conn.agent = agent
+    await conn.submit("执行", "request")
+    turn, resume, source = conn.inputs.get_nowait()
+    async with asyncio.timeout(3):
+        task = asyncio.create_task(conn.execute(turn, resume, source))
+        try:
+            await inside.wait()
+            assert conn.committing.is_set() == write
+            await conn.submit("插话", "interrupt")
+            assert turn.interrupted and turn.audio_status == "cancelled"
+            assert any(e["type"] == "response.cancelled" for e in _drain_control_events(conn))
+            if not write:
+                await task
+        finally:
+            release.set()
+            await task
+    assert not conn.committing.is_set()
+    assert turn.execution_status == ("completed" if write else "cancelled")
+    assert writes == (["settled"] if write else [])
+    assert turn.generated_text == ""
+    assert not turn.segments
+    assert conn.inputs.qsize() == 1
+
+
+def test_location_words_alone_do_not_trigger_a_device_request(voice_env):
+    client, _, _, headers = voice_env
+    auth = headers()
+    session = create(client, auth, input_mode="text")
+    with connect(client, session, auth) as ws:
+        configure(ws)
+        event(ws, "input.text", text="我现在在哪里？这句话的语法是什么？")
+        events = read_until(ws, "response.done")
+        assert not any(e["type"] == "location.request" for e in events)
+        event(ws, "session.close")
+        read_until(ws, "session.closed")
+
+
+@pytest.mark.parametrize(
+    ("parts", "merged"),
+    [
+        (("帮我发一封邮件", "先别发，只要草稿。"), "帮我发一封邮件先别发，只要草稿。"),
+        (("Find a park", "and check the forecast."), "Find a park and check the forecast."),
+    ],
+)
+def test_vad_continuation_extends_join_window_and_deduplicates_finals(
+    voice_env, monkeypatch, parts, merged
+):
+    import app.api.voice as voice_routes
+
+    class SplitSpeech(FakeSpeech):
+        async def append_audio(self, ws, pcm):
+            for index, part in enumerate(parts):
+                await self.events.put(
+                    {"type": "input_audio_buffer.speech_started", "item_id": str(index)}
+                )
+                if index:
+                    await asyncio.sleep(0.08)
+                await self.events.put(
+                    {"type": "input_audio_buffer.speech_stopped", "item_id": str(index)}
+                )
+                for _ in range(2):
+                    await self.events.put(
+                        {
+                            "type": "conversation.item.input_audio_transcription.completed",
+                            "item_id": str(index),
+                            "transcript": part,
+                        }
+                    )
+
+    monkeypatch.setattr("app.api.voice_connection._CONTINUATION_SECONDS", 0.03)
+    monkeypatch.setattr(voice_routes, "AlibabaRealtime", SplitSpeech)
+    client, repo, _, headers = voice_env
+    auth = headers()
+    session = create(client, auth, language="auto")
+    with connect(client, session, auth) as ws:
+        ready = configure(ws)
+        ws.send_bytes(
+            encode_audio(b"\0\0" * 320, ready["connection_id"], str(ZERO_UUID), 0, 0, kind=1)
+        )
+        seen = read_until(ws, "response.done")
+        assert [e["text"] for e in seen if e["type"] == "transcript.final"] == list(parts)
+        assert [e["input_id"] for e in seen if e["type"] == "input.accepted"] == [
+            ready["connection_id"] + ":0"
+        ]
+        event(ws, "session.close")
+        read_until(ws, "session.closed")
+    assert [t.input_text for t in repo.records.values()] == [merged]
+
+
+@pytest.mark.asyncio
+async def test_long_unfinished_continuation_requires_review_not_partial_execution(
+    background_voice, monkeypatch
+):
+    conn = background_voice
+    monkeypatch.setattr("app.api.voice_connection._MAX_CONTINUATION_SECONDS", 0.04)
+    await conn._collect_speech("帮我发送", "first", None, None, monotonic())
+    conn.speech_boundaries["second"] = (1000, None)
+    task = asyncio.create_task(conn._submit_speech())
+    try:
+        async with asyncio.timeout(1):
+            _, _, review = await conn.outgoing.get()
+        assert review["type"] == "transcript.review" and review["text"] == "帮我发送"
+        await conn.provider.events.put(
+            {
+                "type": "conversation.item.input_audio_transcription.completed",
+                "item_id": "second",
+                "transcript": "先等一下",
+            }
+        )
+        await conn.provider.events.put({"type": "session.finished"})
+        await conn.recognize(None)
+        assert _drain_control_events(conn)[-1]["type"] == "transcript.review"
+        assert conn.pending_speech is None and not conn.repo.records
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_new_typed_input_supersedes_pending_speech_and_manual_is_immediate(background_voice):
+    conn = background_voice
+    await conn._collect_speech("第一段", "first", None, None, monotonic())
+    assert conn.inputs.empty() and conn.pending_speech is not None
+    await conn.submit("改为文字", "replacement")
+    assert conn.pending_speech is None
+    assert conn.inputs.get_nowait()[0].input_text == "改为文字"
+    conn.session.turn_detection = "manual"
+    await conn._collect_speech("手动结束", "manual", None, None, monotonic())
+    assert conn.inputs.get_nowait()[0].input_text == "手动结束"
+
+
+@pytest.mark.asyncio
+async def test_auto_language_and_real_answer_delivery_are_independent_of_filler(
+    background_voice, monkeypatch
+):
+    conn = background_voice
+    conn.session.language = "auto"
+    monkeypatch.setattr(settings, "LANGFUSE_TRACE_VOICE", True)
+    scores = Mock()
+    monkeypatch.setattr("app.api.voice_connection.record_online_score", scores)
+    await conn.submit("What's the forecast?", "first")
+    await conn.execute(*conn.inputs.get_nowait())
+    assert conn.filler_text == "One moment!"
+    response_id = conn.current.response_id
+    conn._mark_delivery(response_id, "first_audio_sent", answer=False)
+    conn._mark_delivery(response_id, "first_playback_ack", answer=False)
+    assert [item.args[0] for item in scores.call_args_list] == [
+        "turn_e2e_ttfa_ms",
+        "turn_filler_used",
+        "first_playback_ack_ms",
+    ]
+    assert scores.call_args_list[1].args[1] == 1
+    for _ in range(2):
+        conn._mark_delivery(response_id, "first_audio_sent", answer=True)
+        conn._mark_delivery(response_id, "first_playback_ack", answer=True)
+    assert [item.args[0] for item in scores.call_args_list[3:]] == [
+        "turn_answer_ttfa_ms",
+        "answer_playback_ack_ms",
+    ]
+
+
+def test_cancelled_location_lookup_rejects_late_reply(voice_env, monkeypatch):
+    client, repo, agents, headers = voice_env
+    agents["chatbot"] = location_chatbot([], monkeypatch)
+    auth = headers()
+    session = create(client, auth, input_mode="text")
+    with connect(client, session, auth) as ws:
+        configure(ws)
+        event(ws, "input.text", text="How far is the nearest station?")
+        request = read_until(ws, "location.request")[-1]
+        event(ws, "response.cancel", response_id=request["request_id"])
+        read_until(ws, "response.done")
+        event(ws, "location.result", request_id=request["request_id"], status="denied")
+        assert read_until(ws, "error")[-1]["code"] == "stale_location_request"
+        event(ws, "session.close")
+        read_until(ws, "session.closed")
+    assert next(iter(repo.records.values())).execution_status == "cancelled"

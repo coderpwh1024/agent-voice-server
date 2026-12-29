@@ -17,12 +17,12 @@ from openai import APIConnectionError, APITimeoutError
 from pydantic import ValidationError
 
 from app.core.chat_evaluation import set_chat_scorer
-from app.core.evaluation_evidence import EvaluationEvidence
+from app.core.evaluation_evidence import EvaluationEvidence, plan_diagnostics
 from app.core.judge_config import JUDGE_TIMEOUT_SECONDS, ONLINE_JUDGE_MODELS
 from app.core.settings import settings
 from app.core.trace_privacy import mask_trace_data
 from evaluations.harvest import _cursor_rows
-from evaluations.online_evidence import merge_judgments, read_judgments
+from evaluations.online_evidence import check_task_completion, merge_judgments, read_judgments
 from evaluations.scorecard import annotation_questions, load_scorecard
 from evaluations.scorecard_judge import judge_turn
 from evaluations.voice_scorecard import build_report, fetch_session, publish
@@ -233,6 +233,9 @@ class VoiceScorer:
                             )
                         case = {**case, **mask_trace_data(data=evidence.judge_snapshot())}
                     status, result = await self._dispatch(case)
+                    if result and case.get("plan"):
+                        check_task_completion(result, plan_diagnostics(case["plan"]))
+                        status = _Status(_outcome(result), status.attempts, status.model)
                     if result:
                         marks[trace] = result
                 except Exception as exc:

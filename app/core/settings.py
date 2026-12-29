@@ -237,9 +237,11 @@ class Settings(BaseSettings):
     DASHSCOPE_API_KEY: SecretStr | None = None
     DASHSCOPE_BASE_URL: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     DASHSCOPE_MODELS: list[ModelName] = Field(default_factory=list)
+    DASHSCOPE_FALLBACK_MODEL: ModelName | None = None
     DASHSCOPE_ENABLE_SEARCH: bool = True
     DASHSCOPE_EXPLICIT_CACHE_ENABLED: bool = False
     CHAT_LLM_ENABLE_THINKING: bool = False
+    CHAT_MODEL_TIMEOUT_SECONDS: float = Field(default=40, ge=1, le=120)
     DASHSCOPE_EMBEDDING_MODEL: str = "qwen3.7-text-embedding"
     OPENAI_API_KEY: SecretStr | None = None
     DEEPSEEK_API_KEY: SecretStr | None = None
@@ -676,15 +678,9 @@ class Settings(BaseSettings):
                 case _:
                     raise ValueError(f"Unknown provider: {provider}")
 
-        if not self.AVAILABLE_MODELS:
-            if self.NACOS_ENABLED and self.NACOS_CONFIG_DATA_ID:
-                return
-            if Provider.ALIBABA in active_keys:
-                raise ValueError(
-                    "DashScope chat model must be configured via models.dashscope.default_model "
-                    "(DEFAULT_MODEL) or models.dashscope.models (DASHSCOPE_MODELS)."
-                )
-            raise ValueError("At least one LLM API key must be provided.")
+        # Nacos validates the resolved model list after merging the remote settings.
+        if not (self.NACOS_ENABLED and self.NACOS_CONFIG_DATA_ID):
+            self.require_model_provider()
 
     def require_model_provider(self) -> None:
         """Reject a resolved runtime configuration without an available model provider."""
@@ -695,6 +691,10 @@ class Settings(BaseSettings):
                     "(DEFAULT_MODEL) or models.dashscope.models (DASHSCOPE_MODELS)."
                 )
             raise ValueError("At least one LLM API key must be provided.")
+        if self.DASHSCOPE_FALLBACK_MODEL and not self.is_dashscope_model(
+            self.DASHSCOPE_FALLBACK_MODEL
+        ):
+            raise ValueError("DASHSCOPE_FALLBACK_MODEL must be a configured DashScope model")
 
     def require_voice_configuration(self) -> None:
         """Reject an enabled realtime voice service without configured voice options."""

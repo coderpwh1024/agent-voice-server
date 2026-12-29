@@ -11,33 +11,38 @@ import pytest
 from fastapi import FastAPI
 from psycopg import OperationalError
 from pydantic import SecretStr, ValidationError
-from redis.exceptions import ConnectionError as RedisConnectionError
 
 import app.services.skills.email as email
 from app.core import settings
+from app.core.circuit_breaker import CircuitBreaker
 from app.core.evaluation_evidence import capture_evidence
 from app.lifecycle import email_skill_lifespan
+from app.repositories.email import EmailQuotaExceeded, EmailRepository
 from app.schemas import UserProfile
-from app.schemas.email_skill import EmailContent
+from app.schemas.email_skill import EmailContent, EmailSendResult
 from app.services.auth import create_access_token
 from app.services.email_auth import SMTPEmailSender
 
 
 @pytest.fixture
-def delivery():
+def delivery(monkeypatch):
+    breaker = CircuitBreaker()
+    monkeypatch.setattr(email, "get_breaker", lambda _: breaker)
     users = Mock(
         get_by_id=AsyncMock(
             return_value=UserProfile(id=7, nickname="测试", email="user@example.com")
         )
     )
     sender = Mock(send_email=AsyncMock())
-    redis = Mock(eval=AsyncMock(side_effect=["reserved", "OK"]))
-    return email.EmailSkillService(users, sender, redis), users, sender, redis
+    tasks = AsyncMock(spec=EmailRepository)
+    tasks.reserve.return_value = None
+    tasks.mark_sent.return_value = True
+    return email.EmailSkillService(users, sender, tasks), users, sender, tasks
 
 
 @pytest.mark.asyncio
 async def test_delivery_uses_registered_address_and_logs_no_content(delivery, caplog):
-    service, users, sender, redis = delivery
+    service, users, sender, tasks = delivery
     with caplog.at_level(logging.INFO), capture_evidence(enabled=True) as evidence:
         result = await service.send(
             "7", "request", EmailContent(subject="私人主题", body="私人正文")
@@ -46,16 +51,16 @@ async def test_delivery_uses_registered_address_and_logs_no_content(delivery, ca
     assert evidence.snapshot() == {"tool_result": "email.send，已向注册邮箱提交发送，未经收件确认"}
     users.get_by_id.assert_awaited_once_with(7)
     sender.send_email.assert_awaited_once_with("user@example.com", "私人主题", "私人正文")
-    assert redis.eval.await_count == 2
+    assert tasks.reserve.await_count == tasks.mark_sent.await_count == 1
     assert "sent" in caplog.text
     assert all(value not in caplog.text for value in ["私人主题", "私人正文", "user@example.com"])
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("state,expected", [("sent", "duplicate"), ("unknown", "unknown")])
-async def test_replays_never_send_again(delivery, state, expected):
-    service, _, sender, redis = delivery
-    redis.eval.side_effect = [state]
+@pytest.mark.parametrize("expected", ["duplicate", "unknown"])
+async def test_replays_never_send_again(delivery, expected):
+    service, _, sender, tasks = delivery
+    tasks.reserve.return_value = EmailSendResult(status=expected)
     assert (
         await service.send("7", "request", EmailContent(subject="你好", body="正文"))
     ).status == expected
@@ -65,12 +70,12 @@ async def test_replays_never_send_again(delivery, state, expected):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("user_id", ["alice", "0", "-1", str(2**63), "７"])
 async def test_unregistered_identity_cannot_send(delivery, user_id):
-    service, users, sender, redis = delivery
+    service, users, sender, tasks = delivery
     with pytest.raises(email.EmailSkillUnavailable):
         await service.send(user_id, "request", EmailContent(subject="你好", body="正文"))
     users.get_by_id.assert_not_awaited()
     sender.send_email.assert_not_awaited()
-    redis.eval.assert_not_awaited()
+    tasks.reserve.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -83,13 +88,13 @@ async def test_missing_user_cannot_send(delivery):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [email.EmailDeliveryError(), RedisConnectionError()])
+@pytest.mark.parametrize("failure", [email.EmailDeliveryError(), OperationalError()])
 async def test_delivery_failures_return_unknown_without_retry(delivery, failure):
-    service, _, sender, redis = delivery
+    service, _, sender, tasks = delivery
     if isinstance(failure, email.EmailDeliveryError):
         sender.send_email.side_effect = failure
     else:
-        redis.eval.side_effect = ["reserved", failure]
+        tasks.mark_sent.side_effect = failure
     result = await service.send("7", "request", EmailContent(subject="你好", body="正文"))
     assert result.status == "unknown"
     assert sender.send_email.await_count == 1
@@ -97,18 +102,19 @@ async def test_delivery_failures_return_unknown_without_retry(delivery, failure)
 
 @pytest.mark.asyncio
 async def test_cancellation_preserves_unknown_reservation(delivery):
-    service, _, sender, redis = delivery
+    service, _, sender, tasks = delivery
     sender.send_email.side_effect = asyncio.CancelledError()
     with pytest.raises(asyncio.CancelledError):
         await service.send("7", "request", EmailContent(subject="你好", body="正文"))
-    assert redis.eval.await_count == 1
+    tasks.reserve.assert_awaited_once()
+    tasks.mark_sent.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("state", ["limited", RedisConnectionError()])
-async def test_limit_or_redis_failure_prevents_smtp(delivery, state):
-    service, _, sender, redis = delivery
-    redis.eval.side_effect = [state]
+@pytest.mark.parametrize("state", [EmailQuotaExceeded(), OperationalError()])
+async def test_limit_or_reservation_failure_prevents_smtp(delivery, state):
+    service, _, sender, tasks = delivery
+    tasks.reserve.side_effect = state
     with pytest.raises((email.EmailSkillRateLimited, email.EmailSkillUnavailable)):
         await service.send("7", "request", EmailContent(subject="你好", body="正文"))
     sender.send_email.assert_not_awaited()
@@ -233,18 +239,18 @@ def test_client_cannot_forge_skill_identity(test_client, mock_agent, monkeypatch
     mock_agent.ainvoke.assert_not_awaited()
 
 
-@pytest.mark.parametrize("dependency", ["postgres", "redis"])
+@pytest.mark.parametrize("dependency", ["user_lookup", "tasks"])
 def test_infrastructure_failure_returns_service_unavailable(
     test_client, monkeypatch, delivery, dependency
 ):
-    service, users, sender, redis = delivery
+    service, users, sender, tasks = delivery
     monkeypatch.setattr(email, "_service", service)
     monkeypatch.setattr(settings, "AUTH_SECRET", SecretStr("admin"))
     monkeypatch.setattr(settings, "APP_TOKEN_SECRET", SecretStr("a" * 48))
-    if dependency == "postgres":
+    if dependency == "user_lookup":
         users.get_by_id.side_effect = OperationalError("private infrastructure details")
     else:
-        redis.eval.side_effect = RedisConnectionError("private infrastructure details")
+        tasks.reserve.side_effect = OperationalError("private infrastructure details")
     token, _ = create_access_token("7")
     response = test_client.post(
         "/skills/email/send",
@@ -292,12 +298,22 @@ async def test_lifespan_shares_existing_resources_and_clears_service(monkeypatch
     monkeypatch.setattr(settings, "SMTP_PASSWORD", SecretStr("placeholder"))
     app = FastAPI()
     auth = Mock()
+    auth.codes.redis.zcard = AsyncMock(return_value=0)
+    setup = AsyncMock()
+    monkeypatch.setattr(EmailRepository, "setup", setup)
     app.state.email_auth_service = auth
+    auth.codes.redis.zcard.return_value = 1
+    with pytest.raises(ValueError, match="legacy emails"):
+        async with email_skill_lifespan(app):
+            pytest.fail("Unmigrated jobs must not be stranded")
+    setup.assert_not_awaited()
+    auth.codes.redis.zcard.return_value = 0
     async with email_skill_lifespan(app):
         service = email.get_email_skill_service()
         assert service.users is auth.users
         assert service.sender is auth.sender
-        assert service.redis is auth.codes.redis
+        assert service.tasks.pool is auth.users.pool
+        setup.assert_awaited_once()
     assert email.get_email_skill_service() is None
 
 
@@ -311,20 +327,8 @@ async def test_spoken_confirmation_submits_registered_email_once_on_replay(deliv
     from app.core.skills import EMAIL_SKILL_NAME, EmailSkill
     from app.schemas.email_skill import EmailIntent
 
-    service, users, _, redis = delivery
-    states = {}
-
-    def reserve_or_complete(script, numkeys, key, *args):
-        if script == email._RESERVE:
-            if key in states:
-                return states[key]
-            states[key] = "unknown"
-            return "reserved"
-        assert script == email._COMPLETE and states[key] == "unknown"
-        states[key] = "sent"
-        return "OK"
-
-    redis.eval.side_effect = reserve_or_complete
+    service, users, _, tasks = delivery
+    tasks.reserve.side_effect = [None, EmailSendResult(status="duplicate")]
     service.sender = SMTPEmailSender(
         SimpleNamespace(
             SMTP_HOST="smtp.invalid",
@@ -348,8 +352,8 @@ async def test_spoken_confirmation_submits_registered_email_once_on_replay(deliv
     model.with_structured_output.return_value.with_config.return_value.ainvoke = AsyncMock(
         side_effect=[
             EmailIntent(action="draft", subject="会议提醒", body="下午三点开会"),
-            EmailIntent(action="send"),
-            EmailIntent(action="send"),
+            EmailIntent(action="confirm", direct_request=True, evidence="好的，可以发了"),
+            EmailIntent(action="confirm", direct_request=True, evidence="好的，可以发了"),
         ]
     )
     config = {"configurable": {"user_id": "7", "authenticated_user_id": "7"}}
@@ -361,10 +365,15 @@ async def test_spoken_confirmation_submits_registered_email_once_on_replay(deliv
     # Replay the same input against the checkpoint from before the first submission.
     confirmation = HumanMessage(content="好的，可以发了", id="voice-input-confirm")
     for status in ("sent", "duplicate"):
-        reply, saved = await handle_email_command(confirmation, draft, model, config)
+        reply, saved = await handle_email_command(
+            confirmation, draft, model, config, operation="confirm"
+        )
         assert reply.response_metadata["email_status"] == status
         assert saved is None
     users.get_by_id.assert_awaited_with(7)
+    first, replay = tasks.reserve.await_args_list
+    assert first == replay
+    tasks.mark_sent.assert_awaited_once_with(7, first.args[1])
     assert [call[0] for call in smtp.method_calls] == ["starttls", "login", "send_message"]
     message = smtp.send_message.call_args.args[0]
     assert message.get_all("To") == ["user@example.com"]

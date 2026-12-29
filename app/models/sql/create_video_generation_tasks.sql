@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS video_generation_tasks (
     CONSTRAINT ck_video_generation_tasks_user_id CHECK (user_id > 0),
     CONSTRAINT ck_video_generation_tasks_is_delete CHECK (is_delete IN (0, 1)),
     CONSTRAINT ck_video_generation_tasks_status CHECK (status IN (
-        'SUBMITTING', 'SUBMISSION_UNKNOWN', 'PENDING', 'RUNNING',
+        'QUEUED', 'SUBMITTING', 'SUBMISSION_UNKNOWN', 'PENDING', 'RUNNING',
         'SUCCEEDED', 'FAILED', 'CANCELED', 'UNKNOWN'
     )),
     CONSTRAINT ck_video_generation_tasks_storage_status CHECK (
@@ -39,10 +39,31 @@ CREATE TABLE IF NOT EXISTS video_generation_tasks (
 ALTER TABLE video_generation_tasks ADD COLUMN IF NOT EXISTS title VARCHAR(200);
 ALTER TABLE video_generation_tasks ADD COLUMN IF NOT EXISTS cover_url VARCHAR(2048);
 ALTER TABLE video_generation_tasks ADD COLUMN IF NOT EXISTS qiniu_cover_object_key TEXT;
+ALTER TABLE video_generation_tasks ADD COLUMN IF NOT EXISTS thread_id TEXT;
+ALTER TABLE video_generation_tasks ADD COLUMN IF NOT EXISTS lease_version BIGINT NOT NULL DEFAULT 0;
+-- Widen the previous status check atomically without rewriting any active task.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'video_generation_tasks'::regclass
+            AND conname = 'ck_video_generation_tasks_status'
+            AND pg_get_constraintdef(oid) NOT LIKE '%QUEUED%'
+    ) THEN
+        ALTER TABLE video_generation_tasks
+            DROP CONSTRAINT ck_video_generation_tasks_status,
+            ADD CONSTRAINT ck_video_generation_tasks_status CHECK (status IN (
+                'QUEUED', 'SUBMITTING', 'SUBMISSION_UNKNOWN', 'PENDING', 'RUNNING',
+                'SUCCEEDED', 'FAILED', 'CANCELED', 'UNKNOWN'
+            ));
+    END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS uk_video_generation_tasks_user_id_idempotency_key
     ON video_generation_tasks (user_id, idempotency_key) WHERE is_delete = 0;
 CREATE UNIQUE INDEX IF NOT EXISTS uk_video_generation_tasks_task_id
     ON video_generation_tasks (task_id) WHERE task_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_video_generation_tasks_queued_next_poll_time_id
+    ON video_generation_tasks (next_poll_time, id) WHERE is_delete = 0 AND status = 'QUEUED';
 CREATE INDEX IF NOT EXISTS idx_video_generation_tasks_next_poll_time_id
     ON video_generation_tasks (next_poll_time, id)
     WHERE is_delete = 0 AND (
@@ -62,7 +83,9 @@ COMMENT ON COLUMN video_generation_tasks.idempotency_key IS '用户范围内的�
 COMMENT ON COLUMN video_generation_tasks.request_hash IS '规范化请求的 SHA256 摘要';
 COMMENT ON COLUMN video_generation_tasks.request_payload IS '经校验的生成参数，含用户提示词，属于受保护业务数据';
 COMMENT ON COLUMN video_generation_tasks.task_id IS '阿里云异步任务 ID，查询有效期 24 小时；提交前允许为空';
-COMMENT ON COLUMN video_generation_tasks.status IS '生成枚举：SUBMITTING/SUBMISSION_UNKNOWN/PENDING/RUNNING/SUCCEEDED/FAILED/CANCELED/UNKNOWN';
+COMMENT ON COLUMN video_generation_tasks.status IS '生成枚举：QUEUED/SUBMITTING/SUBMISSION_UNKNOWN/PENDING/RUNNING/SUCCEEDED/FAILED/CANCELED/UNKNOWN';
+COMMENT ON COLUMN video_generation_tasks.thread_id IS '发起任务的已认证会话，用于按用户和线程推送结果；独立 API 任务为空';
+COMMENT ON COLUMN video_generation_tasks.lease_version IS '每次保存递增，拒绝失去任务锁后返回的过期结果';
 COMMENT ON COLUMN video_generation_tasks.storage_status IS '转存枚举：NOT_READY/PENDING/STORED/FAILED，与生成状态独立';
 COMMENT ON COLUMN video_generation_tasks.aliyun_video_url IS '阿里云临时视频 URL，通常有效 24 小时，含签名的敏感数据';
 COMMENT ON COLUMN video_generation_tasks.qiniu_video_url IS '七牛云持久视频 URL；仅确认转存成功后写入';
@@ -70,7 +93,7 @@ COMMENT ON COLUMN video_generation_tasks.qiniu_object_key IS '七牛云固定对
 COMMENT ON COLUMN video_generation_tasks.qiniu_cover_object_key IS '七牛云已确认保存的封面对象键 videos/happyhorse/{task_id}.jpg；未确认时为空，可重试';
 COMMENT ON COLUMN video_generation_tasks.provider_request_id IS '供应商请求追踪 ID';
 COMMENT ON COLUMN video_generation_tasks.error_code IS '安全错误分类，不保存供应商原始错误正文';
-COMMENT ON COLUMN video_generation_tasks.next_poll_time IS '下一次可同步时间；每次尝试后推迟 5 分钟，避免失败任务饿死后续任务';
+COMMENT ON COLUMN video_generation_tasks.next_poll_time IS '下一次可同步时间；提交中为租约截止时间，到期后不得自动重提';
 COMMENT ON COLUMN video_generation_tasks.create_by IS '创建用户或服务账号 ID，插入后不变';
 COMMENT ON COLUMN video_generation_tasks.update_by IS '最近一次实际更新的用户或服务账号 ID';
 COMMENT ON COLUMN video_generation_tasks.create_time IS '数据库创建时间';

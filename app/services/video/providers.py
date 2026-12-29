@@ -17,9 +17,10 @@ logger = logging.getLogger(__name__)
 
 
 class VideoProviderError(RuntimeError):
-    def __init__(self, *, uncertain: bool = False):
+    def __init__(self, *, uncertain: bool = False, transient: bool = False):
         super().__init__("阿里云视频接口暂不可用")
         self.uncertain = uncertain
+        self.transient = transient
 
 
 class VideoStorageError(RuntimeError):
@@ -71,18 +72,19 @@ class HappyHorseClient:
             )
         except httpx.RequestError as exc:
             logger.error("阿里云视频调用异常：操作=%s 异常类型=%s", method, type(exc).__name__)
-            raise VideoProviderError(uncertain=method == "POST") from None
+            raise VideoProviderError(uncertain=method == "POST", transient=True) from None
         if not response.is_success:
             logger.error("阿里云视频调用失败：操作=%s HTTP状态=%s", method, response.status_code)
             raise VideoProviderError(
                 uncertain=method == "POST"
-                and (response.status_code >= 500 or response.status_code == 408)
+                and (response.status_code >= 500 or response.status_code == 408),
+                transient=response.status_code >= 500 or response.status_code in (408, 429),
             )
         try:
             result = ProviderResult.model_validate(response.json())
         except (ValueError, ValidationError):
             logger.error("阿里云视频出参格式异常：操作=%s", method)
-            raise VideoProviderError(uncertain=method == "POST") from None
+            raise VideoProviderError(uncertain=method == "POST", transient=True) from None
         logger.info(
             "阿里云视频出参：任务ID=%s 状态=%s 已返回视频地址=%s",
             result.output.task_id,

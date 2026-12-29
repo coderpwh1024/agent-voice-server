@@ -4,7 +4,7 @@ description: 仅用于本轮明确要求生成或编辑动态视频、查询本�
 license: MIT
 compatibility: Requires agent-voice-server, Nacos Skill management, an authenticated numeric app user, PostgreSQL, Alibaba Cloud HappyHorse/Wan 3.0 and Qiniu storage. Remote scripts are never executed.
 metadata:
-  version: 1.5.2
+  version: 1.5.3
   runtime-capability: manage_user_videos
 ---
 
@@ -117,6 +117,7 @@ metadata:
 
 ## 结果、失败与幂等
 
+- `QUEUED` 表示已加入后台队列，`SUBMITTING` 表示正在提交。此时只报告本地编号和当前状态，不能声称供应商已受理。
 - `PENDING`/`RUNNING`：任务已经接收，仍需等待；不能说已生成或保证完成时刻。
 - `SUCCEEDED` 且 `STORED`：标题、七牛视频和独立封面均已就绪，客户端可获取相应字段。
 - 生成成功但转存失败：说明后台会重试转存，不重新生成。`COVER_ARCHIVE_FAILED` 要明确说明视频已保存、封面仍在重试，不能声称封面或整体已完成。

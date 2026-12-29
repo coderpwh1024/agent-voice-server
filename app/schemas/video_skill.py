@@ -45,8 +45,8 @@ class VideoSkillIntent(BaseModel):
     action: Literal[
         "none", "create", "edit", "detail", "list", "count", "draft", "cancel", "unsupported"
     ]
-    authorized: bool = False
-    reset_draft: bool = False
+    authorized: bool = Field(default=False, strict=True)
+    reset_draft: bool = Field(default=False, strict=True)
     generation: VideoGenerationDraft | None = None
     editing: VideoEditDraft | None = None
     record_id: int | None = Field(default=None, gt=0, le=9223372036854775807, strict=True)

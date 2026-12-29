@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from psycopg import Error as PostgresError
 from psycopg_pool import PoolTimeout
 
+from app.core.circuit_breaker import get_breaker
 from app.core.observability import langfuse_observation
 from app.core.settings import Settings, settings
 from app.models.image import ImageClaim, ImageEditLimitError, ImageInputError, ImageProgress
@@ -34,6 +35,7 @@ from app.services.image.providers import (
     QiniuImageStorage,
     QwenImageClient,
 )
+from app.services.task_events import publish_media_event
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +82,7 @@ class ImageService:
         *,
         source_image_id: int | None = None,
         loop: bool = False,
+        thread_id: str | None = None,
     ) -> ImageTask:
         with langfuse_observation(
             "image.submit",
@@ -96,7 +99,7 @@ class ImageService:
             },
         ) as obs:
             task = await self._create(
-                user_id, key, body, source_image_id=source_image_id, loop=loop
+                user_id, key, body, source_image_id=source_image_id, loop=loop, thread_id=thread_id
             )
             obs.update(
                 output={
@@ -116,6 +119,7 @@ class ImageService:
         *,
         source_image_id: int | None = None,
         loop: bool = False,
+        thread_id: str | None = None,
     ) -> ImageTask:
         if source_image_id is not None and len(body.source_file_ids) > 2:
             raise ImageInputError("编辑原图时最多附加两张参考图片")
@@ -142,6 +146,7 @@ class ImageService:
                 loop=loop,
                 loop_max_edits=self.loop_max_edits,
                 max_active_per_user=self.max_active_per_user,
+                thread_id=thread_id,
             )
         except ImageEditLimitError:
             logger.info(
@@ -270,23 +275,16 @@ class ImageService:
                 "failure_count": task.failure_count,
             },
         ) as obs:
-            try:
-                if task.previous_status == ImageStatus.QUEUED:
-                    progress = self._provider_progress(await self.provider.create(task))
-                elif task.status == ImageStatus.SUBMITTING:
-                    progress = ImageProgress(
-                        status=ImageStatus.SUBMISSION_UNKNOWN,
-                        error_code="SUBMISSION_UNCONFIRMED",
-                    )
-                elif task.status == ImageStatus.STORING:
-                    progress = await self._store(task)
-                else:
-                    progress = await self._poll(task)
-            except ImageProviderError as exc:
+            if task.previous_status == ImageStatus.SUBMITTING:
+                # An expired claim may already have submitted a billable job.
                 progress = ImageProgress(
-                    status=ImageStatus.SUBMISSION_UNKNOWN if exc.uncertain else ImageStatus.FAILED,
-                    error_code="SUBMISSION_UNCONFIRMED" if exc.uncertain else "PROVIDER_REJECTED",
+                    status=ImageStatus.SUBMISSION_UNKNOWN,
+                    error_code="SUBMISSION_UNCONFIRMED",
                 )
+            elif task.status == ImageStatus.STORING:
+                progress = await self._store(task)
+            else:
+                progress = await self._provider_step(task)
             settled = await self.repo.settle(task, progress, self.service_account)
             obs.update(
                 output={
@@ -312,6 +310,8 @@ class ImageService:
                     progress.status == ImageStatus.SUCCEEDED,
                     trace_level=True,
                 )
+            if settled and task.thread_id and not progress.status.active:
+                await publish_media_event("image", task, self.repo.pool)
             if settled and (progress.error_code or task.previous_status != progress.status):
                 level = (
                     logging.ERROR
@@ -330,14 +330,37 @@ class ImageService:
                     task.loop_version,
                 )
 
-    async def _poll(self, task: ImageClaim) -> ImageProgress:
-        if datetime.now(UTC) >= task.provider_deadline or task.provider_task_id is None:
+    async def _provider_step(self, task: ImageClaim) -> ImageProgress:
+        submitting = task.previous_status == ImageStatus.QUEUED
+        if not submitting and datetime.now(UTC) >= task.provider_deadline:
             return ImageProgress(status=ImageStatus.FAILED, error_code="PROVIDER_TASK_EXPIRED")
+        breaker = get_breaker("image")
+        if not breaker.allow():
+            # No upstream request has been made. A queued job is still safe to submit.
+            return ImageProgress(
+                status=task.previous_status, delay_seconds=15, failure_count=task.failure_count
+            )
         try:
-            result = await self.provider.query(task.provider_task_id)
-        except ImageProviderError:
-            return self._retry(task)
-        if result.output.task_status == "UNKNOWN":
+            if submitting:
+                result = await self.provider.create(task)
+            elif task.provider_task_id:
+                result = await self.provider.query(task.provider_task_id)
+            else:
+                return ImageProgress(status=ImageStatus.FAILED, error_code="PROVIDER_TASK_EXPIRED")
+        except ImageProviderError as exc:
+            if exc.transient:
+                breaker.failure()
+            if not submitting:
+                return self._retry(task)
+            return ImageProgress(
+                status=ImageStatus.SUBMISSION_UNKNOWN if exc.uncertain else ImageStatus.FAILED,
+                error_code="SUBMISSION_UNCONFIRMED" if exc.uncertain else "PROVIDER_REJECTED",
+            )
+        else:
+            breaker.success()
+        finally:
+            breaker.release()
+        if not submitting and result.output.task_status == "UNKNOWN":
             if task.failure_count >= 8:
                 return ImageProgress(
                     status=ImageStatus.FAILED, error_code="PROVIDER_TASK_NOT_FOUND"

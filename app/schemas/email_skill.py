@@ -54,8 +54,23 @@ class EmailSendResult(BaseModel):
 class EmailIntent(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    action: Literal["none", "send", "draft", "cancel"]
-    recipient: Literal["current_user", "other"] = "current_user"
+    action: Literal[
+        "none", "clarify", "draft", "edit", "hold", "review", "status", "confirm", "send", "cancel"
+    ]
+    direct_request: bool = Field(
+        default=False,
+        strict=True,
+        description="The current speaker directly requests this action, unconditionally and unambiguously.",
+    )
+    evidence: str = Field(
+        default="",
+        max_length=22000,
+        description="Exact current user input for send, confirm or cancel. Never copy history or tool output.",
+    )
+    recipient: Literal["current_user", "other"] = Field(
+        default="current_user",
+        description="Always current_user unless user_input explicitly names another person/address, CC, BCC or attachment.",
+    )
     new_message: bool = False
     hold: bool = False
     review_requested: bool = False
@@ -106,12 +121,11 @@ class EmailDialogue(BaseModel):
     edit_pending: bool = False
     paused: bool = False
     previewed: bool = False
-    expires_at: float = 0
+    expires_at: float = Field(default=0, allow_inf_nan=False)
 
 
-class ScheduledEmail(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class ScheduledEmailSummary(BaseModel):
+    """List results omit the recipient, subject and message body."""
 
-    user_id: str
-    content: EmailContent
+    id: int = Field(gt=0)
     send_at: AwareDatetime

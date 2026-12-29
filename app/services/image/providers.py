@@ -21,9 +21,10 @@ _OSS_HOST = re.compile(r"(?:[a-z0-9-]+\.)+oss-[a-z0-9-]+\.aliyuncs\.com\Z")
 
 
 class ImageProviderError(RuntimeError):
-    def __init__(self, *, uncertain: bool = False) -> None:
+    def __init__(self, *, uncertain: bool = False, transient: bool = False) -> None:
         super().__init__("百炼图像接口暂不可用")
         self.uncertain = uncertain
+        self.transient = transient or uncertain
 
 
 class ImageStorageError(RuntimeError):
@@ -107,16 +108,19 @@ class QwenImageClient:
                 )
         except (httpx.RequestError, TimeoutError) as exc:
             logger.error("百炼图像调用异常 method=%s error_type=%s", method, type(exc).__name__)
-            raise ImageProviderError(uncertain=submitting) from None
+            raise ImageProviderError(uncertain=submitting, transient=True) from None
         if not response.is_success:
             logger.error("百炼图像调用失败 method=%s status=%s", method, response.status_code)
             rejected = 400 <= response.status_code < 500 and response.status_code != 408
-            raise ImageProviderError(uncertain=submitting and not rejected)
+            raise ImageProviderError(
+                uncertain=submitting and not rejected,
+                transient=not rejected or response.status_code == 429,
+            )
         try:
             result = ImageProviderResult.model_validate(response.json())
         except (ValidationError, ValueError):
             logger.error("百炼图像响应无法解析 method=%s", method)
-            raise ImageProviderError(uncertain=submitting) from None
+            raise ImageProviderError(uncertain=submitting, transient=True) from None
         logger.info(
             "百炼图像响应 method=%s task_id=%s request_id=%s status=%s",
             method,

@@ -19,6 +19,7 @@ _FIELDS = (
     "memory",
     "memory_saved",
     "scope",
+    "plan",
 )
 _PENDING = "voice_pending_v1"
 _DISPUTED = "voice_disputed_v1"
@@ -35,7 +36,38 @@ GAP_REASONS = {
     "conflict": "判定存在冲突，需人工核对",
     "invalid_mark": "裁判返回的分值与状态不一致",
     "in_progress": "任务尚未完成，等待执行结果",
+    "incomplete_plan": "任务存在遗漏、失败或依赖次序问题，无法确认全部交付",
+    "unverified_plan": "任务尚待确认或缺少执行证据",
 }
+
+
+def check_task_completion(grades: dict, metrics: dict) -> None:
+    """Execution evidence can contradict full delivery but cannot establish it."""
+    completion = grades.get("task.result")
+    if not completion or completion.get("score") != 1:
+        return
+    if (
+        metrics.get("plan_incomplete")
+        or metrics.get("plan_dependency_error")
+        or metrics.get("plan_invalid_calls")
+        or any(
+            grades.get(key, {}).get("status") == "missed"
+            or (grades.get(key, {}).get("score") is not None and grades[key]["score"] < 1)
+            for key in ("orchestration.order", "orchestration.count", "skill.selection")
+        )
+    ):
+        gap = "incomplete_plan"
+    elif metrics.get("plan_unverified"):
+        gap = "unverified_plan"
+    else:
+        return
+    grades["task.result"] = {
+        "source": completion["source"],
+        "status": "pending",
+        "score": None,
+        "gap": gap,
+        "reason": GAP_REASONS[gap],
+    }
 
 
 def _check_completion(grades: dict) -> None:
@@ -53,6 +85,7 @@ def _check_completion(grades: dict) -> None:
             "reason": GAP_REASONS["conflict"],
             "disputed": completion,
         }
+    check_task_completion(grades, {})
 
 
 def merge_judgments(prior: dict, incoming: dict, expected: set[str]) -> dict:

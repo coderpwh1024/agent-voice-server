@@ -878,18 +878,17 @@ async def test_cancel_during_preparation_cleans_up_memory_read(agent_setup, monk
 
 
 @pytest.mark.asyncio
-async def test_email_command_keeps_priority_over_chat_preparation(agent_setup, monkeypatch):
+async def test_email_candidate_cannot_bypass_semantic_planning(agent_setup, monkeypatch):
     graph, _, reflection, model = agent_setup
     calls = spy_retrieve(monkeypatch)
-    monkeypatch.setattr(
-        agent_module,
-        "handle_email_command",
-        AsyncMock(return_value=(AIMessage(content="邮件结果"), None)),
-    )
-    await graph.ainvoke({"messages": [HumanMessage(content="处理指令")]}, config())
-    assert calls == []
-    reflection.schedule.assert_not_called()
-    model.ainvoke.assert_not_awaited()
+    handle = AsyncMock()
+    monkeypatch.setattr("app.agents.skill_adapter.handle_email_command", handle)
+    text = "解释一下发邮件这个短语，不要操作"
+    await graph.ainvoke({"messages": [HumanMessage(content=text)]}, config())
+    assert calls == [("alice", text)]
+    handle.assert_not_awaited()
+    model.ainvoke.assert_awaited_once()
+    reflection.schedule.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -993,3 +992,35 @@ async def test_non_image_turns_skip_hot_recall_preload_and_log_stage_metrics(
     assert "cache_hit=" in caplog.text
     assert "Main chat model invoke starting model=" in caplog.text
     assert "秘密问题内容" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_single_pass_streaming_without_synthetic_answer_tool(agent_setup, monkeypatch):
+    graph, _, _, _ = agent_setup
+    bound_tools: list[str] = []
+
+    class StreamingAnswer(FakeListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            bound_tools.extend(t.get("function", t).get("name", "") for t in tools)
+            return self
+
+    monkeypatch.setattr(settings, "AMAP_MCP_ENABLED", True)
+    monkeypatch.setattr(
+        agent_module,
+        "get_model",
+        lambda *args, **kwargs: StreamingAnswer(responses=["Public reply."]),
+    )
+    cfg = config()
+    cfg["metadata"] = {"langfuse_tags": ["channel:sse"]}
+    events = [
+        event
+        async for event in graph_events(
+            graph,
+            {"input": {"messages": [HumanMessage(content="Hi")]}, "config": cfg},
+            "stream-test",
+        )
+    ]
+    tokens = [e.content for e in events if e.type == "token"]
+    assert "answer_directly" not in bound_tools
+    assert "load_amap_maps" in bound_tools
+    assert len(tokens) > 1 and "".join(tokens) == "Public reply."

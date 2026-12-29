@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
@@ -20,6 +21,7 @@ from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool
 
 from app.agents.chat import answer_chat
 from app.agents.voice_chat import _chat_prompt
+from app.core.circuit_breaker import CircuitBreaker
 from app.core.settings import settings
 from app.schemas.location import DeviceLocation
 from app.schemas.prompts import ChatPrompts
@@ -190,13 +192,14 @@ class ReplayAmapMcpClient:
             payload = dict(self.custom_responses[name])
         elif name == "maps_weather":
             city = str(args.get("city", "杭州"))
-            today = datetime.now(UTC).date()
+            today = datetime.now(ZoneInfo(settings.EMAIL_SKILL_TIMEZONE)).date()
             payload = {
                 "city": city,
                 "forecasts": [
                     {
                         "date": (today + timedelta(days=offset)).isoformat(),
                         "dayweather": "晴转多云",
+                        "nightweather": "多云",
                         "daytemp": "18",
                         "nighttemp": "8",
                     }
@@ -258,7 +261,7 @@ def replay_amap_mcp(
     client: ReplayAmapMcpClient,
     *,
     chat_system_override: str | None = None,
-) -> Iterator[ReplayAmapMcpClient]:
+) -> Generator[ReplayAmapMcpClient, None, None]:
     """Isolate MCP at construction time so offline runs never require Nacos or credentials."""
     saved = {
         "AMAP_MCP_ENABLED": settings.AMAP_MCP_ENABLED,
@@ -269,6 +272,9 @@ def replay_amap_mcp(
 
     @asynccontextmanager
     async def _connect():
+        # Both direct and discovered tools must exercise the same pre-call timeout.
+        if client.simulate_timeout:
+            raise TimeoutError("simulated amap timeout")
         yield client
 
     try:
@@ -283,7 +289,11 @@ def replay_amap_mcp(
             )
         elif saved_prompts is None:
             settings.chat_prompts = _DEFAULT_MAP_PROMPTS
-        with patch("app.agents.amap_chat.AmapMcpService") as service:
+        # A replayed quota failure must not affect subsequent independent scenarios.
+        with (
+            patch.dict("app.core.circuit_breaker._breakers", amap=CircuitBreaker()),
+            patch("app.agents.amap_chat.AmapMcpService") as service,
+        ):
             service.return_value.connect.side_effect = _connect
             yield client
     finally:
@@ -338,11 +348,35 @@ class _MapsSandboxMockModel(BaseChatModel):
         user_text = self._user_text(messages)
         tool_results = self._tool_results(messages)
 
+        if (
+            messages
+            and isinstance(messages[-1], ToolMessage)
+            and messages[-1].name == "query_weather"
+        ):
+            facts = json.loads(messages[-1].text)["data"]
+            return AIMessage(content=f"{facts['city']}{facts['date']}白天{facts['day_weather']}。")
+
+        if "query_weather" in tool_names and "天气" in user_text:
+            city = "北京" if "北京" in user_text else ("上海" if "上海" in user_text else "杭州")
+            day = datetime.now(ZoneInfo(settings.EMAIL_SKILL_TIMEZONE)).date()
+            if "明天" in user_text:
+                day += timedelta(days=1)
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "query_weather",
+                        "args": {"city": city, "day": day.isoformat()},
+                        "id": f"call_{uuid4().hex[:8]}",
+                    }
+                ],
+            )
+
         if "load_amap_maps" in tool_names:
             if any(
                 kw in user_text
                 for kw in (
-                    "天气",
+                    "附近",
                     "开车",
                     "驾车",
                     "步行",
@@ -359,7 +393,14 @@ class _MapsSandboxMockModel(BaseChatModel):
                 return AIMessage(
                     content="",
                     tool_calls=[
-                        {"name": "load_amap_maps", "args": {}, "id": f"call_{uuid4().hex[:8]}"}
+                        {
+                            "name": "load_amap_maps",
+                            "args": {
+                                "query": user_text,
+                                "use_device_location": "附近" in user_text,
+                            },
+                            "id": f"call_{uuid4().hex[:8]}",
+                        }
                     ],
                 )
             return AIMessage(
@@ -667,7 +708,7 @@ async def run_maps_item(
                 "user_id": "1001",
                 "authenticated_user_id": "1001",
                 "thread_id": f"eval-map-{item.id}",
-                "model": model_name or str(settings.DEFAULT_MODEL or "eval-maps-mock"),
+                "model": model_name or settings.DEFAULT_MODEL or "eval-maps-mock",
             },
             metadata={"eval_item_id": item.id},
         )

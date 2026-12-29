@@ -1,4 +1,4 @@
-"""User-bound email delivery with Redis replay protection."""
+"""User-bound email delivery with PostgreSQL replay protection."""
 
 import logging
 

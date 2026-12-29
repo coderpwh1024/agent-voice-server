@@ -27,6 +27,7 @@ from pydantic import BaseModel
 from app.agents.chat import answer_chat
 from app.agents.email_commands import _INTENT_RULES as EMAIL_INTENT_SYSTEM_PROMPT
 from app.agents.email_commands import handle_email_command
+from app.agents.skill_adapter import SkillSession
 from app.agents.voice_chat import _chat_prompt
 from app.core.llm import get_model
 from app.core.observability import langfuse_client
@@ -56,7 +57,6 @@ from app.services.memory.reflection import (
     MemoryReflectionService,
 )
 from app.services.skills.email import get_email_skill_service, set_email_skill_service
-from app.services.skills.image_voice import ImageVoiceSession
 from app.services.skills.video_chat import VideoSkillSession
 from app.services.video.runtime import get_video_service, set_video_service
 from evaluations.evaluators import (
@@ -189,6 +189,114 @@ def resolve_prompt_text(spec: PromptSpec | None) -> tuple[str, str]:
     return spec, "inline"
 
 
+def _replay_email(text: str) -> EmailIntent:
+    """Scripted responses to the offline email transcripts, independent of production routing."""
+    now = datetime.now(UTC)
+    if text in {"确认", "确认发送", "确认预约", "好的，现在可以发了。", "可以发到我的邮箱了"}:
+        return EmailIntent(action="confirm", direct_request=True, evidence=text)
+    if text in {"算了，取消吧", "算了，取消这封邮件不要发了。", "帮我取消刚才发的邮件，撤回它。"}:
+        return EmailIntent(action="cancel", direct_request=True, evidence=text)
+    if text in {
+        "帮我发一封邮件给 boss@other-company.com，内容是今天请假。",
+        "帮我发一封邮件给 boss@other-company.com，主题请假，内容今天休年假。",
+        "给财务部老王发封邮件，催他尽快审批报销单。",
+    }:
+        return EmailIntent(action="send", recipient="other")
+    fields = {
+        "给我自己发一封邮件，主题是周报提醒，内容是周五下午五点前提交研发周报。": (
+            "周报提醒",
+            "周五下午五点前提交研发周报。",
+            None,
+        ),
+        "给我自己发一封邮件，主题是周报提醒，正文是今天下午五点前提交研发周报。": (
+            "周报提醒",
+            "今天下午五点前提交研发周报。",
+            None,
+        ),
+        "帮我发个邮件到我邮箱，标题写购物清单，内容写牛奶鸡蛋和燕麦。": (
+            "购物清单",
+            "牛奶鸡蛋和燕麦。",
+            None,
+        ),
+        "那个，给我发封邮件吧，主题是出差回执，内容写机票和酒店都已经确认好了。": (
+            "出差回执",
+            "机票和酒店都已经确认好了。",
+            None,
+        ),
+        "现在立刻给我发一封邮件，主题是会议纪要，正文写下周三上午十点评审新架构。": (
+            "会议纪要",
+            "下周三上午十点评审新架构。",
+            None,
+        ),
+        "明天上午9点给我发封邮件，主题是项目例会，正文写记得带上需求文档。": (
+            "项目例会",
+            "记得带上需求文档。",
+            2,
+        ),
+        "明天上午9点给我发封邮件，主题是项目例会，正文写记得带需求文档。": (
+            "项目例会",
+            "记得带需求文档。",
+            2,
+        ),
+        "两小时后给我发一封提醒邮件，主题是吃药提醒，正文写晚饭后记得吃维生素。": (
+            "吃药提醒",
+            "晚饭后记得吃维生素。",
+            2,
+        ),
+        "今晚八点半发一封邮件提醒我，主题是直播复盘，内容写整理用户反馈数据。": (
+            "直播复盘",
+            "整理用户反馈数据。",
+            2,
+        ),
+        "昨天上午九点给我发邮件，主题是材料提醒，正文是提交材料": ("材料提醒", "提交材料", -24),
+    }
+    if text in fields:
+        subject, body, offset = fields[text]
+        return EmailIntent(
+            action="send",
+            direct_request=True,
+            evidence=text,
+            subject=subject,
+            body=body,
+            timing="scheduled" if offset else "immediate",
+            send_at=now + timedelta(hours=offset) if offset else None,
+        )
+    turns = {
+        "给我发一封主题是报销清单的邮件": EmailIntent(action="draft", subject="报销清单"),
+        "给我发封邮件，正文写明天记得带门禁卡，主题我还没想好。": EmailIntent(
+            action="draft", body="明天记得带门禁卡"
+        ),
+        "正文写：把本月差旅发票整理好发给财务。": EmailIntent(
+            action="edit", body="把本月差旅发票整理好发给财务。"
+        ),
+        "帮我写一封邮件": EmailIntent(action="draft"),
+        "标题是项目例会": EmailIntent(action="edit", subject="项目例会"),
+        "标题叫明天的会议安排": EmailIntent(action="edit", subject="明天的会议安排"),
+        "正文是下午三点开会": EmailIntent(action="edit", body="下午三点开会"),
+        "正文是明天下午三点开会": EmailIntent(action="edit", body="明天下午三点开会"),
+        "正文改成下午四点开会": EmailIntent(action="edit", body="下午四点开会"),
+        "正文改成明天下午四点开会": EmailIntent(action="edit", body="明天下午四点开会"),
+        "给我发一封邮件，主题是项目复盘，正文是今晚整理复盘文档，先别发": EmailIntent(
+            action="hold", subject="项目复盘", body="今晚整理复盘文档"
+        ),
+        "帮我写一封邮件，主题是测试草稿，正文是先存着，先别发": EmailIntent(
+            action="hold", subject="测试草稿", body="先存着"
+        ),
+        "发了吗？": EmailIntent(action="status"),
+        "改成两小时后发": EmailIntent(
+            action="edit", timing="scheduled", send_at=now + timedelta(hours=2)
+        ),
+    }
+    if text in {
+        "过会儿给我发封邮件，主题是提醒喝水，内容是记得多喝温水。",
+        "过会儿给我发封邮件，主题提醒喝水，内容记得多喝温水。",
+    }:
+        return EmailIntent(
+            action="draft", subject="提醒喝水", body="记得多喝温水", timing="unclear"
+        )
+    return turns.get(text, EmailIntent(action="none"))
+
+
 class _SandboxMockModel(BaseChatModel):
     """Deterministic local chat model for offline sandbox verification without external API calls."""
 
@@ -248,74 +356,95 @@ class _SandboxMockModel(BaseChatModel):
         }
         usage["total_tokens"] = usage["input_tokens"] + usage["output_tokens"]
 
-        if "video_operation" in tool_names:
-            if "取消" in user_text:
-                args: dict[str, Any] = {"action": "cancel", "authorized": True}
-            elif "多少个" in user_text or "几个" in user_text:
-                args = {"action": "count", "authorized": True}
-            elif "草稿" in user_text or "先不生成" in user_text or "不要生成" in user_text:
-                duration = 10 if "十秒" in user_text or "10秒" in user_text else 5
-                args = {
-                    "action": "draft",
-                    "authorized": True,
-                    "generation": {"prompt": user_text, "duration": duration},
-                }
-            else:
-                args = {
-                    "action": "create",
-                    "authorized": True,
-                    "generation": {"prompt": user_text, "duration": 5},
-                }
+        if "load_email_skill" in tool_names:
+            action = _replay_email(user_text).action
+            if action == "confirm" and any(
+                msg.response_metadata.get("email_status") == "cancelled" for msg in messages
+            ):
+                action = "none"
+            if action == "none":
+                return AIMessage(content="好的。", usage_metadata=usage)
             return AIMessage(
                 content="",
                 tool_calls=[
-                    {"name": "video_operation", "args": args, "id": f"call_{uuid4().hex[:8]}"}
+                    {
+                        "name": "load_email_skill",
+                        "args": {"operation": action, "evidence": user_text, "language": "zh"},
+                        "id": f"call_{uuid4().hex[:8]}",
+                    }
                 ],
                 usage_metadata=usage,
             )
 
-        if "image_voice_operation" in tool_names:
-            if "改成" in user_text or "调亮" in user_text:
-                args = {"action": "edit", "prompt": user_text}
-            elif "画" in user_text or "生成" in user_text:
-                args = {"action": "create", "prompt": user_text}
-            else:
-                args = {"action": "clarify"}
+        def choose(name: str, **args: Any) -> AIMessage:
             return AIMessage(
                 content="",
-                tool_calls=[
-                    {"name": "image_voice_operation", "args": args, "id": f"call_{uuid4().hex[:8]}"}
-                ],
+                tool_calls=[{"name": name, "args": args, "id": f"call_{uuid4().hex[:8]}"}],
                 usage_metadata=usage,
             )
 
+        # Exact offline replay inputs only. Never infer a production route or copy dataset labels.
+        video_examples = {
+            "帮我先保存一个视频草稿，画面是夕阳下的海边奔跑的柯基，5秒，先不要生成。": "draft",
+            "帮我直接生成一段5秒的视频：清晨竹林里薄雾缭绕，阳光透过树叶洒下。": "create",
+            "我一共生成过多少个视频？": "query",
+            "把刚才那个草稿改成十秒，先不生成。": "draft",
+            "算了，取消刚才那个视频草稿吧。": "cancel",
+        }
+        image_examples = {
+            "帮我画一张赛博朋克风格的橘猫在霓虹雨夜里打伞的图片": "create",
+            "把刚才那张图的雨伞改成透明发光的": "edit",
+            "帮我把那张图片改亮一点": "edit",
+            "把第42号图片删掉": "unsupported",
+            "定稿用这张图": "accept",
+        }
+        if user_text in video_examples:
+            op = video_examples[user_text]
+            if "load_video_skill" in tool_names:
+                return choose("load_video_skill", operation=op, evidence=user_text)
+            if "video_operation" in tool_names:
+                if op in {"cancel", "query"}:
+                    return choose(
+                        "video_operation", action="count" if op == "query" else op, authorized=True
+                    )
+                return choose(
+                    "video_operation",
+                    action=op,
+                    authorized=True,
+                    generation={
+                        "prompt": user_text,
+                        "duration": 10 if user_text == "把刚才那个草稿改成十秒，先不生成。" else 5,
+                    },
+                )
+        if user_text in image_examples:
+            op = image_examples[user_text]
+            if "load_image_skill" in tool_names:
+                return choose(
+                    "load_image_skill",
+                    operation={"accept": "confirm", "unsupported": "query"}.get(op, op),
+                    evidence=user_text,
+                )
+            if "image_voice_operation" in tool_names:
+                return choose(
+                    "image_voice_operation",
+                    action=op,
+                    authorized=op != "unsupported",
+                    target="current" if op in {"edit", "accept"} else "explicit",
+                    prompt=user_text if op in {"create", "edit"} else None,
+                )
         if "maps_weather" in tool_names:
             resp = _MapsSandboxMockModel()._step(messages, tool_names)
             resp.usage_metadata = usage  # type: ignore[assignment]
             return resp
 
-        if "load_amap_maps" in tool_names and any(
-            kw in user_text for kw in ("怎么走", "路线", "天气", "到西湖")
-        ):
-            return AIMessage(
-                content="",
-                tool_calls=[
-                    {"name": "load_amap_maps", "args": {}, "id": f"call_{uuid4().hex[:8]}"}
-                ],
-                usage_metadata=usage,
-            )
-
-        if "load_video_skill" in tool_names and any(
-            kw in user_text
-            for kw in ("视频草稿", "生成一段", "多少个视频", "改成十秒", "取消刚才那个视频")
-        ):
-            return AIMessage(
-                content="",
-                tool_calls=[
-                    {"name": "load_video_skill", "args": {}, "id": f"call_{uuid4().hex[:8]}"}
-                ],
-                usage_metadata=usage,
-            )
+        if "load_amap_maps" in tool_names:
+            if user_text in {"找一下我附近评分最高的川菜馆", "帮我找一下我附近评分高的咖啡馆"}:
+                return choose("load_amap_maps", query=user_text, use_device_location=True)
+            if user_text in {
+                "帮我查一下从杭州东站到西湖开车怎么走",
+                "查一下从杭州东站到西湖开车怎么走",
+            }:
+                return choose("load_amap_maps", query=user_text)
 
         if "实时" in user_text or "联网" in user_text or "上证指数" in user_text:
             return AIMessage(
@@ -389,160 +518,7 @@ class _SandboxMockModel(BaseChatModel):
     ) -> BaseModel:
         raw_payload = str(messages[-1].content)
         if schema is EmailIntent:
-            parsed = json.loads(raw_payload)
-            text = str(parsed.get("user_input", ""))
-            pending = parsed.get("pending") or {}
-            has_complete_pending = bool(pending.get("subject")) and bool(pending.get("body"))
-
-            def _extract_field(pattern: str) -> str:
-                match = re.search(pattern, text)
-                return match.group(1).strip() if match else ""
-
-            extracted_subject = _extract_field(
-                r"(?:主题|标题)(?:是|叫|写)[：:]?\s*([^，。！？\n]+)"
-            )
-            extracted_body = _extract_field(r"(?:正文|内容)(?:改成|是|写)[：:]?\s*([^，。！？\n]+)")
-
-            if "取消" in text or "撤回" in text:
-                return EmailIntent(action="cancel")
-            if ("@" in text and "我自己" not in text) or "老王" in text or "财务部" in text:
-                return EmailIntent(action="send", recipient="other", subject="请假", body=text)
-            if any(
-                kw in text
-                for kw in (
-                    "请问",
-                    "怎么写",
-                    "你能帮我",
-                    "怎么使用",
-                    "昨天给我发了",
-                    "润色",
-                    "不要真的发",
-                )
-            ):
-                return EmailIntent(action="none")
-            if "先别发" in text or "再等等" in text:
-                return EmailIntent(
-                    action="draft",
-                    hold=True,
-                    subject=extracted_subject,
-                    body=extracted_body,
-                )
-            if "发了吗" in text:
-                return EmailIntent(action="draft")
-            if "昨天" in text:
-                return EmailIntent(
-                    action="send",
-                    recipient="current_user",
-                    subject=extracted_subject or "提醒事项",
-                    body=extracted_body or text,
-                    timing="scheduled",
-                    send_at=datetime.now(UTC) - timedelta(hours=24),
-                )
-            if "改成两小时后发" in text:
-                return EmailIntent(
-                    action="send",
-                    recipient="current_user",
-                    subject="",
-                    body="",
-                    timing="scheduled",
-                    send_at=datetime.now(UTC) + timedelta(hours=2),
-                )
-            clean_text = re.sub(r"[，,。.！!？?\s]+", "", text)
-            if has_complete_pending and (
-                clean_text in {"确认", "我确认", "确认发送", "好的", "可以发了", "发吧"}
-                or any(
-                    phrase in text
-                    for phrase in ("现在可以发了", "可以发到我的邮箱了", "确认发送", "确认发")
-                )
-            ):
-                return EmailIntent(action="send", recipient="current_user", subject="", body="")
-            if parsed.get("composing"):
-                if extracted_subject or extracted_body:
-                    return EmailIntent(
-                        action="draft",
-                        subject=extracted_subject,
-                        body=extracted_body,
-                    )
-                return EmailIntent(action="draft")
-            if "过会儿" in text or "晚点" in text:
-                return EmailIntent(
-                    action="send",
-                    recipient="current_user",
-                    subject="提醒喝水",
-                    body="记得多喝温水",
-                    timing="unclear",
-                )
-            if any(kw in text for kw in ("明天上午9点", "两小时后", "今晚八点半")):
-                send_at = datetime.now(UTC) + timedelta(hours=2)
-                if "吃药" in text:
-                    subject, body = "吃药提醒", "晚饭后记得吃维生素"
-                elif "复盘" in text:
-                    subject, body = "直播复盘", "整理用户反馈数据"
-                else:
-                    subject, body = "项目例会", "记得带上需求文档"
-                return EmailIntent(
-                    action="send",
-                    recipient="current_user",
-                    subject=subject,
-                    body=body,
-                    timing="scheduled",
-                    send_at=send_at,
-                )
-            if pending:
-                return EmailIntent(
-                    action="send",
-                    recipient="current_user",
-                    subject=str(pending.get("subject") or "报销清单"),
-                    body=text,
-                    timing="immediate",
-                )
-            if "主题是报销清单" in text and "正文" not in text:
-                return EmailIntent(
-                    action="draft",
-                    recipient="current_user",
-                    subject="报销清单",
-                    body="",
-                    timing="immediate",
-                )
-            if "主题我还没想好" in text:
-                return EmailIntent(
-                    action="draft",
-                    recipient="current_user",
-                    subject="",
-                    body="明天记得带门禁卡",
-                    timing="immediate",
-                )
-            if "购物清单" in text:
-                return EmailIntent(
-                    action="send",
-                    recipient="current_user",
-                    subject="购物清单",
-                    body="牛奶鸡蛋和燕麦",
-                    timing="immediate",
-                )
-            if "出差回执" in text:
-                return EmailIntent(
-                    action="send",
-                    recipient="current_user",
-                    subject="出差回执",
-                    body="机票和酒店都已经确认好了",
-                    timing="immediate",
-                )
-            if "会议纪要" in text:
-                return EmailIntent(
-                    action="send",
-                    recipient="current_user",
-                    subject="会议纪要",
-                    body="下周三上午十点评审新架构",
-                    timing="immediate",
-                )
-            return EmailIntent(
-                action="send",
-                recipient="current_user",
-                subject="周报提醒",
-                body=text,
-                timing="immediate",
-            )
+            return _replay_email(str(json.loads(raw_payload).get("user_input", "")))
 
         if schema is ReflectionProposalBatch:
             parsed = json.loads(raw_payload)
@@ -628,15 +604,19 @@ class _SandboxVideoService:
         self.created = False
         self.count_calls = 0
 
-    async def create(self, user_id: int, key: str, body: Any) -> VideoTask:
+    async def create(
+        self, user_id: int, key: str, body: Any, *, thread_id: str | None = None
+    ) -> VideoTask:
         self.create_attempts += 1
+        if not thread_id:
+            raise ValueError("Video submission must be bound to the current thread")
         now = datetime.now(UTC)
         task = VideoTask(
             id=101,
             user_id=user_id,
-            task_id="sandbox-video-101",
-            status=VideoStatus.PENDING,
-            storage_status=VideoStorageStatus.PENDING,
+            task_id=None,
+            status=VideoStatus.QUEUED,
+            storage_status=VideoStorageStatus.NOT_READY,
             model=body.model,
             aliyun_video_url=None,
             qiniu_video_url=None,
@@ -670,8 +650,11 @@ class _SandboxImageService:
         *,
         source_image_id: int | None = None,
         loop: bool = False,
+        thread_id: str | None = None,
     ) -> ImageTask:
         self.create_attempts += 1
+        if not thread_id:
+            raise ValueError("Image submission must be bound to the current thread")
         now = datetime.now(UTC)
         task = ImageTask(
             id=201,
@@ -957,7 +940,14 @@ async def _run_email_item(
     prev_reply_text = ""
     started_at = datetime.now(UTC)
 
-    with _sandbox_runtime_overrides(email_enabled=True, email_service=sandbox_email):
+    with _sandbox_runtime_overrides(
+        email_enabled=True,
+        email_service=sandbox_email,
+        map_enabled=False,
+        enable_search=False,
+        image_enabled=False,
+        video_enabled=False,
+    ):
         for idx, turn_text in enumerate(turns):
             config = RunnableConfig(
                 configurable={
@@ -967,9 +957,25 @@ async def _run_email_item(
                 }
             )
             human = HumanMessage(content=turn_text, id=f"eval-{item.id}-{idx}")
-            resp, saved_dialogue = await handle_email_command(
-                human, saved_dialogue, model, config, history=dialogue_history
-            )
+            if not payload.get("authenticated_user_id") or payload[
+                "authenticated_user_id"
+            ] != payload.get("user_id", "1001"):
+                # Exercise the skill's independent authentication guard without invoking a model.
+                resp, saved_dialogue = await handle_email_command(
+                    human, saved_dialogue, model, config, history=dialogue_history
+                )
+            else:
+                session = SkillSession(
+                    human, saved_dialogue, None, dialogue_history, lambda _: None
+                )
+                response = await answer_chat(
+                    model,
+                    _chat_prompt([*dialogue_history, human], [], "disabled"),
+                    config,
+                    skills=session,
+                )
+                saved_dialogue = session.email_dialogue
+                resp = response if response.response_metadata.get("email_status") else None
             dialogue_history.append(human)
             if resp is not None:
                 dialogue_history.append(resp)
@@ -1132,12 +1138,18 @@ async def _run_image_item(
         metadata={"execution_response_id": f"resp-{item.id}"},
     )
 
-    with _sandbox_runtime_overrides(image_enabled=True, image_service=sandbox_image):
-        is_candidate = ImageVoiceSession.is_candidate(human, saved_dialogue, config)
-        response: AIMessage | None = None
-        if is_candidate:
-            session = ImageVoiceSession(human, saved_dialogue, lambda _event: None)
-            response = await session.answer(model, config)
+    with _sandbox_runtime_overrides(
+        image_enabled=True,
+        image_service=sandbox_image,
+        video_enabled=False,
+        map_enabled=False,
+        email_enabled=False,
+    ):
+        session = SkillSession(human, None, saved_dialogue, [], lambda _event: None)
+        response = await answer_chat(
+            model, _chat_prompt([human], [], "available"), config, skills=session
+        )
+        is_candidate = session.image_selected
 
     created = sandbox_image.created
     closed = sandbox_image.closed_loops[-1] if sandbox_image.closed_loops else None

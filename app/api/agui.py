@@ -9,6 +9,7 @@ tracing.
 
 import logging
 from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from typing import Any
 from uuid import uuid4
 
@@ -32,7 +33,7 @@ from app.schemas.location import DeviceLocation
 from app.services.agent_runner import thread_guard
 from app.services.auth import authorize_thread, bind_user
 from app.services.chat import RESERVED_CONFIGURABLE_KEYS
-from app.services.location import device_location_events, needs_device_location
+from app.services.location import device_location_events
 from app.services.messages import ensure_model_available
 
 logger = logging.getLogger(__name__)
@@ -89,8 +90,9 @@ async def _event_stream(
     location: DeviceLocation | None = None,
 ) -> AsyncGenerator[str, None]:
     events = _scoped_event_stream(agent_id, graph, input_data, config, encoder, repo)
-    async for event in device_location_events(events, location):
-        yield event
+    async with aclosing(device_location_events(events, location)) as scoped:
+        async for event in scoped:
+            yield event
 
 
 async def _scoped_event_stream(
@@ -128,19 +130,19 @@ async def agui_run(
 
     props = dict(input_data.forwarded_props or {})
     location = None
-    if props.get("device_location") is not None:
+    supplied = props.pop("device_location", None)
+    if supplied is not None:
         try:
-            location = DeviceLocation.model_validate(props.pop("device_location"))
+            location = DeviceLocation.model_validate(supplied)
         except ValidationError:
             raise HTTPException(422, "Invalid device location") from None
-    latest_message = input_data.messages[-1] if input_data.messages else None
-    latest_content = getattr(latest_message, "content", None)
-    if (
-        not isinstance(latest_content, str)
-        or not needs_device_location(latest_content)
-        or (location is not None and not location.is_fresh())
-    ):
-        location = None
+        if (
+            not input_data.messages
+            or input_data.messages[-1].role != "user"
+            or props.get("command")
+            or not location.is_fresh()
+        ):
+            location = None
     configurable = props.get("configurable") or {}
     if not isinstance(configurable, dict):
         raise HTTPException(422, "configurable must be an object")

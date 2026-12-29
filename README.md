@@ -13,7 +13,7 @@ cd agent-voice-server
 
 项目原名为 `agent-service-toolkit`。Nacos 主配置的默认 Data ID 为 `agent-voice.yaml`，兼容旧 Data ID `agent-service-toolkit.yaml`。服务注册名、缓存目录和 PostgreSQL application name 沿用原值，登录令牌继续使用原签发者与受众。Compose 显式保留原项目名 `agent-service-toolkit`，继续使用现有 PostgreSQL、Redis 数据卷；已有 `-p` 或 `COMPOSE_PROJECT_NAME` 配置仍优先。新生成的部署包与安装目录示例使用 `agent-voice-server`，systemd 单元名和服务账号沿用原值；已有 Linux 部署升级前需按实际安装路径调整单元文件。
 
-项目只运行一个主 Agent，内部实现为 `voice_chat`，对外标识为 `voice-chat`。它负责日常对话、用户长期记忆、邮件 Skill、视频 Skill、语音图像生成与编辑，以及按需加载的高德地图 MCP 查询；研究、RAG、Supervisor、GitHub MCP 及 `chatbot` 的独立实现和注册均已移除。旧 `chatbot` 请求值只在 API 边界解析到主 Agent，已有 App 无需修改 URL 或参数。
+项目只运行一个主 Agent，内部实现为 `voice_chat`，对外标识为 `voice-chat`。它负责日常对话、用户长期记忆、邮件 Skill、视频 Skill、图像生成与编辑，以及按需加载的高德地图 MCP 查询；研究、RAG、Supervisor、GitHub MCP 及 `chatbot` 的独立实现和注册均已移除。旧 `chatbot` 请求值只在 API 边界解析到主 Agent，已有 App 无需修改 URL 或参数。
 
 所有客户端（Flutter 实时语音、HTTP、AG-UI 与 Streamlit）统一使用后端云端五层分层记忆 Store（PostgreSQL `layered_memory` 命名空间）。五层的存储、召回、后台提炼与管理边界见[会话与长期记忆](docs/ai-voice-architecture/05-memory.md)。
 
@@ -23,7 +23,7 @@ Agent 回归评测使用固定的业务场景清单，覆盖记忆、邮件、�
 uv run --frozen python scripts/evaluate_agent.py
 ```
 
-该命令运行 mock/fake 模型下的契约门禁，阻断网络连接并输出分类 JSON 报告；真实模型质量需另行测量。执行和基线比较见 [Agent 评测工作流](docs/agent-evaluation.md)，国内外调研与后续方案见 [Agent 评测分析](docs/research/2026-11-16-agent-evaluation.md)。
+该命令使用模拟模型执行[回归清单](evaluations/agent_contracts.json)，阻断网络连接并输出分类 JSON 报告。清单覆盖条件天气邮件、改稿确认、多语言、语音续说与并行查询。真实模型的意图识别质量需通过[语义计划评测](docs/semantic-plan-evaluation.md)单独测量。
 
 ## 请求与语音链路
 
@@ -38,7 +38,10 @@ flowchart TD
     Main --> CloudMemory[云端五层分层 Store]
     Main --> Search[百炼内置联网搜索]
     Main --> Email[当前用户邮件 Skill]
-    Main --> Video[视频 Skill / 视频服务]
+    Main --> Video[视频与图像 Skill]
+    Video --> Jobs[PostgreSQL 异步任务]
+    Jobs --> Notify[核对用户与线程后推送结果]
+    Notify --> WS
     Main --> Maps[高德官方地图 MCP]
     Main --> Text[根回答流式事件]
     Text --> HTTP
@@ -49,22 +52,54 @@ flowchart TD
 
 文字与语音共用身份绑定、线程授权、模型选择和 LangGraph 检查点。语音直接调用共享 Agent 事件层，不需要再请求 HTTP SSE。
 
-持续语音会在提交聊天之前检查短片段、声学证据和疑似播报回声；可疑转写先交给 App 编辑确认，不自动运行助手或写入记忆。参数、事件与兼容范围见[语音输入确认与噪音处理](docs/voice-input-filter.md)。
+持续语音会在提交聊天之前检查短片段、声学证据和疑似播报回声；可疑转写先交给 App 编辑确认，不自动运行助手或写入记忆。参数、事件与兼容范围见[语音输入确认与噪音处理](docs/ai-voice-architecture/02-realtime-voice.md)。
 
 一轮有效输入按以下顺序处理：
 
 1. 校验用户身份与线程归属，恢复历史和待处理业务状态。
-2. 优先处理可直接完成的邮件与图像请求。
-3. 召回当前用户的长期事实，将其作为不可信参考传给主模型。
-4. 主模型直接回答，按需使用百炼内置联网搜索，或加载视频 Skill / 高德地图 MCP 后执行受控操作或查询。
-5. 根回答流式发送到 UI；实时语音同时断句、合成 PCM 并下发播放。
-6. 普通聊天回复后调度后台云端分层提炼，独立于回答流程。
+2. 召回当前用户的长期事实，将其作为不可信参考传给主模型。
+3. 主模型根据本轮原话、待处理草稿与近期对话选择工具。服务端校验操作、授权依据、任务依赖和参数。
+4. 独立查询可并行执行。依赖查询结果的操作等待事实返回，再进入原有的草稿和确认流程。
+5. 根回答流式发送到 UI，实时语音同时断句、合成 PCM 并下发播放。
+6. 普通聊天回复后调度后台云端分层提炼。已持久化的待处理记录可在[重启后恢复](docs/memory-reflection-recovery.md)。
 
-视频生成、SMTP 接受、TTS 合成与手机播放分别确认。取消语音不会撤回已提交的邮件或视频任务。
+## 一句话交代多件事
+
+文字、AG-UI 和语音共用[任务计划](app/agents/intent_plan.py)。主模型按语义选择工具，用结构化字段表达操作、条件和依赖。程序只校验字段、归属、授权和业务规则。历史、记忆、工具结果都不能授权发送、取消或生成。一个请求需要多种能力时，每项查询只收到自己的参数。
+
+| 体验用例 | 预期结果 |
+| --- | --- |
+| Email me tomorrow’s forecast for Shanghai. | 查指定城市和日期，预览邮件，确认前不提交 |
+| 明日の上海の天気を調べて、雨なら傘を持つようにメールを下書きしてください。 | 核对预报，只有确定有雨才起草。没有足够信息时说明原因 |
+| 查明天杭州天气，顺便看看图片和视频进度 | 只查这两类任务，单项失败不影响其他查询 |
+| Don’t send it yet. Make it shorter. | 修改已有草稿，等待新的确认 |
+
+天气查询按邮件配置时区解释相对日期。条件检查支持所选日期有雨或无雨，其他条件需澄清。单日预报直接调用高德，城市、日期或降雨证据不明确时不执行依赖操作。主模型选择了复合任务后，只传给后续技能明确依赖的结果。预约查询、取消未发送预约、撤销草稿和新建预约分别处理。
+
+多语言场景的测试和评分见[语义计划评测](docs/semantic-plan-evaluation.md)。语音会话参数仍为 `zh`、`en` 和 `auto`，具体可转写、可播报的语言取决于语音服务和所选音色。
+
+### 任务执行规则
+
+| 请求示例 | 服务行为 |
+| --- | --- |
+| 查明天上海天气，顺便看看视频做好没 | 主 Agent 同轮最多并行执行三个只读调用。某项失败时保留其他查询结果 |
+| 查完天气，给我写封带伞提醒邮件 | 将查到的事实用于草稿，待确认后才发送。前置查询失败时不提交依赖它的操作 |
+| 发邮件、画海报、做视频 | 每轮最多执行一项写操作。多个写操作需说明顺序或逐项确认 |
+| 刚才让你办的事做好了吗 | 登录用户可查已启用技能的近期图片、视频和待发预约邮件。图片含编辑版本，视频区分生成与转存 |
+| 取消刚才预约的那封邮件 | 只接受本人明确的独立指令。多封预约未指明目标时先询问编号，已领取的邮件不能撤回 |
+
+工具名或调用格式错误每轮最多修正一次。超出业务范围、缺少授权、提交结果不明时不自动改参数或重试写入。对话、HTTP 和 AG-UI 复用同一套技能校验。图像入口详见[图像对话说明](docs/image-voice.md)。
+
+## 后台任务与升级注意事项
+
+- 创建或编辑视频时，服务完成校验和 PostgreSQL 预订后即可返回记录编号和新增的 `QUEUED` 状态。客户端须把它视为排队中。供应商接收前还会经过 `SUBMITTING`，提交结果不明时保留 `SUBMISSION_UNKNOWN`，不会自动重提。视频生成成功且转存为 `STORED` 后才报告可用。活跃任务前两分钟约每 8 秒检查一次，随后退到 30 秒、5 分钟。
+- 上线前先让客户端兼容 `QUEUED`，避免仍在读取旧状态枚举的实例与新版同时处理视频。启动会按需扩展视频状态约束，增加租约版本和媒体来源线程字段。已有无来源线程的媒体记录仍可查询。
+- **已有邮件服务升级前必须先处理旧队列。** 新版将预约、限额和防重记录写入 PostgreSQL。启用邮件技能时若 Redis 仍有旧预约，启动会中止。请先按[邮件升级和回滚步骤](docs/email-scheduling.md)排空旧队列并等待防重窗口结束。邮箱验证码仍使用 Redis。
+- 启用实时语音和媒体服务时，每个进程使用一个独立 PostgreSQL 会话监听 `voice_media_ready`。该连接需要支持会话级 `LISTEN`。通知只携带类型和编号，接收端回查已保存的结果，仅推送给同一用户和线程的活动连接。空闲时播报，忙碌时只更新卡片。连接中断时可通过任务查询恢复状态。详见[语音插话与后台通知](docs/ai-voice-architecture/02-realtime-voice.md)。
 
 ## FastAPI 结构
 
-参考 `aigc-platform` 的分层职责，结合当前 psycopg、LangGraph 和实时语音实现组织代码，没有引入 ORM、改表或增加 `/api/v1` 等接口前缀。
+参考 `aigc-platform` 的分层职责，结合当前 psycopg、LangGraph 和实时语音实现组织代码，没有引入 ORM 或增加 `/api/v1` 等接口前缀。
 
 ```text
 app/
@@ -94,9 +129,9 @@ streamlit_app.py         开发聊天界面
 | `app/models/` | 持久化记录及 `sql/` 中的 PostgreSQL 数据库定义 |
 | `app/schemas/` | Pydantic 请求、响应、语音事件与业务数据契约 |
 | `app/agents/voice_chat.py` | 唯一主 Agent；历史、记忆与业务分流 |
-| `app/agents/chat.py`、`app/agents/amap_chat.py` | 主模型调用、提示词上下文与视频 / 地图技能加载 |
+| `app/agents/chat.py`、`app/agents/amap_chat.py` | 主模型调用、只读查询与按需加载技能 |
 | `app/services/amap_mcp.py` | 高德官方 MCP 的鉴权、连接与资源释放 |
-| `app/services/skills/` | 邮件、视频与语音图像 Skill 的受控执行 |
+| `app/services/skills/` | 邮件、视频与图像 Skill 的受控执行 |
 | `app/api/voice_connection.py`、`app/services/voice/` | WebSocket 会话、ASR/TTS 供应商、断句与播放协调 |
 | `app/services/memory/`、`app/core/database.py` | 云端五层长期记忆、后台提炼、档案回查、PostgreSQL 检查点与 Store |
 | `app/services/video/` | 视频生成、编辑、异步状态同步与七牛归档 |
@@ -143,8 +178,7 @@ streamlit_app.py         开发聊天界面
 - 恢复查询：`GET /executions?thread_id=...` 或 `GET /{agent_id}/executions?thread_id=...`，
   返回本线程最近 100 个执行快照，经过 bearer 认证和原有线程归属检查。
 
-快照使用既有 PostgreSQL LangGraph Store，按用户和线程隔离；没有新增第一方业务表或
-改变既有表结构。执行展示状态独立于模型上下文、音频播放以及视频生成状态。
+快照使用既有 PostgreSQL LangGraph Store，按用户和线程隔离。执行展示状态独立于模型上下文、音频播放以及视频生成状态。
 恢复查询不重放音频、不重新发送邮件、不重新生成视频，也不会自动续跑中断的模型请求。
 超过五分钟未更新的运行快照显示“结果待核实”，不能据此推断外部操作失败。
 
@@ -189,9 +223,11 @@ uv run python -m app
 uv run streamlit run streamlit_app.py
 ```
 
-运行时聊天模板与邮件 / 视频 Skill 由 Nacos 加载。密钥放在配置中心或忽略的环境覆盖文件中，不提交到仓库。
+运行时聊天模板与邮件、视频、图像 Skill 由 Nacos 加载。部署时同步发布仓库中的[邮件 1.5.0](skills/send-current-user-email/SKILL.md)、[视频 1.5.3](skills/manage-user-videos/SKILL.md) 和[图像 1.0.6](skills/manage-user-images/SKILL.md)，固定版本的部署需同时更新对应版本配置。密钥放在配置中心或忽略的环境覆盖文件中，不提交到仓库。
 
 百炼直连聊天模型以 Nacos `agent-voice.yaml` 的 `models.dashscope.default_model` 和可选的 `models.dashscope.models` 为准。未启用 Nacos 时可通过 `DEFAULT_MODEL` / `DASHSCOPE_MODELS` 配置。
+
+对话模型单阶段超时默认 40 秒，可用 `CHAT_MODEL_TIMEOUT_SECONDS` 或 Nacos `models.chat.timeout_seconds` 设置。直连百炼时可用 `DASHSCOPE_FALLBACK_MODEL` 或 `models.dashscope.fallback_model` 指定已配置的备用聊天模型，默认关闭。网关接管的用途仍按网关策略切换。配置备选后，遇到 429、502、503、504、连接超时或读取首字节前超时，可切换一次。收到流式数据后不重放。配置备选的聊天和语音客户端将单次读取超时设为阶段预算的三分之一，连续两段输出之间的停顿同样受此限制。
 
 [LiteLLM 模型网关](docs/litellm-gateway-operations.md)默认关闭。启用 Nacos 后，后端会单独订阅同一分组的 `agent-voice-gateway.yaml`，支持按用途配置公开型号、网关别名、独立虚拟密钥和备用部署。已接管的用途遇到错误不会自动绕过网关。未接管的用途沿用直连。评测命令加 `--load-nacos` 时只读取启动快照。部署、灰度验证与回滚见[运维附录](docs/litellm-gateway-operations.md)。
 
@@ -283,17 +319,18 @@ mcp:
 `AMAP_MCP_API_KEY`）。将 `XXXXXXX` 替换为高德开放平台申请的 Key，使用 `nacos-cli config-set`
 发布完整配置并重启服务加载。占位值会让地图查询返回密钥未配置提示，应用仍可正常启动。
 
-实际工具在运行时发现，仅允许天气、
+单日城市预报直接调用只读天气接口。复杂地图问题在运行时发现工具，仅允许天气、
 地点、地理编码、距离和路线等只读查询。地图结果作为外部不可信数据处理，调用失败时向用户
 返回明确提示。文字、SSE、AG-UI 和语音继续通过已有主 Agent 链路使用地图工具。
-每轮最多执行四次地图工具调用。若后续一批调用超出剩余次数，服务根据已取得的结果收尾，
-并提示本轮有哪些内容未查到。
+每轮最多执行四次地图工具调用，同批最多并行三项。时间和次数允许时，临时读错误可短暂退避后重试一次。查询部分失败时仍汇总已获得的结果。
+
+高德、图片生成、视频和 SMTP 分别记录进程内的连续故障。默认连续三次临时故障后暂停调用 60 秒，随后放行一次恢复探测。高德日额度耗尽时暂停到北京时间次日零点。启用百炼联网搜索时可用搜索核实指定城市天气和公开景点介绍，并告知用户来源变化。精确路线、位置或坐标不可用时明确说明。
 
 服务用 INFO 记录 MCP 连接、工具发现和查询结果状态，用 ERROR 记录 HTTP 状态、供应商错误码
 和超时。设置 `LOG_LEVEL=INFO` 可查看成功连接和查询记录。日志只包含诊断字段，查询参数、
 坐标、供应商原始响应和 Key 均不进入服务日志。
 
-手机 App 对“我现在在哪”“我附近有什么”等当前地点请求按需申请前台定位权限，并在本轮 `input.text.device_location` 中传递经纬度、精度和 UTC 采集时间。语音转写得到这类请求后，服务端发出 `location.request`（含 `request_id`、`input_id`），App 以 `location.result` 回复 `ok`、`denied` 或 `unavailable`；`ok` 时附同格式的 `device_location`。坐标只在当前 Agent 运行中使用，不写入聊天消息、检查点或语音记录。坐标须为五分钟内采集；拒绝权限、定位失败或等待超时会继续处理原问题，并请用户提供地点。指定地名的查询不需要手机定位。
+手机 App 可在本轮 `input.text.device_location` 中传递经纬度、精度和 UTC 采集时间。仅在地图查询明确需要当前位置时，服务端才向地图工具提供本轮有效坐标。如果缺少坐标且允许按需定位，服务端发出 `location.request`（含 `request_id`、`input_id`），App 以 `location.result` 回复 `ok`、`denied` 或 `unavailable`；`ok` 时附同格式的 `device_location`。坐标只在当前 Agent 运行中使用，不写入聊天消息、检查点或语音记录。坐标须为五分钟内采集；拒绝权限、定位失败或等待超时会继续处理原问题，并请用户提供地点。指定地名的查询不需要手机定位。
 App 首次启动时请求前台定位权限，并在前台更新位置。支持该能力的后端在
 `session.ready` 中返回 `location_updates: true`，App 随后通过 `location.update`
 传递 `status` 和可选的 `device_location`；旧后端仍使用原有逐轮定位协议。

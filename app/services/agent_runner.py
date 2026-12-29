@@ -4,7 +4,7 @@ import inspect
 import logging
 from collections import OrderedDict
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any
@@ -157,14 +157,19 @@ async def graph_events(
     *,
     stream_tokens: bool = True,
     user_message: str = "",
+    inherit_location: bool = False,
 ) -> AsyncIterator[AgentEvent]:
     arguments = dict(kwargs)
     location = arguments.pop("_device_location", None)
+    if inherit_location and location is not None:
+        raise ValueError("Conflicting device location sources")
     events = _graph_events(
         agent, arguments, run_id, stream_tokens=stream_tokens, user_message=user_message
     )
-    async for event in device_location_events(events, location):
-        yield event
+    stream = events if inherit_location else device_location_events(events, location)
+    async with aclosing(stream):
+        async for event in stream:
+            yield event
 
 
 async def _graph_events(
@@ -191,7 +196,12 @@ async def _graph_events(
             if not stream_tokens:
                 continue
             msg, metadata = event
-            if "skip_stream" in metadata.get("tags", []) or not isinstance(msg, AIMessageChunk):
+            if (
+                "skip_stream" in metadata.get("tags", [])
+                or not isinstance(msg, AIMessageChunk)
+                or msg.tool_call_chunks
+                or msg.tool_calls
+            ):
                 continue
             content = remove_tool_calls(msg.content)
             if content:

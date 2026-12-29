@@ -327,6 +327,16 @@ def test_settings_with_dashscope_key_requires_configured_model():
             Settings(_env_file=None)
 
 
+def test_unlisted_fallback_does_not_extend_dashscope_catalog(mock_env):
+    with pytest.raises(ValueError, match="DASHSCOPE_FALLBACK_MODEL"):
+        Settings(
+            _env_file=None,
+            DASHSCOPE_API_KEY="test_key",
+            DEFAULT_MODEL="configured",
+            DASHSCOPE_FALLBACK_MODEL="unlisted",
+        )
+
+
 def test_settings_with_dashscope_key():
     with patch.dict(
         os.environ,

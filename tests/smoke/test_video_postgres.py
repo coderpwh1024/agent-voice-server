@@ -15,6 +15,7 @@ from psycopg.sql import SQL, Identifier
 from psycopg.types.json import Jsonb
 
 from app.core.database import get_postgres_connection_string
+from app.repositories.media import completed_media, media_statuses
 from app.repositories.video import VideoRepository
 from app.schemas.video import (
     ProviderResult,
@@ -27,6 +28,60 @@ from app.schemas.video import (
 )
 from app.services.video.providers import VideoStorageError
 from app.services.video.service import VideoService
+
+
+@pytest.mark.docker
+@pytest.mark.asyncio
+async def test_video_queue_claim_is_durable_and_expiry_never_reposts(monkeypatch):
+    schema = "video_smoke_" + uuid4().hex
+    conninfo = get_postgres_connection_string()
+    async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as conn:
+        await conn.execute(SQL("CREATE SCHEMA {}").format(Identifier(schema)))
+    repo = VideoRepository(make_conninfo(conninfo, options=f"-csearch_path={schema}"))
+    try:
+        await repo.open()
+        provider = AsyncMock()
+        service = VideoService(repo, provider, AsyncMock(), 0)
+        signal = AsyncMock()
+        monkeypatch.setattr("app.services.task_events.signal_completion", signal)
+        body = VideoCreate(prompt="山水")
+        queued = await service.create(12, "queue", body, thread_id="source")
+        assert queued.status == "QUEUED" and queued.task_id is None
+        assert queued == await service.query(queued.id, 12)
+        assert (await service.create(12, "queue", body, thread_id="other")).id == queued.id
+        assert await media_statuses(repo.pool, "video", 13, None) == []
+        assert await media_statuses(repo.pool, "video", 12, queued.id) == [
+            {"id": queued.id, "status": "QUEUED", "storage_status": "NOT_READY"}
+        ]
+        (stale,) = await repo.due()
+        assert stale.thread_id == "source"
+        stale.status = VideoStatus.SUBMITTING
+        claim = await repo.save(stale, 0)
+        assert claim.lease_version == stale.lease_version + 1
+        assert (claim.next_poll_time - claim.update_time).total_seconds() == 120
+        assert await repo.due() == []
+        assert (await service.query(queued.id, 12)).status == "SUBMITTING"
+        signal.assert_not_awaited()
+        async with repo.pool.connection() as conn:
+            await conn.execute(
+                """UPDATE video_generation_tasks SET next_poll_time = CURRENT_TIMESTAMP,
+                update_by = 0, update_time = CURRENT_TIMESTAMP WHERE id = %s AND is_delete = 0""",
+                (queued.id,),
+            )
+        await asyncio.gather(service.sync_once(), service.sync_once())
+        signal.assert_awaited_once_with(repo.pool, "video", queued.id)
+        row = await completed_media(repo.pool, "video", queued.id)
+        assert row and row["status"] == "SUBMISSION_UNKNOWN" and row["thread_id"] == "source"
+        assert row["user_id"] == 12
+        assert await repo.due() == []
+        with pytest.raises(LookupError):
+            await repo.save(claim, 0)
+        provider.create.assert_not_awaited()
+        provider.query.assert_not_awaited()
+    finally:
+        await repo.close()
+        async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as conn:
+            await conn.execute(SQL("DROP SCHEMA {} CASCADE").format(Identifier(schema)))
 
 
 @pytest.mark.docker
@@ -248,6 +303,12 @@ async def test_video_completion_persists_assets_and_recovers_missing_cover():
         )
         created = await service.create(12, "cover-smoke", body)
         assert created.title == "海边日落"
+        assert created.status == "QUEUED"
+        provider.create.assert_not_awaited()
+        await asyncio.gather(service.sync_once(), service.sync_once())
+        submitted = await repo.get(created.id, 12)
+        assert submitted is not None and submitted.status == "PENDING"
+        assert (submitted.next_poll_time - submitted.update_time).total_seconds() == 8
         await service.query(created.id, 12)
         failed = await repo.get(created.id, 12)
         assert failed is not None and failed.error_code == "COVER_ARCHIVE_FAILED"
@@ -433,8 +494,18 @@ async def test_video_metadata_upgrade_preserves_legacy_rows_and_is_repeatable():
         legacy, _ = await repo.reserve(12, "legacy-key", "a" * 64, body)
         async with repo.pool.connection() as conn:
             await conn.execute(
+                """UPDATE video_generation_tasks SET status = 'SUBMITTING',
+                update_by = 12, update_time = CURRENT_TIMESTAMP WHERE id = %s AND is_delete = 0""",
+                (legacy.id,),
+            )
+            await conn.execute(
                 """ALTER TABLE video_generation_tasks DROP COLUMN title, DROP COLUMN cover_url,
-                DROP COLUMN qiniu_cover_object_key"""
+                DROP COLUMN qiniu_cover_object_key, DROP COLUMN thread_id, DROP COLUMN lease_version,
+                DROP CONSTRAINT ck_video_generation_tasks_status,
+                ADD CONSTRAINT ck_video_generation_tasks_status CHECK (status IN (
+                    'SUBMITTING', 'SUBMISSION_UNKNOWN', 'PENDING', 'RUNNING',
+                    'SUCCEEDED', 'FAILED', 'CANCELED', 'UNKNOWN'
+                ))"""
             )
             await conn.execute(
                 """UPDATE video_generation_tasks SET request_payload = %s,
@@ -447,6 +518,8 @@ async def test_video_metadata_upgrade_preserves_legacy_rows_and_is_repeatable():
             await repo.open()
             reloaded = await repo.get(legacy.id, 12)
             assert reloaded is not None
+            assert reloaded.status == "SUBMITTING" and reloaded.thread_id is None
+            assert reloaded.lease_version == 0
             assert reloaded.title is None and reloaded.cover_url is None
             assert reloaded.qiniu_cover_object_key is None
             assert reloaded.request_hash == legacy.request_hash

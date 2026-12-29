@@ -467,3 +467,49 @@ async def test_uploaded_references_preserve_order_and_user_ownership(repo: Image
         assert claim.source_urls == [str(second.url), str(first.url)]
     finally:
         await files.close()
+
+
+async def test_terminal_image_signals_across_connections_without_leaking_prompts(
+    repo: ImageRepository,
+):
+    from types import SimpleNamespace
+
+    from app.repositories.media import media_statuses
+    from app.services.task_events import media_notifications
+
+    provider = AsyncMock()
+    provider.create.return_value = ImageProviderResult.model_validate(
+        {"output": {"task_id": "failed-generation", "task_status": "FAILED"}}
+    )
+    service = _service(repo, provider, AsyncMock())
+    task = await service.create(12, "push", ImageCreate(prompt="test prompt"), thread_id="origin")
+    assert await media_statuses(repo.pool, "image", 13, task.id) == []
+    assert await media_statuses(repo.pool, "image", 12, None) == [
+        {"id": task.id, "status": "QUEUED"}
+    ]
+    # Idempotent replay from another thread must not reroute notifications.
+    await service.create(12, "push", ImageCreate(prompt="test prompt"), thread_id="different")
+    claim = await repo.claim(1, 0)
+    assert claim is not None and claim.thread_id == "origin"
+    delivered = asyncio.Event()
+    fake = SimpleNamespace(
+        session=SimpleNamespace(
+            status="connected",
+            thread_id="origin",
+            user_id="12",
+            expires_at=datetime.now(UTC) + timedelta(seconds=30),
+        ),
+        authenticated_user_id="12",
+        notify_media=AsyncMock(side_effect=lambda event: delivered.set()),
+    )
+    async with media_notifications(
+        get_postgres_connection_string(), repo.pool, {"a": fake}, images=True, videos=False
+    ):
+        await service._advance(claim)
+        await asyncio.wait_for(delivered.wait(), timeout=3)
+        # A stale worker cannot push its own version of the outcome.
+        assert not await repo.settle(claim, ImageProgress(status=ImageStatus.CANCELED), 0)
+    (event,) = fake.notify_media.await_args.args
+    assert fake.notify_media.await_count == 1 and event["type"] == "image.task"
+    assert event["image"]["status"] == "FAILED" and event["image"]["id"] == task.id
+    assert not {"user_id", "thread_id", "prompt", "provider_task_id"} & event["image"].keys()

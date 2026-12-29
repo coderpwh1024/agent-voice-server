@@ -87,3 +87,8 @@ def test_long_audio_keeps_bounded_measurements_and_unknown_old_evidence():
     assert len(activity.windows) == 6000
     assert activity.evidence(0, 100).active_ms is None
     assert activity.evidence(121_000, 121_500).active_ms == 0
+
+
+@pytest.mark.parametrize("text", ["why", "non", "halt", "wait", "oui", "Hola", "أي", "はい"])
+def test_short_non_chinese_speech_is_not_restricted_to_known_commands(text):
+    assert assess_voice_input(text, "auto", Settings(_env_file=None)).action == "accept"

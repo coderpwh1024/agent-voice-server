@@ -143,6 +143,7 @@ class ImageRepository:
         loop: bool,
         loop_max_edits: int,
         max_active_per_user: int,
+        thread_id: str | None = None,
     ) -> tuple[ImageTask, bool]:
         async with self.pool.connection() as conn, conn.transaction():
             await self._lock_user(conn, user_id)
@@ -209,7 +210,7 @@ class ImageRepository:
                 body.source_file_ids,
                 source_urls,
             )
-            audit = (key, request_hash, user_id, user_id)
+            audit = (key, request_hash, user_id, user_id, thread_id)
             if root_image_id is not None:
                 row = await (
                     await conn.execute(
@@ -217,8 +218,8 @@ class ImageRepository:
                             INSERT INTO image_edit_loop_versions (
                                 user_id, title, prompt, model, size, source_image_id,
                                 source_file_ids, source_urls, root_image_id, version,
-                                idempotency_key, request_hash, create_by, update_by
-                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                idempotency_key, request_hash, create_by, update_by, thread_id
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                             RETURNING {}
                         """).format(_LOOP_COLUMNS),
                         (*values, root_image_id, version, *audit),
@@ -230,8 +231,8 @@ class ImageRepository:
                     SQL("""
                         INSERT INTO image_generation_tasks (
                             user_id, title, prompt, model, size, source_image_id, source_file_ids,
-                            source_urls, edit_depth, idempotency_key, request_hash, create_by, update_by
-                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            source_urls, edit_depth, idempotency_key, request_hash, create_by, update_by, thread_id
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                         RETURNING {}
                     """).format(_COLUMNS),
                     (*values, source["edit_depth"] + 1 if source else 0, *audit),
@@ -650,7 +651,7 @@ class ImageRepository:
                             update_time = CURRENT_TIMESTAMP
                         WHERE {} = %s AND status = %s AND is_delete = 0
                             AND next_poll_time <= CURRENT_TIMESTAMP
-                        RETURNING {}, %s::varchar AS previous_status, provider_task_id, provider_image_url,
+                        RETURNING {}, thread_id, %s::varchar AS previous_status, provider_task_id, provider_image_url,
                             provider_deadline, source_urls, lease_version, failure_count
                     """).format(table, id_column, columns),
                     (service_account, candidate["id"], candidate["status"], candidate["status"]),

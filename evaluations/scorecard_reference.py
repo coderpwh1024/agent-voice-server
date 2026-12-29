@@ -22,7 +22,7 @@ _FIELDS = {
     "stop_ms",
     "recovered",
 }
-_TOOL = re.compile(r"map\.maps_[a-z_]{1,55}|email\.send")
+_TOOL = re.compile(r"map\.maps_[a-z_]{1,55}|email\.send|(?:image|video)\.submit")
 _NUMBER = re.compile(r"[+-]?\d+(?:[.:,/]\d+)*[%‰]?")
 _NEGATION = re.compile(
     r"不|没|未|勿|禁止|无需|(?<!分)别(?=再|发|打|去|开|把|转|给|动|删)"
@@ -57,7 +57,7 @@ def _tools(expected: list[str], nodes: list[str]) -> dict:
         raise ValueError("Expected lists of tool names and observation names")
     expected = ["map." + name if name.startswith("maps_") else name for name in expected]
     if any(not _TOOL.fullmatch(name) for name in expected):
-        raise ValueError("Expected map.maps_* or email.send")
+        raise ValueError("Expected map.maps_*, email.send, image.submit or video.submit")
     # map.lookup wraps map calls. email.deliver is nested within email.send.
     actual = [name for name in nodes if _TOOL.fullmatch(name)]
     key = "expected_tools / nodes"

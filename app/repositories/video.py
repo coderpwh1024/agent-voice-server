@@ -14,7 +14,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from app.models import SQL_DIRECTORY
 from app.models.video import VideoRecord, derive_video_title
-from app.schemas.video import VideoCreate, VideoEdit, VideoListQuery, VideoTask
+from app.schemas.video import VideoCreate, VideoEdit, VideoListQuery, VideoStatus, VideoTask
 
 _LIST_COLUMNS = SQL("""
     id, user_id, COALESCE(model, request_payload ->> 'model', 'happyhorse-1.1-t2v') AS model,
@@ -27,7 +27,7 @@ _COLUMNS = SQL("""
     id, user_id, COALESCE(model, request_payload ->> 'model', 'happyhorse-1.1-t2v') AS model,
     first_frame_url, last_frame_url, title, cover_url, idempotency_key, request_hash, request_payload, task_id, status,
     storage_status, aliyun_video_url, qiniu_video_url, qiniu_object_key, qiniu_cover_object_key,
-    provider_request_id, error_code, next_poll_time, create_by, update_by,
+    provider_request_id, error_code, next_poll_time, thread_id, lease_version, create_by, update_by,
     create_time, update_time, is_delete
 """)
 
@@ -55,6 +55,7 @@ class VideoRepository:
         )
         async with self.pool.connection() as conn:
             async with conn.transaction():
+                await conn.execute("SET LOCAL lock_timeout = '10s'")
                 await conn.execute("SELECT pg_advisory_xact_lock(824567120)")
                 await conn.execute(SQL(cast(LiteralString, ddl)))
                 await conn.execute(SQL(cast(LiteralString, migration)))
@@ -77,7 +78,13 @@ class VideoRepository:
                     await conn.execute("SELECT pg_advisory_unlock(%s)", (lock_id,))
 
     async def reserve(
-        self, user_id: int, key: str, request_hash: str, body: VideoCreate | VideoEdit
+        self,
+        user_id: int,
+        key: str,
+        request_hash: str,
+        body: VideoCreate | VideoEdit,
+        *,
+        thread_id: str | None = None,
     ) -> tuple[VideoRecord, bool]:
         async with self.pool.connection() as conn:
             row = await (
@@ -86,9 +93,9 @@ class VideoRepository:
                         INSERT INTO video_generation_tasks (
                             user_id, model, first_frame_url, last_frame_url,
                             title, cover_url, idempotency_key, request_hash, request_payload,
-                            create_by, update_by, next_poll_time
+                            create_by, update_by, thread_id, status
                         ) VALUES (
-                            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP + INTERVAL '5 minutes'
+                            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'QUEUED'
                         )
                         ON CONFLICT (user_id, idempotency_key) WHERE is_delete = 0 DO NOTHING
                         RETURNING {}
@@ -122,6 +129,7 @@ class VideoRepository:
                         ),
                         user_id,
                         user_id,
+                        thread_id,
                     ),
                 )
             ).fetchone()
@@ -169,6 +177,7 @@ class VideoRepository:
                 await conn.execute(
                     SQL("""
                         UPDATE video_generation_tasks SET {},
+                            lease_version = lease_version + 1,
                             update_by = %s, update_time = CURRENT_TIMESTAMP
                         WHERE id = %s AND user_id = %s AND is_delete = 0 RETURNING {}
                     """).format(SQL(", ").join(assignments), _COLUMNS),
@@ -264,9 +273,18 @@ class VideoRepository:
                             task_id = %s, status = %s, storage_status = %s,
                             aliyun_video_url = %s, qiniu_video_url = %s, qiniu_object_key = %s,
                             provider_request_id = %s, error_code = %s,
-                            next_poll_time = CURRENT_TIMESTAMP + INTERVAL '5 minutes',
+                            lease_version = lease_version + 1,
+                            next_poll_time = CURRENT_TIMESTAMP + CASE
+                                WHEN %s THEN INTERVAL '2 minutes'
+                                WHEN create_time > CURRENT_TIMESTAMP - INTERVAL '2 minutes'
+                                    THEN INTERVAL '8 seconds'
+                                WHEN create_time > CURRENT_TIMESTAMP - INTERVAL '10 minutes'
+                                    THEN INTERVAL '30 seconds'
+                                ELSE INTERVAL '5 minutes'
+                            END,
                             update_by = %s, update_time = CURRENT_TIMESTAMP
-                        WHERE id = %s AND user_id = %s AND is_delete = 0 RETURNING {}
+                        WHERE id = %s AND user_id = %s AND is_delete = 0
+                            AND lease_version = %s RETURNING {}
                     """).format(_COLUMNS),
                     (
                         record.title,
@@ -280,14 +298,16 @@ class VideoRepository:
                         record.qiniu_object_key,
                         record.provider_request_id,
                         record.error_code,
+                        record.status == VideoStatus.SUBMITTING,
                         actor,
                         record.id,
                         record.user_id,
+                        record.lease_version,
                     ),
                 )
             ).fetchone()
         if row is None:
-            raise LookupError("视频任务不存在")
+            raise LookupError("视频任务不存在或已由其他工作进程更新")
         return VideoRecord.model_validate(row)
 
     async def due(self) -> list[VideoRecord]:
@@ -297,6 +317,7 @@ class VideoRepository:
                     SQL("""
                         SELECT {} FROM video_generation_tasks
                         WHERE is_delete = 0 AND next_poll_time <= CURRENT_TIMESTAMP AND (
+                            status = 'QUEUED' OR
                             status IN ('SUBMITTING', 'PENDING', 'RUNNING') OR
                             (status = 'SUCCEEDED' AND (
                                 storage_status <> 'STORED' OR title IS NULL OR

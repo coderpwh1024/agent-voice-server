@@ -19,6 +19,10 @@ def call(name, args=None, call_id="call"):
     return AIMessage(content="", tool_calls=[{"name": name, "args": args or {}, "id": call_id}])
 
 
+def select_video(text, operation="query"):
+    return call("load_video_skill", {"operation": operation, "evidence": text}, "load")
+
+
 @pytest.fixture(params=["voice_chat"])
 def setup(request, monkeypatch):
     module = importlib.import_module(f"app.agents.{request.param}")
@@ -53,7 +57,8 @@ async def test_ordinary_chat_does_not_load_rules_or_operation_schema(setup):
     model.with_structured_output.assert_not_called()
     assert "FULL_VIDEO_RULES_MARKER" not in str(model.ainvoke.await_args)
     tools = model.bind_tools.call_args.args[0]
-    assert any(isinstance(t, dict) and t["name"] == "load_video_skill" for t in tools)
+    planner = next(tool for tool in tools if tool.get("name") == "load_video_skill")
+    assert set(planner["parameters"]["required"]) == {"operation"}
     assert "VideoGenerationDraft" not in str(tools)
 
 
@@ -64,7 +69,7 @@ async def test_unavailable_skill_does_not_block_ordinary_chat(setup, monkeypatch
     result = await graph.ainvoke({"messages": [HumanMessage(content="你好")]}, config)
     assert result["messages"][0].content == "你好"
     model.ainvoke.assert_awaited_once()
-    model.ainvoke.side_effect = [call("load_video_skill")]
+    model.ainvoke.side_effect = [select_video("列出视频")]
     result = await graph.ainvoke({"messages": [HumanMessage(content="列出视频")]}, config)
     assert result["messages"][0].response_metadata["video_status"] == "unavailable"
 
@@ -81,7 +86,7 @@ async def test_on_demand_count_uses_owned_service_without_leaking_skill_history(
     )
     monkeypatch.setattr(runtime, "_service", service)
     model.ainvoke.side_effect = [
-        call("load_video_skill"),
+        select_video("我有多少视频"),
         call("video_operation", {"action": "count"}),
     ]
     result = await graph.ainvoke(
@@ -91,6 +96,9 @@ async def test_on_demand_count_uses_owned_service_without_leaking_skill_history(
     assert model.ainvoke.await_count == 2
     assert "FULL_VIDEO_RULES_MARKER" not in str(model.ainvoke.await_args_list[0])
     assert "FULL_VIDEO_RULES_MARKER" in str(model.ainvoke.await_args_list[1])
+    assert len(model.bind_tools.call_args_list) == 2
+    operations = model.bind_tools.call_args_list[1].args[0]
+    assert [tool["function"]["name"] for tool in operations] == ["video_operation"]
     assert service.list_tasks.await_args.args[0] == 7
     reflection.schedule.assert_not_called()
     checkpoint = await graph.checkpointer.aget_tuple(config)
@@ -111,17 +119,17 @@ async def test_draft_correction_preserves_original_input_identity_and_parameters
     service = Mock(create=AsyncMock(side_effect=RuntimeError("synthetic failure")))
     monkeypatch.setattr(runtime, "_service", service)
     model.ainvoke.side_effect = [
-        call("load_video_skill"),
+        select_video("生成十秒视频", "create"),
         call(
             "video_operation",
             {"action": "draft", "authorized": True, "generation": {"duration": 10}},
         ),
-        call("load_video_skill"),
+        select_video("海边", "create"),
         call(
             "video_operation",
             {"action": "create", "authorized": True, "generation": {"prompt": "海边"}},
         ),
-        call("load_video_skill"),
+        select_video("海边", "create"),
         call(
             "video_operation",
             {"action": "create", "authorized": True, "generation": {"prompt": "海边"}},
@@ -144,7 +152,7 @@ async def test_save_only_draft_does_not_submit_generation(setup, monkeypatch):
     service = Mock(create=AsyncMock(), edit=AsyncMock())
     monkeypatch.setattr(runtime, "_service", service)
     model.ainvoke.side_effect = [
-        call("load_video_skill"),
+        select_video("先保存十秒要求，场景稍后补充，不要提交生成", "draft"),
         call(
             "video_operation",
             {"action": "draft", "authorized": True, "generation": {"duration": 10}},
@@ -180,20 +188,20 @@ async def test_save_only_draft_does_not_submit_generation(setup, monkeypatch):
             AIMessage(
                 content="",
                 tool_calls=[
-                    {"name": "load_video_skill", "args": {}, "id": "1"},
+                    select_video("操作视频").tool_calls[0],
                     {"name": "research_assistant", "args": {"query": "公开问题"}, "id": "2"},
                 ],
             )
         ],
-        [call("load_video_skill", {"user_id": "8"})],
-        [call("load_video_skill"), call("unknown")],
-        [call("load_video_skill"), call("load_video_skill")],
+        [call("load_video_skill", {"operation": "query", "evidence": "操作视频", "user_id": "8"})],
+        [select_video("操作视频"), call("unknown"), call("unknown")],
+        [select_video("操作视频"), select_video("操作视频"), select_video("操作视频")],
         [
-            call("load_video_skill"),
+            select_video("操作视频"),
             call("video_operation", {"action": "detail", "record_id": 2.04}),
         ],
         [
-            call("load_video_skill"),
+            select_video("操作视频"),
             AIMessage(
                 content="",
                 invalid_tool_calls=[
@@ -205,6 +213,7 @@ async def test_save_only_draft_does_not_submit_generation(setup, monkeypatch):
                     }
                 ],
             ),
+            call("video_operation", {"action": "unknown"}),
         ],
     ],
 )
@@ -224,13 +233,79 @@ async def test_invalid_selection_has_no_side_effects(setup, monkeypatch, respons
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "evidence",
+    ["生成一段海边视频", "改成生成森林短片。"],
+)
+async def test_partial_or_unrelated_evidence_cannot_authorize_generation(
+    setup, monkeypatch, evidence
+):
+    from app.services.video import runtime
+
+    graph, model, config, _, _ = setup
+    service = Mock(create=AsyncMock(), edit=AsyncMock())
+    monkeypatch.setattr(runtime, "_service", service)
+    args = {"operation": "create"}
+    if evidence is not None:
+        args["evidence"] = evidence
+    model.ainvoke.side_effect = [
+        call("load_video_skill", args),
+        call(
+            "video_operation",
+            {"action": "create", "authorized": True, "generation": {"prompt": "海边"}},
+        ),
+    ]
+    result = await graph.ainvoke(
+        {"messages": [HumanMessage(content="请不要生成一段海边视频。")]}, config
+    )
+    assert result["messages"][0].response_metadata["video_status"] == "invalid"
+    model.ainvoke.assert_awaited_once()
+    service.create.assert_not_awaited()
+    service.edit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text,operation,action,authorized",
+    [
+        ("查一下我的视频", "query", "create", True),
+        ("查一下我的视频", "query", "cancel", True),
+        ("生成一段海边视频", "create", "count", True),
+        ("生成一段海边视频", "create", "create", False),
+        ("确认提交", "confirm", "create", True),
+    ],
+)
+async def test_operation_must_agree_with_plan_and_have_current_authority(
+    setup, monkeypatch, text, operation, action, authorized
+):
+    from app.services.video import runtime
+
+    graph, model, config, _, _ = setup
+    service = Mock(create=AsyncMock(), edit=AsyncMock(), query=AsyncMock(), list_tasks=AsyncMock())
+    monkeypatch.setattr(runtime, "_service", service)
+    intent = {"action": action, "authorized": authorized}
+    if action == "create":
+        intent["generation"] = {"prompt": "海边"}
+    elif action == "edit":
+        intent.update(record_id=1, editing={"prompt": "水墨风"})
+    model.ainvoke.side_effect = [select_video(text, operation), call("video_operation", intent)]
+    result = await graph.ainvoke({"messages": [HumanMessage(content=text)]}, config)
+    assert model.ainvoke.await_count == 2
+    assert result["messages"][0].response_metadata["video_status"] == "clarification"
+    service.create.assert_not_awaited()
+    service.edit.assert_not_awaited()
+    service.query.assert_not_awaited()
+    service.list_tasks.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_loaded_model_failure_and_timeout_are_controlled(setup):
     graph, model, config, _, _ = setup
     for error, status in [
         (TimeoutError("secret-value"), "timeout"),
         (RuntimeError("secret-value"), "unavailable"),
     ]:
-        model.ainvoke.side_effect = [call("load_video_skill"), error]
+        model.ainvoke.side_effect = [select_video("查询视频"), error]
         result = await graph.ainvoke({"messages": [HumanMessage(content="查询视频")]}, config)
         response = result["messages"][0]
         assert response.response_metadata["video_status"] == status
@@ -251,7 +326,7 @@ async def test_cancellation_stops_loaded_model_before_submission(setup, monkeypa
         nonlocal count
         count += 1
         if count == 1:
-            return call("load_video_skill")
+            return select_video("生成视频", "create")
         started.set()
         try:
             await asyncio.Event().wait()
@@ -282,7 +357,7 @@ async def test_only_final_video_result_and_custom_event_are_visible(setup, monke
             return self
 
     model = Model(
-        responses=[call("load_video_skill"), call("video_operation", {"action": "count"})]
+        responses=[select_video("视频数量"), call("video_operation", {"action": "count"})]
     )
     monkeypatch.setattr(module, "get_model", lambda *args, **kwargs: model)
     monkeypatch.setattr(
@@ -342,3 +417,23 @@ def test_main_sees_only_owned_active_context_flags(setup, owner, expires, pendin
         else '"pending_video_draft": true' not in rules
     )
     assert "FULL_VIDEO_RULES_MARKER" not in rules
+
+
+@pytest.mark.asyncio
+async def test_missing_video_operation_cannot_report_a_fabricated_submission(setup, monkeypatch):
+    from app.services.video import runtime
+
+    graph, model, config, _, _ = setup
+    service = Mock(create=AsyncMock(), edit=AsyncMock())
+    monkeypatch.setattr(runtime, "_service", service)
+    text = "Erzeuge einen kurzen Film von der Küste."
+    model.ainvoke.side_effect = [
+        select_video(text, "create"),
+        AIMessage(content="Task 123 is ready."),
+    ]
+    result = await graph.ainvoke({"messages": [HumanMessage(content=text)]}, config)
+    answer = result["messages"][0]
+    assert answer.response_metadata["video_status"] == "clarification"
+    assert "123" not in answer.text
+    service.create.assert_not_awaited()
+    service.edit.assert_not_awaited()

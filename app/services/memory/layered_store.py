@@ -293,6 +293,28 @@ def active_layered_procedures(
     ]
 
 
+def active_layered_memory_facts(user_id: str, *, max_chars: int = 1200) -> list[str]:
+    """Return bounded, read-only memory snippets recalled for this user's current turn."""
+    current = _active_layered_context.get()
+    if current is None or current[0] != user_id or current[1].status != "available":
+        return []
+    recall = current[1]
+    facts: list[str] = []
+    used = 0
+    for item in (*recall.core_profile, *recall.entities, *recall.episodes, *recall.digests):
+        text = item.text.strip()
+        if not text or text in facts:
+            continue
+        if used + len(text) > max_chars:
+            remaining = max_chars - used
+            if remaining >= 24:
+                facts.append(text[:remaining])
+            break
+        facts.append(text)
+        used += len(text)
+    return facts
+
+
 class LayeredMemoryService:
     """Manage hierarchical long-term memory across core, entity, episode, procedure and digest layers."""
 

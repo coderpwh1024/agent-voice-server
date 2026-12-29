@@ -110,7 +110,27 @@ def _select_model(
     # Resolve the live policy before every cache lookup, including approval revocations.
     gateway = settings.LLM_GATEWAY
     policy = gateway.routes.get(purpose) if gateway.enabled else None
+    build = _gateway_model if cached else _gateway_model.__wrapped__
     if policy is None:
+        fallback = settings.DASHSCOPE_FALLBACK_MODEL
+        if (
+            purpose in ("chat", "ws_text", "ws_asr")
+            and fallback
+            and fallback != model_name
+            and settings.is_dashscope_model(model_name)
+            and settings.is_dashscope_model(fallback)
+            and settings.DASHSCOPE_API_KEY
+        ):
+            return build(
+                base_url=settings.DASHSCOPE_BASE_URL,
+                purpose=purpose,
+                public_model=str(model_name),
+                alias=str(model_name),
+                api_key=settings.DASHSCOPE_API_KEY,
+                fallback_alias=fallback,
+                enable_thinking=enable_thinking,
+                direct=True,
+            )
         direct = _direct_model if cached else _direct_model.__wrapped__
         return direct(model_name, enable_thinking=enable_thinking)
     route = policy.resolve(str(model_name))
@@ -128,7 +148,6 @@ def _select_model(
         ):
             raise ValueError("Gateway route does not support the requested DashScope features")
         enable_thinking = None
-    build = _gateway_model if cached else _gateway_model.__wrapped__
     return build(
         base_url=gateway.base_url,
         purpose=purpose,
@@ -183,10 +202,17 @@ def _gateway_model(
     api_key: SecretStr,
     fallback_alias: str | None,
     enable_thinking: bool | None,
+    direct: bool = False,
 ) -> ChatOpenAI:
     sync_client: httpx.Client | None = None
     try:
         sync_client, async_client = gateway_http_clients(fallback_alias, public_model=public_model)
+        # Reserve time for one alternate within the same model-stage deadline without cutting off slow first tokens.
+        read = (
+            settings.CHAT_MODEL_TIMEOUT_SECONDS * 0.6
+            if fallback_alias and purpose in ("chat", "ws_text", "ws_asr")
+            else 120
+        )
         return ChatOpenAI(
             model=alias,
             base_url=base_url,
@@ -194,12 +220,12 @@ def _gateway_model(
             openai_proxy=None,
             http_client=sync_client,
             http_async_client=async_client,
-            timeout=httpx.Timeout(connect=5, read=120, write=15, pool=5),
+            timeout=httpx.Timeout(connect=min(5, read), read=read, write=15, pool=5),
             max_retries=0,
             use_responses_api=False,
             streaming=True,
             stream_usage=True,
-            metadata={"gateway_purpose": purpose},
+            metadata=None if direct else {"gateway_purpose": purpose},
             extra_body={"enable_thinking": enable_thinking}
             if enable_thinking is not None
             else None,

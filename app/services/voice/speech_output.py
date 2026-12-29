@@ -17,6 +17,10 @@ HTML_TAG_START = re.compile(r"</?[A-Za-z]")
 
 HTML_TAG_PREFIX = re.compile(r"</?$")
 
+_BREAKS = re.compile(r"[。！？!?；;～\n]|[，,：:](?!\d)\s*|\.(?=\s|$)")
+_ABBREVIATION = re.compile(r"(?i)\b(?:(?:[a-z]\.)+|(?:mr|mrs|ms|dr|prof|sr|jr|vs)\.)$")
+_WORD = re.compile(r"[A-Za-z0-9]+(?:['’.-][A-Za-z0-9]+)*")
+
 
 EMOJI_PATTERN = re.compile(
     r"[\U0001F000-\U0001FAFF\u2600-\u27BF]\ufe0f?"
@@ -44,19 +48,32 @@ class SpeechText:
         while self.buffer:
             limit = self.max_chars if self.started else min(self.max_chars, self.FIRST_CHUNK_CHARS)
             min_clause = 12 if self.started else self.FIRST_COMMA_MIN_CHARS
+            breaks = []
+            for match in _BREAKS.finditer(self.buffer):
+                if match.end() > limit:
+                    break
+                if match.group() == "." and (
+                    _ABBREVIATION.search(self.buffer, 0, match.end())
+                    or (
+                        not final
+                        and match.end() == len(self.buffer)
+                        and match.start() > 0
+                        and self.buffer[match.start() - 1].isdigit()
+                    )
+                ):
+                    continue
+                breaks.append(match)
             boundaries = [
                 match
-                for match in re.finditer(r"[。！？!?；;～\n]|[，,：:]\s*", self.buffer)
-                if match.end() <= limit
-                and (match.end() >= min_clause or final or match.group()[0] in "。！？!?～\n")
+                for match in breaks
+                if match.end() >= min_clause or final or match.group()[0] in "。！？!?～.\n"
             ]
             boundary = boundaries[-1 if self.started else 0] if boundaries else None
             if boundary is None and pending_flush and not final:
                 flush_boundaries = [
                     match
-                    for match in re.finditer(r"[。！？!?；;～\n]|[，,：:]\s*", self.buffer)
-                    if match.end() <= limit
-                    and self._clean_text(self.buffer[: match.end()], in_code=self.in_code)[0]
+                    for match in breaks
+                    if self._clean_text(self.buffer[: match.end()], in_code=self.in_code)[0]
                 ]
                 if flush_boundaries:
                     boundary = flush_boundaries[-1]
@@ -64,6 +81,12 @@ class SpeechText:
                 cut = boundary.end()
             elif len(self.buffer) >= limit:
                 cut = limit
+                for word in _WORD.finditer(self.buffer):
+                    if word.start() < cut < word.end() or (
+                        not final and word.start() and cut == word.end() == len(self.buffer)
+                    ):
+                        cut = word.start() or min(word.end(), self.max_chars)
+                        break
             elif final or pending_flush:
                 cut = len(self.buffer)
             else:

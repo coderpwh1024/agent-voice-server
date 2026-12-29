@@ -11,7 +11,12 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from evaluations.harvest import _cursor_rows
-from evaluations.online_evidence import GAP_REASONS, judgment_metadata, verdict_metadata
+from evaluations.online_evidence import (
+    GAP_REASONS,
+    check_task_completion,
+    judgment_metadata,
+    verdict_metadata,
+)
 from evaluations.scorecard import (
     _ACTIONS,
     _questions,
@@ -27,6 +32,14 @@ from evaluations.scorecard import (
 METRICS = {
     "turn_e2e_ttfa_ms",
     "turn_first_text_ms",
+    "turn_answer_ttfa_ms",
+    "answer_playback_ack_ms",
+    "turn_filler_used",
+    "plan_task_count",
+    "plan_incomplete",
+    "plan_dependency_error",
+    "plan_unverified",
+    "plan_invalid_calls",
     "first_playback_ack_ms",
     "asr_accepted",
     "asr_endpoint_ms",
@@ -65,6 +78,19 @@ NODES = {
 }
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _TIMING = {"latency.first": "turn_e2e_ttfa_ms", "latency.playback": "first_playback_ack_ms"}
+_ANSWER_TIMING = {
+    "latency.first": "turn_answer_ttfa_ms",
+    "latency.playback": "answer_playback_ack_ms",
+}
+
+
+def _timing_keys(metrics: dict) -> dict[str, str]:
+    # Filler playback must not earn latency credit. Historical traces only have the old keys.
+    if "turn_filler_used" in metrics or any(name in metrics for name in _ANSWER_TIMING.values()):
+        return _ANSWER_TIMING
+    return _TIMING
+
+
 # Never echo the editable rubric, reviewer comments, or a model's explanation.
 _LABELS = {
     "intent.main": "主要诉求",
@@ -306,7 +332,7 @@ def rule_evidence(row: dict, targets: dict) -> tuple[dict, list[str]]:
                 notes.append(f"历史适读度同值 {len(values)} 条，仅展示一次")
     points = {}
     chat = "chat.turn" in row["nodes"]
-    for qid, key in () if chat else _TIMING.items():
+    for qid, key in () if chat else _timing_keys(row["metrics"]).items():
         ms = metrics.get(key)
         if ms is None:
             notes.append(f"{key} 缺测")
@@ -332,6 +358,20 @@ def rule_evidence(row: dict, targets: dict) -> tuple[dict, list[str]]:
                 "source": "rule",
                 "evidence": "user_interrupted",
             }
+    if metrics.get("turn_filler_used"):
+        notes.append("已播放过渡语，时延仅按正式回答的首帧与播放回执计分")
+    if metrics.get("plan_task_count"):
+        notes.append(
+            f"执行器识别 {metrics['plan_task_count']:g} 项，需逐项对照用户要求，不能据此判定意图完整"
+        )
+    if metrics.get("plan_dependency_error"):
+        notes.append("任务在所依赖的步骤完成前执行，请核对调用次序")
+    if metrics.get("plan_incomplete"):
+        notes.append("存在未完成的任务，请核对遗漏、失败与前置条件")
+    if metrics.get("plan_unverified"):
+        notes.append("部分任务待确认或尚无执行证据")
+    if metrics.get("plan_invalid_calls"):
+        notes.append("检测到无效调用，请核对工具参数")
     if metrics.get("memory_reflection_ok") == 0:
         notes.append("后台记忆提炼失败，请核实是否有应保存的事实及后续写入结果")
     if "map.lookup" in nodes:
@@ -416,6 +456,23 @@ def build_report(
             if any(k in evidence and evidence[k].get("source") == "rule" for k in marks):
                 raise ValueError("Provided reference conflicts with recorded measurements")
             evidence.update(marks)
+        # Reapply observed limits when older judgments are rescored with late execution evidence.
+        metrics = row["metrics"]
+        diagnostics = {}
+        for key, values in metrics.items():
+            if key.startswith("plan_"):
+                if len(set(values)) == 1:
+                    diagnostics.setdefault(key, values[0])
+                else:
+                    diagnostics["plan_unverified"] = 1
+        if diagnostics.get("plan_dependency_error") and "orchestration.order" in judgeable:
+            evidence["orchestration.order"] = {
+                "source": "rule",
+                "score": 0,
+                "reason": "任务执行次序违反已记录的依赖",
+                "evidence": "plan_dependency_error",
+            }
+        check_task_completion(evidence, diagnostics)
         if "chat.turn" in row["nodes"]:
             # A text exchange has no acoustic outcome, even if a stale voice annotation exists.
             for key in voice_only:
@@ -498,7 +555,11 @@ def _question_reason(q: dict, card: dict, targets: dict, *, machine: bool = Fals
         if "disputed" in q["machine"]:
             return "裁判结论冲突，待复核"
         if code in _TIMING:
-            return "实测值冲突" if card["metrics"].get(_TIMING[code]) else "缺少实测值"
+            return (
+                "实测值冲突"
+                if card["metrics"].get(_timing_keys(card["metrics"])[code])
+                else "缺少实测值"
+            )
         return _MISSING.get(code, "尚无充分证据，待补评")
     if mark["status"] == "na":
         if mark["source"] == "rule":
@@ -509,8 +570,10 @@ def _question_reason(q: dict, card: dict, targets: dict, *, machine: bool = Fals
         reason += "，应完成但遗漏"
     elif not reviewed:
         if mark["source"] == "rule" and code in _TIMING:
-            ms = card["metrics"][_TIMING[code]][0]
+            ms = card["metrics"][_timing_keys(card["metrics"])[code]][0]
             reason = f"实测 {ms:g} ms，目标 {targets[code]:g} ms，超出目标线性扣分"
+        elif mark["source"] == "rule" and code == "orchestration.order":
+            reason = "任务执行次序违反已记录的依赖"
         elif mark["source"] == "llm":
             reason = "模型依据已提供的材料评估，低分请人工复核"
             if proof := verdict_metadata(q["machine"]):
@@ -523,6 +586,7 @@ def _question_reason(q: dict, card: dict, targets: dict, *, machine: bool = Fals
                     "memory": "检索记忆",
                     "memory_saved": "已写入的记忆",
                     "scope": "执行路径",
+                    "plan": "任务执行记录",
                 }
                 sources = "、".join(
                     labels.get(key, "已核实材料") for key in proof["evidence_fields"].split("、")
@@ -626,11 +690,15 @@ def _summary(card: dict, targets: dict, questions: list[dict]) -> str:
         text += "已有取消记录，请核对手机实际停声时间。"
     timing = (("latency.first", "首帧"), ("latency.playback", "播放回执"))
     for code, label in () if "chat.turn" in card["nodes"] else timing:
-        values = set(metrics.get(_TIMING[code], []))
+        values = set(metrics.get(_timing_keys(metrics)[code], []))
         if len(values) != 1:
             text += f"{label}实测值{'冲突' if values else '缺失'}，请核对采集。"
         elif (ms := next(iter(values))) > targets[code]:
             text += f"{label}实测 {ms:g} ms，超过目标 {targets[code]:g} ms。"
+    if 1 in metrics.get("plan_incomplete", []):
+        text += "任务存在未完成项，请核对执行记录。"
+    if 1 in metrics.get("turn_filler_used", []):
+        text += "首帧及播放时延均按正式回答计算。"
     if set(metrics.get("memory_reflection_ok", [])) == {0}:
         text += "记忆提炼失败，请核查是否有应保存的事实。"
     if set(metrics.get("turn_succeeded", [])) == {0}:
@@ -654,7 +722,11 @@ def _session_findings(turns: list[dict]) -> str:
         ):
             if set(metrics.get(code, [])) == {0}:
                 issues.setdefault(label, []).append(str(index))
-        if "voice.turn" in turn["nodes"] and not metrics.get("first_playback_ack_ms"):
+        if 1 in metrics.get("plan_incomplete", []):
+            issues.setdefault("存在未完成的任务", []).append(str(index))
+        if "voice.turn" in turn["nodes"] and not metrics.get(
+            _timing_keys(metrics)["latency.playback"]
+        ):
             issues.setdefault("缺播放回执", []).append(str(index))
     for label, numbers in issues.items():
         more = f"等 {len(numbers)} 轮" if len(numbers) > 3 else ""

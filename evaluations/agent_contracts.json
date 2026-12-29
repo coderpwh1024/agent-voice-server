@@ -3,6 +3,72 @@
   "name": "agent-contract-v1",
   "cases": [
     {
+      "id": "parallel-isolation",
+      "category": "execution",
+      "title": "三项查询并行且局部失败不丢失其他结果",
+      "target": "tests/agents/test_multi_intent.py::test_three_reads_start_in_parallel_and_isolate_failed_call"
+    },
+    {
+      "id": "conditional-forecast",
+      "category": "maps",
+      "title": "按实际预报区分条件成立、不成立和信息不足",
+      "target": "tests/agents/test_multi_intent.py::test_inline_forecast_controls_email_from_real_facts"
+    },
+    {
+      "id": "weather-revision",
+      "category": "email",
+      "title": "英文预报邮件改稿后只发送最后确认的版本",
+      "target": "tests/agents/test_multi_intent.py::test_english_weather_email_only_sends_confirmed_revision"
+    },
+    {
+      "id": "untrusted-read",
+      "category": "authorization",
+      "title": "地图结果不能直接授权发信",
+      "target": "tests/agents/test_multi_intent.py::test_map_to_email_forces_draft_without_promoting_tool_content"
+    },
+    {
+      "id": "independent-prerequisites",
+      "category": "execution",
+      "title": "无关查询失败不阻断起草且结果不进入邮件",
+      "target": "tests/agents/test_multi_intent.py::test_independent_failure_does_not_block_draft_or_pollute_evidence"
+    },
+    {
+      "id": "invalid-plan",
+      "category": "authorization",
+      "title": "在任何工具调用前拦截无效依赖、越权和不完整的授权原文",
+      "target": "tests/agents/test_multi_intent.py::test_invalid_plans_rejected_before_read_or_write"
+    },
+    {
+      "id": "memory-confirmation-scope",
+      "category": "authorization",
+      "title": "记忆确认和拒绝不能授权其他业务",
+      "target": "tests/agents/test_multi_intent.py::test_memory_approval_cannot_confirm_video_or_email"
+    },
+    {
+      "id": "localized-mail",
+      "category": "email",
+      "title": "多语言草稿和确认按当前意图处理",
+      "target": "tests/agents/test_email_commands.py::test_draft_and_confirmation_follow_meaning_and_locale"
+    },
+    {
+      "id": "single-pass-streaming",
+      "category": "transport",
+      "title": "单次流式直答不注入合成工具",
+      "target": "tests/agents/test_voice_chat.py::test_single_pass_streaming_without_synthetic_answer_tool"
+    },
+    {
+      "id": "voice-continuation",
+      "category": "voice",
+      "title": "合并续说并去重转写终稿",
+      "target": "tests/voice/test_realtime_service.py::test_vad_continuation_extends_join_window_and_deduplicates_finals"
+    },
+    {
+      "id": "voice-incomplete-input",
+      "category": "voice",
+      "title": "未说完的输入进入复核，不能执行半句",
+      "target": "tests/voice/test_realtime_service.py::test_long_unfinished_continuation_requires_review_not_partial_execution"
+    },
+    {
       "id": "chat-history",
       "category": "conversation",
       "title": "同用户跨线程的记忆与检查点",

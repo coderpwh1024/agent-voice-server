@@ -121,7 +121,11 @@ async def test_cancellation_after_submission_keeps_the_known_video_result():
         ({"memory_status": "clarification_required"}, "waiting_input"),
         ({"email_status": "scheduled"}, "succeeded"),
         ({"email_status": "unknown"}, "unknown"),
+        ({"email_status": "needs_confirmation"}, "waiting_input"),
+        ({"image_status": "plan_ready"}, "waiting_input"),
         ({"map_status": "partial"}, "warning"),
+        ({"map_status": "succeeded", "tool_status": "partial"}, "warning"),
+        ({"map_status": "unavailable", "tool_status": "partial"}, "warning"),
         ({"map_status": "location_required"}, "waiting_input"),
     ],
 )

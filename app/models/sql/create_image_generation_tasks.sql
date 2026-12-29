@@ -62,6 +62,9 @@ CREATE TABLE IF NOT EXISTS image_generation_tasks (
     CONSTRAINT ck_image_generation_tasks_counters CHECK (lease_version >= 0 AND failure_count >= 0)
 );
 
+ALTER TABLE image_generation_tasks ADD COLUMN IF NOT EXISTS thread_id TEXT;
+COMMENT ON COLUMN image_generation_tasks.thread_id IS '发起本次任务的已授权对话，用于同用户同线程完成通知；独立 API 任务为空';
+
 CREATE UNIQUE INDEX IF NOT EXISTS uk_image_generation_tasks_user_id_idempotency_key
     ON image_generation_tasks (user_id, idempotency_key) WHERE is_delete = 0;
 CREATE INDEX IF NOT EXISTS idx_image_generation_tasks_deleted_idempotency_key

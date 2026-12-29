@@ -149,7 +149,7 @@ smoke_postgres() {
   cid="$("${compose[@]}" -f compose.yaml ps -q postgres)"
   PYTHONDONTWRITEBYTECODE=1 uv run --frozen pytest \
     tests/smoke/test_persistence.py tests/smoke/test_postgres_memory.py \
-    tests/smoke/test_video_postgres.py \
+    tests/smoke/test_video_postgres.py tests/smoke/test_email_postgres.py \
     tests/smoke/test_file_uploads_postgres.py tests/smoke/test_image_postgres.py \
     tests/integration/test_docker_e2e.py -v --run-docker
   local n

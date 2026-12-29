@@ -12,7 +12,7 @@ from langgraph.config import get_store, get_stream_writer
 from langgraph.func import entrypoint
 
 from app.agents.chat import answer_chat
-from app.agents.email_commands import handle_email_command
+from app.agents.skill_adapter import SkillSession
 from app.core import get_model, settings
 from app.core.chat_evaluation import chat_evaluation
 from app.core.evaluation_evidence import current_evidence
@@ -22,13 +22,13 @@ from app.core.observability import (
     record_online_score,
     score_voice_friendliness,
 )
+from app.core.tool_repair import repair_budget
 from app.schemas.layered_memory import LayeredMemoryRecallContext
 from app.services.execution import ExecutionTrace, progress
 from app.services.memory.archive_recall import ArchiveRecallScope, archive_recall_scope
 from app.services.memory.layered_store import LayeredMemoryService, layered_memory_scope
 from app.services.memory.reflection import get_reflection_service
 from app.services.messages import model_catalog
-from app.services.skills.image_voice import ImageVoiceSession
 from app.services.skills.video_chat import VideoSkillSession
 
 logger = logging.getLogger(__name__)
@@ -172,60 +172,14 @@ async def _voice_chat(
         model = get_model(model_name, enable_thinking=thinking, purpose=purpose)
     else:
         model = get_model(model_name, enable_thinking=thinking)
-    if user_messages:
-        human = next(
-            message for message in reversed(new_messages) if isinstance(message, HumanMessage)
+    human = (
+        new_messages[-1] if new_messages and isinstance(new_messages[-1], HumanMessage) else None
+    )
+    skills = None
+    if human is not None and human.text.strip():
+        skills = SkillSession(
+            human, email_dialogue, image_dialogue, messages[:-1], get_stream_writer()
         )
-        email_response, email_dialogue = await handle_email_command(
-            human,
-            email_dialogue,
-            model,
-            config,
-            history=messages[:-1],
-        )
-        if email_response is not None:
-            logger.info(
-                "Voice chat completed via email skill status=%s duration_ms=%d",
-                email_response.response_metadata.get("email_status"),
-                int((monotonic() - started) * 1000),
-            )
-            return entrypoint.final(
-                value={"messages": [email_response]},
-                save={
-                    "messages": messages + [email_response],
-                    "email_dialogue": email_dialogue,
-                    "video_dialogue": video_dialogue,
-                    "image_dialogue": None,
-                },
-            )
-        if ImageVoiceSession.is_candidate(human, image_dialogue, config):
-            # Pre-load only the O(1) cached hot tier when the turn is a voice image candidate.
-            image_layered = (
-                await LayeredMemoryService(store).load_hot_recall(user_id)
-                if store is not None and settings.LAYERED_MEMORY_ENABLED
-                else None
-            )
-            with layered_memory_scope(user_id, image_layered):
-                image = ImageVoiceSession(human, image_dialogue, get_stream_writer())
-                image_response = await image.answer(model, config)
-                image_dialogue = image.saved
-            if image_response is not None:
-                logger.info(
-                    "Voice chat completed via image skill status=%s duration_ms=%d",
-                    image_response.response_metadata.get("image_status"),
-                    int((monotonic() - started) * 1000),
-                )
-                return entrypoint.final(
-                    value={"messages": [image_response]},
-                    save={
-                        "messages": messages + [image_response],
-                        "email_dialogue": email_dialogue,
-                        "video_dialogue": video_dialogue,
-                        "image_dialogue": image_dialogue,
-                    },
-                )
-        else:
-            image_dialogue = None
     logger.info(
         "Voice chat started layered_enabled=%s",
         store is not None and settings.LAYERED_MEMORY_ENABLED,
@@ -324,10 +278,6 @@ async def _voice_chat(
         history_messages,
         memory_chars,
     )
-    human = next(
-        (message for message in reversed(new_messages) if isinstance(message, HumanMessage)),
-        None,
-    )
     video = (
         VideoSkillSession(human, video_dialogue, messages[:-1], get_stream_writer())
         if human is not None
@@ -351,19 +301,17 @@ async def _voice_chat(
         layered_memory_scope(user_id, layered_recall),
         archive_recall_scope(archive_ctx) if archive_ctx is not None else nullcontext(),
     ):
-        response = await answer_chat(model, prompt, config, video=video)
+        response = await answer_chat(model, prompt, config, video=video, skills=skills)
     await progress("chat.answer", "生成回复", "succeeded")
     if video is not None:
         video_dialogue = video.saved
-    if response.response_metadata.get("video_status") or response.response_metadata.get(
-        "map_status"
-    ):
-        logger.info(
-            "Voice chat completed via skill video_status=%s map_status=%s duration_ms=%d",
-            response.response_metadata.get("video_status"),
-            response.response_metadata.get("map_status"),
-            int((monotonic() - started) * 1000),
-        )
+    if skills is not None:
+        email_dialogue = skills.email_dialogue
+        image_dialogue = skills.image_dialogue if skills.image_selected else None
+    if any(
+        response.response_metadata.get(key)
+        for key in ("video_status", "map_status", "image_status", "email_status")
+    ) or response.response_metadata.get("tool_status") in {"invalid", "timeout", "unavailable"}:
         return entrypoint.final(
             value={"messages": [response]},
             save={
@@ -384,6 +332,8 @@ async def _voice_chat(
             }
             if not gateway_enabled_at_selection:
                 schedule_kwargs["model_name"] = str(model_name)
+            if run_id := config.get("metadata", {}).get("execution_run_id"):
+                schedule_kwargs["run_id"] = run_id
             if parent_trace_id := current_langfuse_trace_id():
                 schedule_kwargs["parent_trace_id"] = parent_trace_id
             scheduled = reflection.schedule(**schedule_kwargs)
@@ -421,7 +371,7 @@ async def voice_chat(
     trace = ExecutionTrace(config, get_store(), get_stream_writer(), latest.id if latest else None)
     voice = _is_voice_channel(config)
     async with trace.bind():
-        with nullcontext() if voice else chat_evaluation(config, latest):
+        with repair_budget(), nullcontext() if voice else chat_evaluation(config, latest):
             result = await _voice_chat(inputs, previous=previous, config=config)
             response = result.value["messages"][-1]
             await trace.finish(response)

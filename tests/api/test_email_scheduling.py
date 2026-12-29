@@ -11,12 +11,15 @@ from pydantic import SecretStr, ValidationError
 
 import app.services.skills.email as email
 from app.core import settings
+from app.core.circuit_breaker import CircuitBreaker
+from app.repositories.email import EmailRepository
 from app.schemas import UserProfile
 from app.schemas.email_skill import (
     EmailContent,
     EmailScheduleError,
     EmailSendRequest,
-    ScheduledEmail,
+    EmailSendResult,
+    ScheduledEmailSummary,
     validate_send_at,
 )
 from app.services.auth import create_access_token
@@ -26,17 +29,24 @@ CONTENT = EmailContent(subject="会议提醒", body="明天下午三点开会。
 
 
 @pytest.fixture
-def scheduled_delivery():
+def scheduled_delivery(monkeypatch):
+    breaker = CircuitBreaker()
+    monkeypatch.setattr(email, "get_breaker", lambda _: breaker)
     users = Mock(
         get_by_id=AsyncMock(
             return_value=UserProfile(id=7, nickname="测试", email="user@example.com")
         )
     )
     sender = Mock(send_email=AsyncMock())
-    redis = Mock(eval=AsyncMock())
+    tasks = AsyncMock(spec=EmailRepository)
+    tasks.claim_due.return_value = None
+    tasks.mark_sent.return_value = True
+    tasks.reserve.side_effect = lambda user, key, digest, content, at: (
+        EmailSendResult(status="scheduled", send_at=at) if at else None
+    )
     clock = Mock(return_value=NOW)
-    service = email.EmailSkillService(users, sender, redis, clock=clock)
-    return service, users, sender, redis, clock
+    service = email.EmailSkillService(users, sender, tasks, clock=clock)
+    return service, users, sender, tasks, clock
 
 
 @pytest.mark.parametrize(
@@ -67,8 +77,7 @@ def test_schedule_compares_instants_across_timezones_and_requires_offset():
 
 @pytest.mark.asyncio
 async def test_scheduling_stores_job_without_calling_smtp(scheduled_delivery, caplog):
-    service, _, sender, redis, _ = scheduled_delivery
-    redis.eval.return_value = "reserved"
+    service, _, sender, tasks, _ = scheduled_delivery
     with caplog.at_level(logging.INFO):
         result = await service.send("7", "request", CONTENT, send_at=NOW + timedelta(hours=24))
     assert result.status == "scheduled"
@@ -77,116 +86,165 @@ async def test_scheduling_stores_job_without_calling_smtp(scheduled_delivery, ca
     assert "scheduled" in caplog.text
     assert CONTENT.subject not in caplog.text and CONTENT.body not in caplog.text
     assert "user@example.com" not in caplog.text
-    args = redis.eval.await_args.args
-    payload = ScheduledEmail.model_validate_json(args[8])
-    assert payload.user_id == "7" and payload.content == CONTENT
-    assert args[-1] == 172800
+    user, key, digest, payload, time = tasks.reserve.await_args.args
+    assert user == 7 and payload == CONTENT and time == result.send_at
+    assert key == hashlib.sha256(b"7:request").hexdigest()
+    assert len(digest) == 64
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("offset", [timedelta(seconds=-1), timedelta(hours=25)])
 async def test_invalid_schedule_has_no_external_side_effects(scheduled_delivery, offset):
-    service, users, sender, redis, _ = scheduled_delivery
+    service, users, sender, tasks, _ = scheduled_delivery
     with pytest.raises(EmailScheduleError):
         await service.send("7", "request", CONTENT, send_at=NOW + offset)
     users.get_by_id.assert_not_awaited()
     sender.send_email.assert_not_awaited()
-    redis.eval.assert_not_awaited()
+    tasks.reserve.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_missing_schedule_receipt_cannot_fall_back_to_immediate(scheduled_delivery):
+    service, _, sender, tasks, _ = scheduled_delivery
+    tasks.reserve.side_effect = [None]
+    with pytest.raises(email.EmailSkillUnavailable):
+        await service.send("7", "request", CONTENT, send_at=NOW + timedelta(hours=1))
+    sender.send_email.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_schedule_is_revalidated_after_user_lookup(scheduled_delivery):
-    service, _, sender, redis, clock = scheduled_delivery
+    service, _, sender, tasks, clock = scheduled_delivery
     clock.side_effect = [NOW, NOW + timedelta(seconds=2)]
     with pytest.raises(EmailScheduleError):
         await service.send("7", "request", CONTENT, send_at=NOW + timedelta(seconds=1))
     sender.send_email.assert_not_awaited()
-    redis.eval.assert_not_awaited()
+    tasks.reserve.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("send_at", [None, NOW + timedelta(hours=2)])
-async def test_replay_of_scheduled_request_never_sends_early(scheduled_delivery, send_at):
-    service, _, sender, redis, _ = scheduled_delivery
+async def test_replay_of_scheduled_request_never_sends_early(scheduled_delivery):
+    service, _, sender, tasks, _ = scheduled_delivery
     original = NOW + timedelta(hours=1)
-    redis.eval.return_value = "scheduled:" + original.isoformat()
-    result = await service.send("7", "request", CONTENT, send_at=send_at)
-    assert result.status == "scheduled" and result.send_at == original
+    replay = EmailSendResult(status="scheduled", send_at=original)
+    tasks.reserve.side_effect = [replay, EmailSendResult(status="unknown")]
+    assert await service.send("7", "request", CONTENT, send_at=original) == replay
+    assert (await service.send("7", "request", CONTENT)).status == "unknown"
+    first, second = tasks.reserve.await_args_list
+    assert first.args[1] == second.args[1] and first.args[2] != second.args[2]
     sender.send_email.assert_not_awaited()
+
+
+def due_job(**changes):
+    return {
+        "user_id": 7,
+        "status": "unknown",
+        "send_at": NOW,
+        "idempotency_key": hashlib.sha256(b"7:request").hexdigest(),
+        "email": "updated@example.com",
+        **CONTENT.model_dump(),
+        **changes,
+    }
 
 
 @pytest.mark.asyncio
 async def test_due_job_uses_current_registered_address_after_restart(scheduled_delivery):
-    service, users, sender, redis, clock = scheduled_delivery
+    _, users, sender, tasks, clock = scheduled_delivery
     clock.return_value = NOW + timedelta(hours=1)
-    payload = ScheduledEmail(user_id="7", content=CONTENT, send_at=clock()).model_dump_json()
-    digest = hashlib.sha256(b"7:request").hexdigest()
-    redis.eval.side_effect = [[digest, payload], 1, "OK", []]
-    users.get_by_id.return_value = UserProfile(id=7, nickname="测试", email="updated@example.com")
-    restarted = email.EmailSkillService(users, sender, redis, clock=clock)
+    tasks.claim_due.side_effect = [due_job(), None]
+    restarted = email.EmailSkillService(users, sender, tasks, clock=clock)
     assert await restarted.process_due() == 1
     sender.send_email.assert_awaited_once_with("updated@example.com", CONTENT.subject, CONTENT.body)
+    tasks.mark_sent.assert_awaited_once_with(7, due_job()["idempotency_key"])
 
 
 @pytest.mark.asyncio
-async def test_future_job_is_not_dispatched(scheduled_delivery):
-    service, _, sender, redis, _ = scheduled_delivery
-    redis.eval.return_value = []
+async def test_no_claim_does_not_dispatch(scheduled_delivery):
+    service, _, sender, tasks, _ = scheduled_delivery
     assert await service.process_due() == 0
+    tasks.claim_due.assert_awaited_once_with(NOW)
     sender.send_email.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_lost_claim_does_not_send(scheduled_delivery):
-    service, _, sender, redis, _ = scheduled_delivery
-    payload = ScheduledEmail(user_id="7", content=CONTENT, send_at=NOW).model_dump_json()
-    redis.eval.side_effect = [["digest", payload], 0, []]
-    assert await service.process_due() == 0
-    sender.send_email.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_deleted_user_job_is_discarded(scheduled_delivery):
-    service, users, sender, redis, _ = scheduled_delivery
-    users.get_by_id.return_value = None
-    payload = ScheduledEmail(user_id="7", content=CONTENT, send_at=NOW).model_dump_json()
-    redis.eval.side_effect = [["digest", payload], 1, []]
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"status": "discarded"},
+        {"email": None},
+        {"subject": "header\nline"},
+    ],
+)
+async def test_discarded_or_invalid_job_never_sent(scheduled_delivery, changes):
+    service, _, sender, tasks, _ = scheduled_delivery
+    tasks.claim_due.side_effect = [due_job(**changes), None]
     assert await service.process_due() == 1
     sender.send_email.assert_not_awaited()
+    tasks.mark_sent.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_temporary_user_lookup_failure_leaves_job_unclaimed(scheduled_delivery):
-    service, users, sender, redis, _ = scheduled_delivery
-    users.get_by_id.side_effect = OperationalError()
-    payload = ScheduledEmail(user_id="7", content=CONTENT, send_at=NOW).model_dump_json()
-    redis.eval.side_effect = [["digest", payload]]
-    with pytest.raises(email.EmailSkillUnavailable):
+async def test_claim_failure_never_dispatches(scheduled_delivery):
+    service, _, sender, tasks, _ = scheduled_delivery
+    tasks.claim_due.side_effect = OperationalError()
+    with pytest.raises(OperationalError):
         await service.process_due()
-    assert redis.eval.await_count == 1
+    tasks.claim_due.assert_awaited_once()
     sender.send_email.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_delivery_uncertainty_is_not_retried(scheduled_delivery):
-    service, _, sender, redis, _ = scheduled_delivery
+    service, _, sender, tasks, _ = scheduled_delivery
     sender.send_email.side_effect = email.EmailDeliveryError()
-    payload = ScheduledEmail(user_id="7", content=CONTENT, send_at=NOW).model_dump_json()
-    redis.eval.side_effect = [["digest", payload], 1, []]
+    tasks.claim_due.side_effect = [due_job(), None]
     assert await service.process_due() == 1
     assert sender.send_email.await_count == 1
+    tasks.mark_sent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_smtp_outage_pauses_claims_but_preserves_schedules(scheduled_delivery):
+    service, _, sender, tasks, _ = scheduled_delivery
+    sender.send_email.side_effect = email.EmailDeliveryError()
+    for index in range(3):
+        assert (await service.send("7", f"outage{index}", CONTENT)).status == "unknown"
+    with pytest.raises(email.EmailSkillUnavailable):
+        await service.send("7", "unavailable", CONTENT)
+    assert await service.process_due() == 0
+    tasks.claim_due.assert_not_awaited()
+    result = await service.send("7", "later", CONTENT, send_at=NOW + timedelta(hours=1))
+    assert result.status == "scheduled"
+    assert sender.send_email.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_scheduled_list_and_cancel_use_signed_in_user(scheduled_delivery):
+    service, _, sender, tasks, _ = scheduled_delivery
+    item = ScheduledEmailSummary(id=12, send_at=NOW + timedelta(hours=1))
+    tasks.list_scheduled.return_value = [item]
+    tasks.cancel_scheduled.return_value = True
+    assert await service.list_scheduled("7") == [item]
+    tasks.list_scheduled.assert_awaited_once_with(7, 20, NOW)
+    assert await service.cancel_scheduled("7", 12, request_id="cancel")
+    tasks.cancel_scheduled.assert_awaited_once_with(7, 12, hashlib.sha256(b"7:cancel").hexdigest())
+    with pytest.raises(email.EmailSkillUserUnavailable):
+        await service.cancel_scheduled("8", 12, request_id="other")
+    assert not await service.cancel_scheduled("7", 2**64, request_id="invalid")
+    tasks.cancel_scheduled.assert_awaited_once()
+    sender.send_email.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_scheduler_task_can_be_stopped(scheduled_delivery):
-    service, _, _, redis, _ = scheduled_delivery
+    service, _, _, tasks, _ = scheduled_delivery
     started = asyncio.Event()
 
     async def peek(*args):
         started.set()
-        return []
+        return None
 
-    redis.eval.side_effect = peek
+    tasks.claim_due.side_effect = peek
     task = asyncio.create_task(service.run_scheduler())
     await asyncio.wait_for(started.wait(), 1)
     task.cancel()
@@ -206,8 +264,7 @@ async def test_scheduler_task_can_be_stopped(scheduled_delivery):
 def test_api_optional_send_time_and_server_validation(
     test_client, monkeypatch, scheduled_delivery, offset, expected
 ):
-    service, _, sender, redis, _ = scheduled_delivery
-    redis.eval.side_effect = ["reserved", "OK"]
+    service, _, sender, tasks, _ = scheduled_delivery
     monkeypatch.setattr(email, "_service", service)
     monkeypatch.setattr(settings, "AUTH_SECRET", SecretStr("admin"))
     monkeypatch.setattr(settings, "APP_TOKEN_SECRET", SecretStr("a" * 48))

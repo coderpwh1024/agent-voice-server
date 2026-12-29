@@ -3,11 +3,15 @@
 import json
 import logging
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta, timezone
-from typing import Any
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+
+from app.core.observability import record_online_score, update_current_observation_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +122,78 @@ def _map_facts(name: str, body: dict) -> list[str]:
     return []
 
 
+_Index = Annotated[int, Field(ge=0, lt=4, strict=True)]
+
+
+class _TaskResult(BaseModel):
+    """No provider arguments, user text, record IDs or model explanations."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+    index: _Index
+    kind: Literal[
+        "weather", "map", "archive", "tasks", "image", "video", "email", "cancel_scheduled"
+    ]
+    status: Literal[
+        "completed",
+        "condition_unmet",
+        "pending_confirmation",
+        "failed",
+        "partial",
+        "invalid",
+        "blocked",
+        "omitted",
+        "pending",
+    ]
+    depends_on: tuple[_Index, ...] = Field(max_length=3)
+    order: _Index | None
+
+
+_PLAN = TypeAdapter(Annotated[list[_TaskResult], Field(min_length=1, max_length=4)])
+
+
+def plan_diagnostics(plan: str) -> dict[str, int]:
+    """Report observed execution gaps only. A consistent plan does not prove intent recall."""
+    try:
+        steps = _PLAN.validate_json(plan)
+    except ValidationError:
+        raise ValueError("Invalid task execution record") from None
+    by_index = {step.index: step for step in steps}
+    missing = set(by_index) != set(range(len(steps)))
+    unverified = False
+    out_of_order = False
+    for step in steps:
+        if step.status in {"pending", "pending_confirmation"}:
+            unverified = True
+        if step.status == "completed" and step.order is None:
+            unverified = True
+        for index in step.depends_on:
+            prior = by_index.get(index)
+            if prior is None:
+                missing = True
+            elif step.status == "completed" and prior.status != "completed":
+                out_of_order = True
+            elif prior.order is None:
+                unverified = True
+            elif step.order is not None and step.order <= prior.order:
+                out_of_order = True
+    statuses = [step.status for step in steps]
+    return {
+        "plan_task_count": len(steps),
+        "plan_incomplete": int(
+            missing
+            or out_of_order
+            or any(
+                status in {"failed", "partial", "invalid", "blocked", "omitted"}
+                for status in statuses
+            )
+        ),
+        "plan_dependency_error": int(out_of_order),
+        "plan_unverified": int(unverified),
+        "plan_invalid_calls": statuses.count("invalid"),
+    }
+
+
 class EvaluationEvidence:
     """One context per turn. Background reflection inherits this object via copy_context."""
 
@@ -129,13 +205,49 @@ class EvaluationEvidence:
         self.executor_model: str | None = None
         self._facts: dict[str, list[str]] = {}
         self._scope: list[str] = []
+        self._plan: list[_TaskResult] = []
         self._complete = False
         self.reflection_scheduled = False
         self._on_finish = on_finish
         self._on_saved = on_saved
 
+    def plan(
+        self,
+        kind: str,
+        status: str,
+        *,
+        index: int,
+        depends_on: Sequence[int] = (),
+        order: int | None = None,
+    ) -> None:
+        if len(self._plan) >= 4:
+            return
+        try:
+            row = _TaskResult.model_validate(
+                {
+                    "index": index,
+                    "kind": kind,
+                    "status": "completed" if status == "succeeded" else status,
+                    "depends_on": tuple(depends_on),
+                    "order": order,
+                }
+            )
+        except (TypeError, ValidationError):
+            logger.warning("Skipped invalid task evaluation evidence")
+            return
+        self._plan.append(row)
+
+    @property
+    def plan_results(self) -> tuple[dict[str, Any], ...]:
+        return tuple(
+            step.model_dump(mode="json") for step in sorted(self._plan, key=lambda s: s.index)
+        )
+
     def snapshot(self) -> dict[str, str]:
-        return {key: "；".join(values) for key, values in self._facts.items()}
+        data = {key: "；".join(values) for key, values in self._facts.items()}
+        if self._plan:
+            data["plan"] = json.dumps(self.plan_results, separators=(",", ":"))
+        return data
 
     def direct_reply(self, *, maps_available: bool) -> None:
         # This callback belongs only to the initial agent decision, never its tool follow-up.
@@ -259,6 +371,18 @@ _CURRENT: ContextVar[EvaluationEvidence | None] = ContextVar("evaluation_evidenc
 
 def current_evidence() -> EvaluationEvidence | None:
     return _CURRENT.get()
+
+
+@contextmanager
+def plan_evidence() -> Iterator[EvaluationEvidence]:
+    # Without an online judge only the bounded execution fields are collected.
+    evidence = current_evidence() or EvaluationEvidence()
+    yield evidence
+    if plan := evidence.snapshot().get("plan"):
+        metrics = plan_diagnostics(plan)
+        update_current_observation_metadata({"task_execution": evidence.plan_results, **metrics})
+        for name, value in metrics.items():
+            record_online_score(name, value)
 
 
 @contextmanager

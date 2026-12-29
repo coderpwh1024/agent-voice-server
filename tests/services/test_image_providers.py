@@ -180,3 +180,54 @@ async def test_image_qiniu_client_uses_https_for_management_and_upload(monkeypat
     assert await storage.upload(key, b"test", "image/png") == f"https://cdn.example.com/{key}"
     factory.assert_called_once_with("image-assets", preferred_scheme="https")
     assert uploader.upload.call_args.kwargs["key"] == key
+
+
+@pytest.mark.asyncio
+async def test_image_open_breaker_defers_only_unsent_jobs(monkeypatch):
+    from app.core.circuit_breaker import CircuitBreaker
+    from app.schemas.image import ImageStatus
+    from app.services.image import service
+
+    provider = AsyncMock()
+    provider.create.side_effect = ImageProviderError(uncertain=True)
+    breaker = CircuitBreaker(threshold=1)
+    monkeypatch.setattr(service, "get_breaker", lambda name: breaker)
+    repo = AsyncMock()
+    worker = service.ImageService(repo, provider, AsyncMock(), None, _settings())
+    claim = _claim()
+    await worker._advance(claim)
+    assert repo.settle.await_args.args[1].status == ImageStatus.SUBMISSION_UNKNOWN
+    assert not breaker.available
+    await worker._advance(claim.model_copy(update={"id": 2}))
+    deferred = repo.settle.await_args.args[1]
+    assert deferred.status == ImageStatus.QUEUED and deferred.delay_seconds > 0
+    provider.create.assert_awaited_once()
+    await worker._advance(claim.model_copy(update={"previous_status": ImageStatus.SUBMITTING}))
+    assert repo.settle.await_args.args[1].status == ImageStatus.SUBMISSION_UNKNOWN
+
+
+@pytest.mark.asyncio
+async def test_image_poll_outage_pauses_reads_and_preserves_provider_job(monkeypatch):
+    from app.core.circuit_breaker import CircuitBreaker
+    from app.schemas.image import ImageStatus
+    from app.services.image import service
+
+    breaker = CircuitBreaker(threshold=1)
+    monkeypatch.setattr(service, "get_breaker", lambda name: breaker)
+    provider = AsyncMock()
+    provider.query.side_effect = ImageProviderError(transient=True)
+    worker = service.ImageService(AsyncMock(), provider, AsyncMock(), None, _settings())
+    current = _claim().model_copy(
+        update={
+            "status": ImageStatus.RUNNING,
+            "previous_status": ImageStatus.RUNNING,
+            "provider_task_id": "test",
+        }
+    )
+    delay = await worker._provider_step(current)
+    assert delay.status == ImageStatus.RUNNING and delay.failure_count == 1
+    assert not breaker.available
+    paused = await worker._provider_step(current)
+    assert paused.status == ImageStatus.RUNNING and paused.delay_seconds > 0
+    provider.query.assert_awaited_once_with("test")
+    provider.create.assert_not_awaited()

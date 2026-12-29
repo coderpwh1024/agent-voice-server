@@ -21,6 +21,7 @@ VideoModel = Literal[
 
 
 class VideoStatus(StrEnum):
+    QUEUED = "QUEUED"
     SUBMITTING = "SUBMITTING"
     SUBMISSION_UNKNOWN = "SUBMISSION_UNKNOWN"
     PENDING = "PENDING"

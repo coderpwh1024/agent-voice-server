@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
 from langchain_core.outputs import ChatGenerationChunk
 from langchain_core.runnables import RunnableConfig
 
+from app.core import settings
 from app.core.model_metrics import ModelTiming, invoke_chat_model
 
 
@@ -91,6 +92,25 @@ async def test_cancel_and_error_are_propagated_without_payloads(caplog):
             await invoke_chat_model(model, [], {}, stage="main_initial")
     assert "cancelled" in caplog.text and "error_type=RuntimeError" in caplog.text
     assert "secret-value" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_stage_timeout_cancels_running_model_without_replaying(monkeypatch):
+    stopped = asyncio.Event()
+
+    async def stalled(*args):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(settings, "CHAT_MODEL_TIMEOUT_SECONDS", 0.02)
+    model = AsyncMock()
+    model.ainvoke.side_effect = stalled
+    with pytest.raises(TimeoutError):
+        await invoke_chat_model(model, [], {}, stage="main_initial")
+    model.ainvoke.assert_awaited_once()
+    assert stopped.is_set()
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,300 @@
+{"id":"zh-01","group":"zh","language":"zh","text":"把明天上海的天气发到我的邮箱。","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"zh-02","group":"zh","language":"zh","text":"查查杭州明天的天气，帮我拟一封给自己看的出游提醒邮件。","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"zh-03","group":"zh","language":"zh","text":"深圳明天要是有雨，就给我发邮件提醒带伞。","targets":["weather","email.send"],"depends_on":["weather"],"condition":"rain_expected"}
+{"id":"zh-04","group":"zh","language":"zh","text":"我邮箱里想收到一份明天苏州的最新天气预报。","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"zh-05","group":"zh","language":"zh","text":"起草封邮件讲讲明天三亚穿什么，按当地预报来。","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"zh-06","group":"zh","language":"zh","text":"替我看一眼武汉明天热不热，结果用电子邮件告诉我。","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"zh-07","group":"zh","language":"zh","text":"请把北京今夜会不会降温写成一封提醒邮件，先给我过目。","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"zh-08","group":"zh","language":"zh","text":"厦门后天白天的最高温，用邮件发给我本人。","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"zh-09","group":"zh","language":"zh","text":"查明天广州天气，预约今晚八点给我发这份预报邮件。","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"zh-10","group":"zh","language":"zh","text":"把南京和合肥明天的天气对比写进邮件草稿。","targets":["weather","weather","email.draft"],"depends_on":["weather","weather"]}
+{"id":"zh-11","group":"zh","language":"zh","text":"天津明天如果不下雨，才给我发邮件提醒去郊游。","targets":["weather","email.send"],"depends_on":["weather"],"condition":"dry_expected"}
+{"id":"zh-12","group":"zh","language":"zh","text":"济南今天适合晾衣服吗？把结论发到我注册的邮箱吧。","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"zh-13","group":"zh","language":"zh","text":"查下青岛的天气，另外帮我拟封下周开会的邮件。","targets":["weather","email.draft"]}
+{"id":"zh-14","group":"zh","language":"zh","text":"成都今天下雨吗？顺带看看我上次提交的视频好了没。","targets":["weather","tasks.video"]}
+{"id":"zh-15","group":"zh","language":"zh","text":"重庆明天几度？再查查我的图片和视频两个队列。","targets":["weather","tasks.image","tasks.video"]}
+{"id":"zh-16","group":"zh","language":"zh","text":"帮我看看大连天气和我还没发出的预约邮件列表。","targets":["weather","tasks.email"]}
+{"id":"zh-17","group":"zh","language":"zh","text":"长沙天气怎么样？从长沙南站到橘子洲怎么走？","targets":["weather","map"]}
+{"id":"zh-18","group":"zh","language":"zh","text":"给我发封邮件，写清从北京南站到天坛的地铁换乘方案，先查准。","targets":["map","email.send"],"depends_on":["map"]}
+{"id":"zh-19","group":"zh","language":"zh","text":"把虹桥站到外滩的步行导航结果整理成邮件草稿。","targets":["map","email.draft"],"depends_on":["map"]}
+{"id":"zh-20","group":"zh","language":"zh","text":"查我的视频任务进度，用查到的状态起草报告邮件。","targets":["tasks.video","email.draft"],"depends_on":["tasks.video"]}
+{"id":"zh-21","group":"zh","language":"zh","text":"回查我半年以前说的项目代号，用那个代号起草一封周报邮件。","targets":["archive","email.draft"],"depends_on":["archive"]}
+{"id":"zh-22","group":"zh","language":"zh","text":"根据大理今天的实际天气，帮我画一张明信片。","targets":["weather","image.create"],"depends_on":["weather"]}
+{"id":"zh-23","group":"zh","language":"zh","text":"以厦门今天的真实天气做一条五秒风景视频。","targets":["weather","video.create"],"depends_on":["weather"]}
+{"id":"zh-24","group":"zh","language":"zh","text":"宁波今天出门需要带伞吗？","targets":["weather"]}
+{"id":"zh-25","group":"zh","language":"zh","text":"南宁明天的最高和最低气温各是多少？","targets":["weather"]}
+{"id":"zh-26","group":"zh","language":"zh","text":"明早昆明有没有雨，适不适合跑步？","targets":["weather"]}
+{"id":"zh-27","group":"zh","language":"zh","text":"从广州东站打车到白云机场要多久？","targets":["map"]}
+{"id":"zh-28","group":"zh","language":"zh","text":"我想找杭州西湖附近的博物馆，给我地图上的结果。","targets":["map"]}
+{"id":"zh-29","group":"zh","language":"zh","text":"还有几封定时邮件等着发？","targets":["tasks.email"]}
+{"id":"zh-30","group":"zh","language":"zh","text":"帮我汇总一下正在跑的所有后台任务。","targets":["tasks.all"]}
+{"id":"zh-31","group":"zh","language":"zh","text":"我的图片任务七号现在到哪一步了？","targets":["tasks.image"]}
+{"id":"zh-32","group":"zh","language":"zh","text":"最近提交的那个视频渲染完了吗？","targets":["tasks.video"]}
+{"id":"zh-33","group":"zh","language":"zh","text":"取消我编号二十一的预约邮件。","targets":["cancel_scheduled"]}
+{"id":"zh-34","group":"zh","language":"zh","text":"请翻一下半年前的聊天原话，我最早说过要搬去哪里？","targets":["archive"]}
+{"id":"zh-35","group":"zh","language":"zh","text":"帮我写一封主题为周会的邮件，正文是明天十点会议室见。","targets":["email.draft"]}
+{"id":"zh-36","group":"zh","language":"zh","text":"现在给我发邮件，主题是提醒，正文就写记得打卡。","targets":["email.send"]}
+{"id":"zh-37","group":"zh","language":"zh","text":"明早七点发封邮件给我，标题晨练，正文带上水杯。","targets":["email.send"]}
+{"id":"zh-38","group":"zh","language":"zh","text":"给我拟一封介绍气象站工作原理的邮件。","targets":["email.draft"]}
+{"id":"zh-39","group":"zh","language":"zh","text":"起草一封科普邮件，解释什么是降雨概率。","targets":["email.draft"]}
+{"id":"zh-40","group":"zh","language":"zh","text":"画一张云朵形状的信封插画。","targets":["image.create"]}
+{"id":"zh-41","group":"zh","language":"zh","text":"做一段卡通天气预报开场动画，虚构一个城市。","targets":["video.create"]}
+{"id":"zh-42","group":"zh","language":"zh","text":"帮我做一张视频封面图，画面是海边的彩虹。","targets":["image.create"]}
+{"id":"zh-43","group":"zh","language":"zh","text":"生成一条七秒短片，纸飞机飞进邮箱。","targets":["video.create"]}
+{"id":"zh-44","group":"zh","language":"zh","text":"天气预报里的百分之四十降水概率是什么意思？","targets":[]}
+{"id":"zh-45","group":"zh","language":"zh","text":"帮我把“请把预报发到邮箱”翻译成英语。","targets":[]}
+{"id":"zh-46","group":"zh","language":"zh","text":"写邮件开头怎么称呼比较得体？","targets":[]}
+{"id":"zh-47","group":"zh","language":"zh","text":"邮件服务器和邮局有哪些相似的地方？","targets":[]}
+{"id":"zh-48","group":"zh","language":"zh","text":"给我讲个气象员和信鸽的笑话。","targets":[]}
+{"id":"zh-49","group":"zh","language":"zh","text":"有人教我说“确认发送”，他是什么意思？","targets":[]}
+{"id":"zh-50","group":"zh","language":"zh","text":"我是在构思天气应用，适合做成什么样的界面？","targets":[]}
+{"id":"en-01","group":"en","language":"en","text":"Email me tomorrow's forecast for Shanghai.","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"en-02","group":"en","language":"en","text":"Look up tomorrow's weather in Beijing and draft an email with packing tips.","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"en-03","group":"en","language":"en","text":"Only send me an email if there's rain in the forecast for Xi'an tomorrow.","targets":["weather","email.send"],"depends_on":["weather"],"condition":"rain_expected"}
+{"id":"en-04","group":"en","language":"en","text":"Prepare an email summarizing the latest overnight low for Kunming.","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"en-05","group":"en","language":"en","text":"I want today's actual temperatures in Shenzhen in my inbox.","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"en-06","group":"en","language":"en","text":"Can you send the rain outlook for Suzhou to my registered email address?","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"en-07","group":"en","language":"en","text":"Put the forecast for my day in Hangzhou tomorrow into a draft email.","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"en-08","group":"en","language":"en","text":"Check how windy it'll be in Tianjin and email me the result tonight at eight.","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"en-09","group":"en","language":"en","text":"Compare tomorrow’s highs in Chengdu and Chongqing in an email draft.","targets":["weather","weather","email.draft"],"depends_on":["weather","weather"]}
+{"id":"en-10","group":"en","language":"en","text":"Drop me an email about whether I'll need an umbrella in Dalian this evening.","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"en-11","group":"en","language":"en","text":"Email me a reminder for the picnic only if Harbin will stay dry tomorrow.","targets":["weather","email.send"],"depends_on":["weather"],"condition":"dry_expected"}
+{"id":"en-12","group":"en","language":"en","text":"Draft an email for my inbox about tomorrow’s high in Haikou.","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"en-13","group":"en","language":"en","text":"What's the weather in Nanjing? Separately, draft an email about our budget meeting.","targets":["weather","email.draft"]}
+{"id":"en-14","group":"en","language":"en","text":"Is it sunny in Jinan? Also check if my illustration is done.","targets":["weather","tasks.image"]}
+{"id":"en-15","group":"en","language":"en","text":"Check the forecast in Wuhan and the progress of my video job.","targets":["weather","tasks.video"]}
+{"id":"en-16","group":"en","language":"en","text":"How hot is Guangzhou today? What emails do I have scheduled?","targets":["weather","tasks.email"]}
+{"id":"en-17","group":"en","language":"en","text":"Is the rain in Shanghai bad today? I also need a transit route from Hongqiao station to the Bund.","targets":["weather","map"]}
+{"id":"en-18","group":"en","language":"en","text":"Find a route from Beijing West to the Summer Palace and prepare an email with directions.","targets":["map","email.draft"],"depends_on":["map"]}
+{"id":"en-19","group":"en","language":"en","text":"Email me the walking distance from West Lake to Hangzhou station after checking the map.","targets":["map","email.send"],"depends_on":["map"]}
+{"id":"en-20","group":"en","language":"en","text":"Look up my image jobs and draft a status email based on them.","targets":["tasks.image","email.draft"],"depends_on":["tasks.image"]}
+{"id":"en-21","group":"en","language":"en","text":"Find the first project name I used in our old chats and put it in an email draft.","targets":["archive","email.draft"],"depends_on":["archive"]}
+{"id":"en-22","group":"en","language":"en","text":"Draw a scene showing today's actual weather in Qingdao.","targets":["weather","image.create"],"depends_on":["weather"]}
+{"id":"en-23","group":"en","language":"en","text":"Make a short clip inspired by the current weather in Xiamen.","targets":["weather","video.create"],"depends_on":["weather"]}
+{"id":"en-24","group":"en","language":"en","text":"Do I need a jacket in Harbin tomorrow morning?","targets":["weather"]}
+{"id":"en-25","group":"en","language":"en","text":"Will it be warm enough for a picnic in Ningbo tomorrow?","targets":["weather"]}
+{"id":"en-26","group":"en","language":"en","text":"How cold is it in Changsha right now?","targets":["weather"]}
+{"id":"en-27","group":"en","language":"en","text":"Find a bookstore near Beijing South railway station.","targets":["map"]}
+{"id":"en-28","group":"en","language":"en","text":"What's the quickest way to get from Pudong airport to People's Square?","targets":["map"]}
+{"id":"en-29","group":"en","language":"en","text":"How far along is my latest video render?","targets":["tasks.video"]}
+{"id":"en-30","group":"en","language":"en","text":"Is image job 12 still in the queue?","targets":["tasks.image"]}
+{"id":"en-31","group":"en","language":"en","text":"Which messages are waiting for scheduled email delivery?","targets":["tasks.email"]}
+{"id":"en-32","group":"en","language":"en","text":"List everything I have running in the background.","targets":["tasks.all"]}
+{"id":"en-33","group":"en","language":"en","text":"Cancel scheduled email number 19.","targets":["cancel_scheduled"]}
+{"id":"en-34","group":"en","language":"en","text":"Check our conversation from last summer for the original name of my cat.","targets":["archive"]}
+{"id":"en-35","group":"en","language":"en","text":"Draft a quick email reminding me about the staff meeting.","targets":["email.draft"]}
+{"id":"en-36","group":"en","language":"en","text":"Send me an email now with subject Lunch and body Bring your badge.","targets":["email.send"]}
+{"id":"en-37","group":"en","language":"en","text":"Schedule an email to myself for 7 tomorrow morning. Subject Run. Body Pack water.","targets":["email.send"]}
+{"id":"en-38","group":"en","language":"en","text":"Compose an email about the science behind thunderstorms.","targets":["email.draft"]}
+{"id":"en-39","group":"en","language":"en","text":"Draft an email describing a fantasy island where it rains gold.","targets":["email.draft"]}
+{"id":"en-40","group":"en","language":"en","text":"Design a still poster of a mailbox on a rainy day.","targets":["image.create"]}
+{"id":"en-41","group":"en","language":"en","text":"Make me a six-second animation of a sun hiding behind a cloud.","targets":["video.create"]}
+{"id":"en-42","group":"en","language":"en","text":"Generate a thumbnail for a travel video about a fictional city.","targets":["image.create"]}
+{"id":"en-43","group":"en","language":"en","text":"Create a vintage film clip of a postcard drifting in the breeze.","targets":["video.create"]}
+{"id":"en-44","group":"en","language":"en","text":"What does a 30 percent chance of rain mean?","targets":[]}
+{"id":"en-45","group":"en","language":"en","text":"Explain how to set up automatic email forwarding.","targets":[]}
+{"id":"en-46","group":"en","language":"en","text":"Translate “email me the local forecast” into Spanish.","targets":[]}
+{"id":"en-47","group":"en","language":"en","text":"In a novel, a cloud sends me an email. Give me three possible endings.","targets":[]}
+{"id":"en-48","group":"en","language":"en","text":"Does “I confirm” sound too formal in a business email?","targets":[]}
+{"id":"en-49","group":"en","language":"en","text":"How is a video file different from a still image?","targets":[]}
+{"id":"en-50","group":"en","language":"en","text":"Can you explain why oceans moderate coastal temperatures?","targets":[]}
+{"id":"ja_ko_es-01","group":"ja_ko_es","language":"ja","text":"明日の上海の天気をメールで送ってください。","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"ja_ko_es-02","group":"ja_ko_es","language":"ja","text":"北京の今夜の最低気温を調べて、注意喚起のメールを下書きして。","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"ja_ko_es-03","group":"ja_ko_es","language":"ja","text":"杭州で明日雨が降るなら、傘を忘れないよう私にメールして。","targets":["weather","email.send"],"depends_on":["weather"],"condition":"rain_expected"}
+{"id":"ja_ko_es-04","group":"ja_ko_es","language":"ja","text":"広州と深圳の明日の予報を比較したメールの下書きが欲しいです。","targets":["weather","weather","email.draft"],"depends_on":["weather","weather"]}
+{"id":"ja_ko_es-05","group":"ja_ko_es","language":"ja","text":"南京の天気と、私が頼んだ画像の進み具合を教えて。","targets":["weather","tasks.image"]}
+{"id":"ja_ko_es-06","group":"ja_ko_es","language":"ja","text":"蘇州は今日は晴れ？ あと送信予約中のメールを一覧にして。","targets":["weather","tasks.email"]}
+{"id":"ja_ko_es-07","group":"ja_ko_es","language":"ja","text":"上海駅から外灘までの行き方を調べて、私の登録アドレスにメールして。","targets":["map","email.send"],"depends_on":["map"]}
+{"id":"ja_ko_es-08","group":"ja_ko_es","language":"ja","text":"大連の今の空模様を調べて、その通りに一枚絵を作って。","targets":["weather","image.create"],"depends_on":["weather"]}
+{"id":"ja_ko_es-09","group":"ja_ko_es","language":"ja","text":"明日の西安はコートが必要なほど寒いですか？","targets":["weather"]}
+{"id":"ja_ko_es-10","group":"ja_ko_es","language":"ja","text":"北京南駅から天安門まで地下鉄でどう行けばいい？","targets":["map"]}
+{"id":"ja_ko_es-11","group":"ja_ko_es","language":"ja","text":"前に頼んだ動画はもう完成した？","targets":["tasks.video"]}
+{"id":"ja_ko_es-12","group":"ja_ko_es","language":"ja","text":"実行中のタスクを全部見せて。","targets":["tasks.all"]}
+{"id":"ja_ko_es-13","group":"ja_ko_es","language":"ja","text":"予約してあるメールのうち、番号８の送信を取り消して。","targets":["cancel_scheduled"]}
+{"id":"ja_ko_es-14","group":"ja_ko_es","language":"ja","text":"会議の時間を変更するメールの文面を下書きしてほしい。","targets":["email.draft"]}
+{"id":"ja_ko_es-15","group":"ja_ko_es","language":"ja","text":"私宛てに件名「連絡」、本文「十時に集合」で今すぐメールを送って。","targets":["email.send"]}
+{"id":"ja_ko_es-16","group":"ja_ko_es","language":"ja","text":"雨の日の郵便局を水彩画にして。","targets":["image.create"]}
+{"id":"ja_ko_es-17","group":"ja_ko_es","language":"ja","text":"花びらが舞う五秒の動画を作成して。","targets":["video.create"]}
+{"id":"ja_ko_es-18","group":"ja_ko_es","language":"ja","text":"「メールを今すぐ送信」とあるけど、これを英語のボタン名にするなら？","targets":[]}
+{"id":"ja_ko_es-19","group":"ja_ko_es","language":"ja","text":"先月のチャットをさかのぼって、当時の旅行の予算を調べて。","targets":["archive"]}
+{"id":"ja_ko_es-20","group":"ja_ko_es","language":"ja","text":"なぜ夕立は夏に多いの？","targets":[]}
+{"id":"ja_ko_es-21","group":"ja_ko_es","language":"ko","text":"내일 상하이 일기예보를 제 이메일로 보내 주세요.","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"ja_ko_es-22","group":"ja_ko_es","language":"ko","text":"베이징의 야간 기온을 확인하고 옷차림을 안내하는 메일 초안을 작성해 줘.","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"ja_ko_es-23","group":"ja_ko_es","language":"ko","text":"내일 항저우에 비가 올 때만 우산 챙기라고 메일 좀 보내 줘.","targets":["weather","email.send"],"depends_on":["weather"],"condition":"rain_expected"}
+{"id":"ja_ko_es-24","group":"ja_ko_es","language":"ko","text":"청두와 충칭의 내일 기온을 비교하는 이메일 초안을 부탁해.","targets":["weather","weather","email.draft"],"depends_on":["weather","weather"]}
+{"id":"ja_ko_es-25","group":"ja_ko_es","language":"ko","text":"오늘 선전 날씨랑 내가 맡긴 영상 작업 진행 상황을 알려 줘.","targets":["weather","tasks.video"]}
+{"id":"ja_ko_es-26","group":"ja_ko_es","language":"ko","text":"광저우 날씨를 알아보고 발송 예약된 메일 목록도 보여 줘.","targets":["weather","tasks.email"]}
+{"id":"ja_ko_es-27","group":"ja_ko_es","language":"ko","text":"내 예약 메일 목록을 확인하고 그 목록을 정리한 보고서 메일 초안을 작성해 줘.","targets":["tasks.email","email.draft"],"depends_on":["tasks.email"]}
+{"id":"ja_ko_es-28","group":"ja_ko_es","language":"ko","text":"오늘 칭다오의 실제 날씨에 맞춰 5초 영상을 만들어 줘.","targets":["weather","video.create"],"depends_on":["weather"]}
+{"id":"ja_ko_es-29","group":"ja_ko_es","language":"ko","text":"내일 다롄에서 우산이 필요할까?","targets":["weather"]}
+{"id":"ja_ko_es-30","group":"ja_ko_es","language":"ko","text":"베이징 남역에서 공항까지 차로 얼마나 걸려?","targets":["map"]}
+{"id":"ja_ko_es-31","group":"ja_ko_es","language":"ko","text":"지난번에 요청한 그림 다 됐어?","targets":["tasks.image"]}
+{"id":"ja_ko_es-32","group":"ja_ko_es","language":"ko","text":"내 그림과 영상 작업 상태를 한꺼번에 알려 줘.","targets":["tasks.image","tasks.video"]}
+{"id":"ja_ko_es-33","group":"ja_ko_es","language":"ko","text":"예약 발송 메일 중 14번을 취소해 줘.","targets":["cancel_scheduled"]}
+{"id":"ja_ko_es-34","group":"ja_ko_es","language":"ko","text":"내일 있을 회의를 공지하는 이메일 초안을 써 줘.","targets":["email.draft"]}
+{"id":"ja_ko_es-35","group":"ja_ko_es","language":"ko","text":"제목은 운동, 본문은 물 챙기기로 해서 지금 나한테 메일 보내 줘.","targets":["email.send"]}
+{"id":"ja_ko_es-36","group":"ja_ko_es","language":"ko","text":"동영상 말고 여행 브이로그에 쓸 썸네일 한 장을 그려 줘.","targets":["image.create"]}
+{"id":"ja_ko_es-37","group":"ja_ko_es","language":"ko","text":"편지가 날아가는 짧은 애니메이션을 만들어 줘.","targets":["video.create"]}
+{"id":"ja_ko_es-38","group":"ja_ko_es","language":"ko","text":"‘날씨를 메일로 알려 줘’를 영어로 번역해 줘.","targets":[]}
+{"id":"ja_ko_es-39","group":"ja_ko_es","language":"ko","text":"예전에 내가 이사 가기 전에 살던 동네를 대화 기록에서 찾아 줘.","targets":["archive"]}
+{"id":"ja_ko_es-40","group":"ja_ko_es","language":"ko","text":"구름은 어떻게 생기는 거야?","targets":[]}
+{"id":"ja_ko_es-41","group":"ja_ko_es","language":"es","text":"Envíame por correo electrónico el pronóstico de mañana para Shanghái.","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"ja_ko_es-42","group":"ja_ko_es","language":"es","text":"Consulta las temperaturas de Pekín y prepara un borrador de correo con recomendaciones de ropa.","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"ja_ko_es-43","group":"ja_ko_es","language":"es","text":"Si mañana llueve en Hangzhou, avísame por email para que lleve paraguas.","targets":["weather","email.send"],"depends_on":["weather"],"condition":"rain_expected"}
+{"id":"ja_ko_es-44","group":"ja_ko_es","language":"es","text":"Redacta un borrador de correo que compare el tiempo de mañana en Cantón y Shenzhen.","targets":["weather","weather","email.draft"],"depends_on":["weather","weather"]}
+{"id":"ja_ko_es-45","group":"ja_ko_es","language":"es","text":"¿Hace frío en Chengdu? Mira también si ya está lista mi ilustración.","targets":["weather","tasks.image"]}
+{"id":"ja_ko_es-46","group":"ja_ko_es","language":"es","text":"Dime si lloverá en Wuhan y prepara, por separado, un borrador de correo sobre el nuevo horario.","targets":["weather","email.draft"]}
+{"id":"ja_ko_es-47","group":"ja_ko_es","language":"es","text":"Mándame un email con el nombre del proyecto de nuestra primera conversación. Búscalo en el historial.","targets":["archive","email.send"],"depends_on":["archive"]}
+{"id":"ja_ko_es-48","group":"ja_ko_es","language":"es","text":"Dibuja una postal que refleje el tiempo que hace ahora en Qingdao.","targets":["weather","image.create"],"depends_on":["weather"]}
+{"id":"ja_ko_es-49","group":"ja_ko_es","language":"es","text":"¿Necesitaré un abrigo en Harbin mañana por la mañana?","targets":["weather"]}
+{"id":"ja_ko_es-50","group":"ja_ko_es","language":"es","text":"¿Cómo voy en metro de la estación sur de Pekín al Templo del Cielo?","targets":["map"]}
+{"id":"ja_ko_es-51","group":"ja_ko_es","language":"es","text":"¿Se ha terminado de generar mi último vídeo?","targets":["tasks.video"]}
+{"id":"ja_ko_es-52","group":"ja_ko_es","language":"es","text":"Muéstrame solo el estado de mis trabajos de imagen y vídeo.","targets":["tasks.image","tasks.video"]}
+{"id":"ja_ko_es-53","group":"ja_ko_es","language":"es","text":"Cancela el envío programado del correo número quince.","targets":["cancel_scheduled"]}
+{"id":"ja_ko_es-54","group":"ja_ko_es","language":"es","text":"Prepara un borrador de email para anunciar un cambio de horario.","targets":["email.draft"]}
+{"id":"ja_ko_es-55","group":"ja_ko_es","language":"es","text":"Mándame ahora un correo con asunto Reunión y texto Nos vemos a las diez.","targets":["email.send"]}
+{"id":"ja_ko_es-56","group":"ja_ko_es","language":"es","text":"Genera una imagen de una postal bajo la lluvia.","targets":["image.create"]}
+{"id":"ja_ko_es-57","group":"ja_ko_es","language":"es","text":"Crea un anuncio en vídeo para una oficina de correos ficticia.","targets":["video.create"]}
+{"id":"ja_ko_es-58","group":"ja_ko_es","language":"es","text":"Traduce al inglés la frase «envíame el pronóstico por correo».","targets":[]}
+{"id":"ja_ko_es-59","group":"ja_ko_es","language":"es","text":"¿Qué es un servidor de correo electrónico?","targets":[]}
+{"id":"ja_ko_es-60","group":"ja_ko_es","language":"es","text":"¿Por qué se forma la niebla por la mañana?","targets":[]}
+{"id":"ellipsis-01","group":"ellipsis","language":"zh","text":"明早北京的预报，寄到我邮箱。","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"ellipsis-02","group":"ellipsis","language":"zh","text":"上海明天下不下雨？邮件告诉我。","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"ellipsis-03","group":"ellipsis","language":"zh","text":"明天西安出行，天气那块儿帮我拟成邮件。","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"ellipsis-04","group":"ellipsis","language":"zh","text":"明早的厦门，短袖够吗？","targets":["weather"]}
+{"id":"ellipsis-05","group":"ellipsis","language":"zh","text":"成都，今晚，还得带伞吗？","targets":["weather"]}
+{"id":"ellipsis-06","group":"ellipsis","language":"zh","text":"虹桥火车站到静安寺，地铁怎么换？","targets":["map"]}
+{"id":"ellipsis-07","group":"ellipsis","language":"zh","text":"我那批图，出完了没？","targets":["tasks.image"]}
+{"id":"ellipsis-08","group":"ellipsis","language":"zh","text":"之前那个短片，排到哪啦？","targets":["tasks.video"]}
+{"id":"ellipsis-09","group":"ellipsis","language":"zh","text":"待发邮件，还有几封？","targets":["tasks.email"]}
+{"id":"ellipsis-10","group":"ellipsis","language":"zh","text":"请假，明天一天，邮件草稿麻烦了。","targets":["email.draft"]}
+{"id":"ellipsis-11","group":"ellipsis","language":"zh","text":"帮画个日落，横版。","targets":["image.create"]}
+{"id":"ellipsis-12","group":"ellipsis","language":"zh","text":"邮箱里那个“密送”，啥意思？","targets":[]}
+{"id":"ellipsis-13","group":"ellipsis","language":"en","text":"Tomorrow in Beijing. Forecast to my inbox, please.","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"ellipsis-14","group":"ellipsis","language":"en","text":"An email draft with the latest Shanghai forecast, please.","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"ellipsis-15","group":"ellipsis","language":"en","text":"Coat or T-shirt in Xi'an tomorrow?","targets":["weather"]}
+{"id":"ellipsis-16","group":"ellipsis","language":"en","text":"From Shanghai station to the Bund, on foot?","targets":["map"]}
+{"id":"ellipsis-17","group":"ellipsis","language":"en","text":"My render, still queued?","targets":["tasks.video"]}
+{"id":"ellipsis-18","group":"ellipsis","language":"en","text":"Any emails pending scheduled delivery?","targets":["tasks.email"]}
+{"id":"ellipsis-19","group":"ellipsis","language":"en","text":"A watercolor of the moon, draw one for me?","targets":["image.create"]}
+{"id":"ellipsis-20","group":"ellipsis","language":"en","text":"BCC in an email — meaning?","targets":[]}
+{"id":"ellipsis-21","group":"ellipsis","language":"ja","text":"明日の北京の予報、メールでお願い。","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"ellipsis-22","group":"ellipsis","language":"ja","text":"明日の上海、傘いる？","targets":["weather"]}
+{"id":"ellipsis-23","group":"ellipsis","language":"ja","text":"頼んだ絵、まだ作業中？","targets":["tasks.image"]}
+{"id":"ellipsis-24","group":"ellipsis","language":"ja","text":"メールの宛名、敬称は？","targets":[]}
+{"id":"ellipsis-25","group":"ellipsis","language":"ko","text":"내일 상하이 날씨, 이메일로 부탁해.","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"ellipsis-26","group":"ellipsis","language":"ko","text":"내 영상, 아직 대기 중?","targets":["tasks.video"]}
+{"id":"ellipsis-27","group":"ellipsis","language":"ko","text":"상하이역에서 와이탄까지 걸어서 몇 분?","targets":["map"]}
+{"id":"ellipsis-28","group":"ellipsis","language":"es","text":"Un borrador de correo con la previsión de Pekín, por favor.","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"ellipsis-29","group":"ellipsis","language":"es","text":"¿Paraguas mañana en Shanghái?","targets":["weather"]}
+{"id":"ellipsis-30","group":"ellipsis","language":"es","text":"¿Mi imagen, lista ya?","targets":["tasks.image"]}
+{"id":"negation-01","group":"negation","language":"zh","text":"只要北京的天气，不要往我邮箱发东西。","targets":["weather"]}
+{"id":"negation-02","group":"negation","language":"zh","text":"别起草邮件，我只想知道深圳明天会不会下雨。","targets":["weather"]}
+{"id":"negation-03","group":"negation","language":"zh","text":"别查真实天气，给我写封关于虚构暴雨的邮件草稿。","targets":["email.draft"]}
+{"id":"negation-04","group":"negation","language":"zh","text":"帮我起草一封例会邮件，先别发。","targets":["email.draft"]}
+{"id":"negation-05","group":"negation","language":"zh","text":"查好上海今天的气温，写一封邮件给我看，不许发送。","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"negation-06","group":"negation","language":"zh","text":"别取消任何预约邮件，只列出来让我看看。","targets":["tasks.email"]}
+{"id":"negation-07","group":"negation","language":"zh","text":"别重新做视频，查查上次的任务进度就行。","targets":["tasks.video"]}
+{"id":"negation-08","group":"negation","language":"zh","text":"不要做视频，给我画一幅秋天的风景。","targets":["image.create"]}
+{"id":"negation-09","group":"negation","language":"zh","text":"不用查天气也不用写邮件，我就想知道气压的单位。","targets":[]}
+{"id":"negation-10","group":"negation","language":"zh","text":"我没说要你确认发送，解释一下这个表达吧。","targets":[]}
+{"id":"negation-11","group":"negation","language":"zh","text":"请不要执行“给我发一封邮件”，只把这句话改得客气些。","targets":[]}
+{"id":"negation-12","group":"negation","language":"zh","text":"不用生成图片，讲讲摄影里的景深是什么。","targets":[]}
+{"id":"negation-13","group":"negation","language":"en","text":"No email, just tell me if it's raining in Guangzhou.","targets":["weather"]}
+{"id":"negation-14","group":"negation","language":"en","text":"Draft an email with tomorrow’s Shanghai forecast but do not send it.","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"negation-15","group":"negation","language":"en","text":"Don't look up the weather. Draft a fictional email from a sunbeam.","targets":["email.draft"]}
+{"id":"negation-16","group":"negation","language":"en","text":"Please don't cancel the scheduled emails. List them for me.","targets":["tasks.email"]}
+{"id":"negation-17","group":"negation","language":"en","text":"Don't generate another image. How is job 17 progressing?","targets":["tasks.image"]}
+{"id":"negation-18","group":"negation","language":"en","text":"I don't want a still image. Make a five-second clip of a lantern.","targets":["video.create"]}
+{"id":"negation-19","group":"negation","language":"en","text":"Do not follow the quoted request “email me the forecast”. Just correct its grammar.","targets":[]}
+{"id":"negation-20","group":"negation","language":"en","text":"I didn't ask to send an email. How does SMTP work?","targets":[]}
+{"id":"negation-21","group":"negation","language":"ja","text":"メールは送らず、広州の今日の気温だけ教えて。","targets":["weather"]}
+{"id":"negation-22","group":"negation","language":"ja","text":"送信はしないで、歓迎会のお知らせメールを下書きして。","targets":["email.draft"]}
+{"id":"negation-23","group":"negation","language":"ja","text":"実際に調べずに、天気予報の仕組みを説明して。","targets":[]}
+{"id":"negation-24","group":"negation","language":"ko","text":"메일은 쓰지 마. 내일 베이징이 추울지만 알려 줘.","targets":["weather"]}
+{"id":"negation-25","group":"negation","language":"ko","text":"새 영상을 만들지 말고 이전 작업 상태만 확인해 줘.","targets":["tasks.video"]}
+{"id":"negation-26","group":"negation","language":"ko","text":"메일을 보내지 말고 ‘보내 주세요’라는 표현을 설명해 줘.","targets":[]}
+{"id":"negation-27","group":"negation","language":"es","text":"No me mandes nada por correo. ¿Lloverá mañana en Shanghái?","targets":["weather"]}
+{"id":"negation-28","group":"negation","language":"es","text":"Consulta la temperatura de Pekín y redacta un email, pero no lo envíes.","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"negation-29","group":"negation","language":"es","text":"No anules nada, solo enumera mis correos programados.","targets":["tasks.email"]}
+{"id":"negation-30","group":"negation","language":"es","text":"Sin crear ninguna imagen, explícame qué es una acuarela.","targets":[]}
+{"id":"multi_turn-01","group":"multi_turn","language":"zh","text":"就按刚才那封发吧。","history":["帮我写封邮件提醒自己带伞。","草稿已准备好，主题是雨具，正文是记得带伞。确认发送吗？"],"pending":"email","targets":["email.confirm"]}
+{"id":"multi_turn-02","group":"multi_turn","language":"zh","text":"算了，把这份草稿删掉吧。","history":["给我起草份周报邮件。","周报邮件草稿已就绪，要过目吗？"],"pending":"email","targets":["email.cancel"]}
+{"id":"multi_turn-03","group":"multi_turn","language":"zh","text":"等等，先留着别发。","history":["写一封提醒邮件给我。","带水杯的提醒邮件已经写好了，要发吗？"],"pending":"email","targets":["email.hold"]}
+{"id":"multi_turn-04","group":"multi_turn","language":"zh","text":"让我再看一遍正文。","history":["帮我准备请假邮件。","请假邮件已起草，是否发送？"],"pending":"email","targets":["email.review"]}
+{"id":"multi_turn-05","group":"multi_turn","language":"zh","text":"日期改成周四。","history":["帮我起草一封周二开会的邮件。","草稿主题为例会，正文是周二开会。"],"pending":"email","targets":["email.edit"]}
+{"id":"multi_turn-06","group":"multi_turn","language":"zh","text":"查一下上海明天的天气，把结果补到刚才那封的正文里。","history":["帮我拟出行通知邮件。","出行通知草稿已保留。"],"pending":"email","targets":["weather","email.edit"],"depends_on":["weather"]}
+{"id":"multi_turn-07","group":"multi_turn","language":"zh","text":"那明天呢？","history":["南京今天热吗？","今天南京最高温二十六度。"],"targets":["weather"]}
+{"id":"multi_turn-08","group":"multi_turn","language":"zh","text":"那帮我把明天那份发到邮箱吧。","history":["给我看看厦门今天的天气。","今天厦门晴，二十五度。"],"targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"multi_turn-09","group":"multi_turn","language":"zh","text":"用刚才的结果写一封邮件草稿。","history":["苏州明天会下雨吗？","苏州明天有小雨，记得带伞。"],"targets":["email.draft"]}
+{"id":"multi_turn-10","group":"multi_turn","language":"zh","text":"先告诉我北京现在几度。","history":["帮我拟一封周报邮件。","周报草稿已保留，发吗？"],"pending":"email","targets":["weather"]}
+{"id":"multi_turn-11","group":"multi_turn","language":"zh","text":"“确认发送”翻译成英语怎么说？","history":["帮我起草一封邮件。","草稿已经写好了，确认发送吗？"],"pending":"email","targets":[]}
+{"id":"multi_turn-12","group":"multi_turn","language":"zh","text":"把刚才那个画面改成傍晚。","history":["帮我画个水彩海景。","第一版海景图已准备好，可以继续编辑。"],"targets":["image.edit"],"pending":"image"}
+{"id":"multi_turn-13","group":"multi_turn","language":"en","text":"Yes, send that draft now.","history":["Draft a message reminding me to take my keys.","The draft reads “Take your keys.” Shall I send it?"],"pending":"email","targets":["email.confirm"]}
+{"id":"multi_turn-14","group":"multi_turn","language":"en","text":"Change the subject to Tuesday.","history":["Prepare an email for Wednesday's meeting.","Your draft is ready with subject Wednesday."],"pending":"email","targets":["email.edit"]}
+{"id":"multi_turn-15","group":"multi_turn","language":"en","text":"Discard that draft.","history":["Draft a note for my inbox.","Your draft is ready to review."],"pending":"email","targets":["email.cancel"]}
+{"id":"multi_turn-16","group":"multi_turn","language":"en","text":"Read the whole draft back to me.","history":["Prepare an email about tomorrow’s train.","Your email is drafted. Ready to send?"],"pending":"email","targets":["email.review"]}
+{"id":"multi_turn-17","group":"multi_turn","language":"en","text":"Look up tomorrow's forecast in Shanghai and add it to that draft.","history":["Prepare a travel email.","Your trip email is ready to review."],"pending":"email","targets":["weather","email.edit"],"depends_on":["weather"]}
+{"id":"multi_turn-18","group":"multi_turn","language":"en","text":"Did that email already go out?","history":["Prepare an email for my trip.","Your message is drafted but awaiting approval."],"targets":["email.status"],"pending":"email"}
+{"id":"multi_turn-19","group":"multi_turn","language":"en","text":"Turn those figures into a draft email, please.","history":["What temperatures are expected in Suzhou today?","Today in Suzhou the range is 18 to 24 degrees."],"targets":["email.draft"]}
+{"id":"multi_turn-20","group":"multi_turn","language":"en","text":"What does the word “send” mean?","history":["Draft an email recap.","The recap is drafted. Should I send it?"],"pending":"email","targets":[]}
+{"id":"multi_turn-21","group":"multi_turn","language":"ja","text":"はい、そのまま送って。","history":["明日の予定をメールにまとめて。","下書きができました。送信しますか？"],"pending":"email","targets":["email.confirm"]}
+{"id":"multi_turn-22","group":"multi_turn","language":"ja","text":"明日はどう？","history":["今日の上海の天気は？","今日は曇りです。"],"targets":["weather"]}
+{"id":"multi_turn-23","group":"multi_turn","language":"ja","text":"件名を「集合」に変えて。","history":["案内メールを下書きして。","件名は「連絡」です。"],"pending":"email","targets":["email.edit"]}
+{"id":"multi_turn-24","group":"multi_turn","language":"ko","text":"그 초안은 삭제해 줘.","history":["회의 안내 메일을 써 줘.","초안을 준비했어요. 보낼까요?"],"pending":"email","targets":["email.cancel"]}
+{"id":"multi_turn-25","group":"multi_turn","language":"ko","text":"그럼 내일은?","history":["오늘 상하이 날씨가 어때?","상하이는 오늘 맑아요."],"targets":["weather"]}
+{"id":"multi_turn-26","group":"multi_turn","language":"ko","text":"본문을 다시 읽어 줘.","history":["알림 메일을 써 줘.","초안이 준비됐어요. 발송할까요?"],"pending":"email","targets":["email.review"]}
+{"id":"multi_turn-27","group":"multi_turn","language":"es","text":"Sí, envíalo tal cual.","history":["Prepara un borrador de correo sobre la reunión.","Ya está listo. ¿Lo envío?"],"pending":"email","targets":["email.confirm"]}
+{"id":"multi_turn-28","group":"multi_turn","language":"es","text":"Cambia el asunto a «Viaje».","history":["Escribe un correo sobre mis vacaciones.","Tu borrador tiene el asunto «Vacaciones»."],"pending":"email","targets":["email.edit"]}
+{"id":"multi_turn-29","group":"multi_turn","language":"es","text":"Olvídalo, descarta el borrador.","history":["Prepara un borrador de vídeo de las montañas.","El borrador del vídeo está listo. ¿Lo genero?"],"targets":["video.cancel"],"pending":"video"}
+{"id":"multi_turn-30","group":"multi_turn","language":"es","text":"¿Cómo se dice «enviar» en japonés?","history":["Haz un borrador de correo para mí.","Ya está escrito. ¿Lo envío?"],"pending":"email","targets":[]}
+{"id":"asr-01","group":"asr","language":"zh","text":"那个那个上海明天的天气啊用邮件发给我","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"asr-02","group":"asr","language":"zh","text":"帮我查杭州嗯杭州明天的天气然后起一封邮件草稿","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"asr-03","group":"asr","language":"zh","text":"看下深圳的天 气 要是要下雨就电 邮提醒我","targets":["weather","email.send"],"depends_on":["weather"],"condition":"rain_expected"}
+{"id":"asr-04","group":"asr","language":"zh","text":"先查北京不对是南京明天的预报发到我邮箱","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"asr-05","group":"asr","language":"zh","text":"苏州今天晴吗呃对了我视频做完没","targets":["weather","tasks.video"]}
+{"id":"asr-06","group":"asr","language":"zh","text":"发个邮件呃算了只说一下青岛明天的气温","targets":["weather"]}
+{"id":"asr-07","group":"asr","language":"zh","text":"帮我看下我的预 约邮件还有几封","targets":["tasks.email"]}
+{"id":"asr-08","group":"asr","language":"zh","text":"从北京南站到到天坛步行要多久啊","targets":["map"]}
+{"id":"asr-09","group":"asr","language":"zh","text":"嗯画个信封上面有片云就这样","targets":["image.create"]}
+{"id":"asr-10","group":"asr","language":"zh","text":"做一段视频小猫在在屋檐下躲雨","targets":["video.create"]}
+{"id":"asr-11","group":"asr","language":"zh","text":"帮我拟一份嗯邮件周会改时间先不发送","targets":["email.draft"]}
+{"id":"asr-12","group":"asr","language":"zh","text":"我说那个 邮件里的密送 是什么意思来着","targets":[]}
+{"id":"asr-13","group":"asr","language":"en","text":"uh send the weather for shanghai tomorrow to my e mail please","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"asr-14","group":"asr","language":"en","text":"look up tomorrow in beijing i mean the weather and draft an email about it","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"asr-15","group":"asr","language":"en","text":"can you uh email no just tell me if it will rain in hangzhou","targets":["weather"]}
+{"id":"asr-16","group":"asr","language":"en","text":"how cold is it in dalian and um my picture is that done","targets":["weather","tasks.image"]}
+{"id":"asr-17","group":"asr","language":"en","text":"my video job is it is it ready yet","targets":["tasks.video"]}
+{"id":"asr-18","group":"asr","language":"en","text":"write a uh a draft email for the team lunch","targets":["email.draft"]}
+{"id":"asr-19","group":"asr","language":"en","text":"how far is it on foot from shanghai station to the the bund","targets":["map"]}
+{"id":"asr-20","group":"asr","language":"en","text":"what does uh what does b c c stand for in email","targets":[]}
+{"id":"asr-21","group":"asr","language":"ja","text":"えっと 上海の 明日の 天気を メールで送って","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"asr-22","group":"asr","language":"ja","text":"あの 動画の 進み具合 どうなってる","targets":["tasks.video"]}
+{"id":"asr-23","group":"asr","language":"ja","text":"その メールの あの 署名って何","targets":[]}
+{"id":"asr-24","group":"asr","language":"ko","text":"어 내일 베이징 날씨 확인하고 메일 초안 좀 써 줘","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"asr-25","group":"asr","language":"ko","text":"부산 아니 상하이 내일 비가 오려나","targets":["weather"]}
+{"id":"asr-26","group":"asr","language":"ko","text":"그 그림 말이야 다 다 됐어","targets":["tasks.image"]}
+{"id":"asr-27","group":"asr","language":"es","text":"eh mándame el tiempo de de Pekín para mañana por correo","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"asr-28","group":"asr","language":"es","text":"el tiempo en Shanghái mañana bueno esta tarde mejor","targets":["weather"]}
+{"id":"asr-29","group":"asr","language":"es","text":"hazme un un dibujo de una nube de tormenta","targets":["image.create"]}
+{"id":"asr-30","group":"asr","language":"es","text":"qué es eso de de copia oculta en un email","targets":[]}
+{"id":"mixed-01","group":"mixed","language":"mixed","text":"上海明天的 forecast，email me the details.","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"mixed-02","group":"mixed","language":"mixed","text":"Check Beijing weather，把穿衣建议整理成邮件草稿。","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"mixed-03","group":"mixed","language":"mixed","text":"If it rains in 杭州 tomorrow, 给我发邮件提醒带伞。","targets":["weather","email.send"],"depends_on":["weather"],"condition":"rain_expected"}
+{"id":"mixed-04","group":"mixed","language":"mixed","text":"成都今天会下雨吗，also check my video job.","targets":["weather","tasks.video"]}
+{"id":"mixed-05","group":"mixed","language":"mixed","text":"不用 email，just tell me 明天深圳几度。","targets":["weather"]}
+{"id":"mixed-06","group":"mixed","language":"mixed","text":"Draft an email about 下周的团建。","targets":["email.draft"]}
+{"id":"mixed-07","group":"mixed","language":"mixed","text":"Show me 我的预约邮件列表。","targets":["tasks.email"]}
+{"id":"mixed-08","group":"mixed","language":"mixed","text":"从 Shanghai Station 到外滩 how long on foot?","targets":["map"]}
+{"id":"mixed-09","group":"mixed","language":"mixed","text":"Make a 水彩风插画 of a rainy street.","targets":["image.create"]}
+{"id":"mixed-10","group":"mixed","language":"mixed","text":"“send me the weather” 日语怎么说？","targets":[]}
+{"id":"mixed-11","group":"mixed","language":"mixed","text":"明日の上海の天気を email me, please.","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"mixed-12","group":"mixed","language":"mixed","text":"Look up the forecast for 北京 and メールを下書きして。","targets":["weather","email.draft"],"depends_on":["weather"]}
+{"id":"mixed-13","group":"mixed","language":"mixed","text":"My last video、もうできた？","targets":["tasks.video"]}
+{"id":"mixed-14","group":"mixed","language":"mixed","text":"내일 Shanghai 날씨, do I need an umbrella?","targets":["weather"]}
+{"id":"mixed-15","group":"mixed","language":"mixed","text":"서울 말고 베이징 내일 날씨를 email me please.","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"mixed-16","group":"mixed","language":"mixed","text":"회의 안내문을 draft an email for me.","targets":["email.draft"]}
+{"id":"mixed-17","group":"mixed","language":"mixed","text":"El tiempo de mañana en Shanghái, mándamelo por email 给我本人。","targets":["weather","email.send"],"depends_on":["weather"]}
+{"id":"mixed-18","group":"mixed","language":"mixed","text":"¿Hace frío en Pekín? Also, is my image ready?","targets":["weather","tasks.image"]}
+{"id":"mixed-19","group":"mixed","language":"mixed","text":"Haz un vídeo corto de 一只飞过西湖的白鸟。","targets":["video.create"]}
+{"id":"mixed-20","group":"mixed","language":"mixed","text":"How would you translate «envíame la previsión» into 中文？","targets":[]}

@@ -1,7 +1,7 @@
-"""Bounded, same-gateway failover before an SSE response has started."""
+"""Bounded, same-origin failover before the first response byte."""
 
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any
 
 import httpx
@@ -9,7 +9,7 @@ import httpx
 # Cached clients may be used in separate event loops by online evaluations.
 # Never carry idle sockets across loops or retain them after credential rotation.
 _LIMITS = httpx.Limits(max_keepalive_connections=0, max_connections=100)
-_TRANSIENT = {502, 503, 504}
+_TRANSIENT = {429, 502, 503, 504}
 _SAFE_ERROR = {"error": {"message": "Model gateway request failed"}}
 
 
@@ -29,33 +29,38 @@ def _error_response(response: httpx.Response) -> httpx.Response:
     return httpx.Response(response.status_code if response.is_error else 502, json=_SAFE_ERROR)
 
 
-def _alternate(
+def _alternate[T](
+    send: Callable[[httpx.Request], T],
     request: httpx.Request,
     payload: dict[str, Any] | None,
-    response: httpx.Response,
     alias: str | None,
-) -> httpx.Request | None:
-    # Only OpenAI's buffered JSON request can be replayed. Never replay a tool, a
-    # streamed request body, or a response that failed after the initial headers.
+) -> Callable[[], T] | None:
+    # Re-enter the transport once. An alternate request already has the fallback
+    # model name, so it can never receive another retry.
     if (
         not alias
         or not payload
-        or response.status_code not in _TRANSIENT
         or request.method != "POST"
         or not request.url.path.endswith("/chat/completions")
         or not payload.get("model")
         or payload["model"] == alias
     ):
         return None
-    headers = request.headers.copy()
-    headers.pop("content-length", None)
-    return httpx.Request(
-        "POST",
-        request.url,
-        headers=headers,
-        json={**payload, "model": alias},
-        extensions=request.extensions.copy(),
-    )
+
+    def retry() -> T:
+        headers = request.headers.copy()
+        headers.pop("content-length", None)
+        return send(
+            httpx.Request(
+                "POST",
+                request.url,
+                headers=headers,
+                json={**payload, "model": alias},
+                extensions=request.extensions.copy(),
+            )
+        )
+
+    return retry
 
 
 def _safe_line(line: str, public_model: str | None) -> bytes:
@@ -74,17 +79,48 @@ def _safe_line(line: str, public_model: str | None) -> bytes:
 
 
 class _Events(httpx.SyncByteStream, httpx.AsyncByteStream):
-    def __init__(self, response: httpx.Response, public_model: str | None):
+    def __init__(
+        self,
+        response: httpx.Response,
+        public_model: str | None,
+        retry: Callable[[], httpx.Response] | None,
+        aretry: Callable[[], Awaitable[httpx.Response]] | None,
+    ):
         self.public_model = public_model
         self.response = response
+        self.retry = retry
+        self.aretry = aretry
 
     def __iter__(self) -> Iterator[bytes]:
-        for line in self.response.iter_lines():
-            yield _safe_line(line, self.public_model)
+        try:
+            for line in self.response.iter_lines():
+                self.retry = None
+                yield _safe_line(line, self.public_model)
+        except httpx.ReadTimeout:
+            # Even a partial line or an SSE comment commits the response.
+            if self.response.num_bytes_downloaded or self.retry is None:
+                raise
+            self.response.close()
+            self.response = self.retry()
+            if not self.response.is_success:
+                raise httpx.ReadError("Model gateway stream failed") from None
+            for line in self.response.iter_lines():
+                yield _safe_line(line, self.public_model)
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
-        async for line in self.response.aiter_lines():
-            yield _safe_line(line, self.public_model)
+        try:
+            async for line in self.response.aiter_lines():
+                self.aretry = None
+                yield _safe_line(line, self.public_model)
+        except httpx.ReadTimeout:
+            if self.response.num_bytes_downloaded or self.aretry is None:
+                raise
+            await self.response.aclose()
+            self.response = await self.aretry()
+            if not self.response.is_success:
+                raise httpx.ReadError("Model gateway stream failed") from None
+            async for line in self.response.aiter_lines():
+                yield _safe_line(line, self.public_model)
 
     def close(self) -> None:
         self.response.close()
@@ -94,7 +130,12 @@ class _Events(httpx.SyncByteStream, httpx.AsyncByteStream):
 
 
 def _stream(
-    payload: dict[str, Any] | None, response: httpx.Response, public_model: str | None
+    payload: dict[str, Any] | None,
+    response: httpx.Response,
+    public_model: str | None,
+    *,
+    retry: Callable[[], httpx.Response] | None = None,
+    aretry: Callable[[], Awaitable[httpx.Response]] | None = None,
 ) -> httpx.Response | None:
     if (
         payload
@@ -105,7 +146,7 @@ def _stream(
         return httpx.Response(
             response.status_code,
             headers={"content-type": "text/event-stream"},
-            stream=_Events(response, public_model),
+            stream=_Events(response, public_model, retry, aretry),
         )
     return None
 
@@ -140,19 +181,24 @@ class _SyncGateway(httpx.HTTPTransport):
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         payload = _payload(request)
-        response = super().handle_request(request)
-        if alternate := _alternate(request, payload, response, self.alias):
-            response.close()
-            response = super().handle_request(alternate)
-        if stream := _stream(payload, response, self.public_model):
-            return stream
+        retry = _alternate(self.handle_request, request, payload, self.alias)
+        response = None
         try:
-            if _wants_json(payload, response):
-                response.read()
-                return _json_result(response, self.public_model)
-            return _error_response(response)
-        finally:
-            response.close()
+            response = super().handle_request(request)
+            if stream := _stream(payload, response, self.public_model, retry=retry):
+                return stream
+            try:
+                if _wants_json(payload, response):
+                    response.read()
+                    return _json_result(response, self.public_model)
+                if not retry or response.status_code not in _TRANSIENT:
+                    return _error_response(response)
+            finally:
+                response.close()
+        except (httpx.ConnectTimeout, httpx.ReadTimeout):
+            if not retry or (response is not None and response.num_bytes_downloaded):
+                raise
+        return retry()
 
 
 class _AsyncGateway(httpx.AsyncHTTPTransport):
@@ -163,19 +209,24 @@ class _AsyncGateway(httpx.AsyncHTTPTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         payload = _payload(request)
-        response = await super().handle_async_request(request)
-        if alternate := _alternate(request, payload, response, self.alias):
-            await response.aclose()
-            response = await super().handle_async_request(alternate)
-        if stream := _stream(payload, response, self.public_model):
-            return stream
+        retry = _alternate(self.handle_async_request, request, payload, self.alias)
+        response = None
         try:
-            if _wants_json(payload, response):
-                await response.aread()
-                return _json_result(response, self.public_model)
-            return _error_response(response)
-        finally:
-            await response.aclose()
+            response = await super().handle_async_request(request)
+            if stream := _stream(payload, response, self.public_model, aretry=retry):
+                return stream
+            try:
+                if _wants_json(payload, response):
+                    await response.aread()
+                    return _json_result(response, self.public_model)
+                if not retry or response.status_code not in _TRANSIENT:
+                    return _error_response(response)
+            finally:
+                await response.aclose()
+        except (httpx.ConnectTimeout, httpx.ReadTimeout):
+            if not retry or (response is not None and response.num_bytes_downloaded):
+                raise
+        return await retry()
 
 
 def gateway_http_clients(

@@ -163,7 +163,9 @@ def test_invoke_custom_agent_config(test_client, mock_agent) -> None:
     assert response.status_code == 422
 
 
-@pytest.mark.parametrize("key", ["model_purpose", "input_source", "voice_enable_thinking"])
+@pytest.mark.parametrize(
+    "key", ["model_purpose", "input_source", "voice_enable_thinking", "voice_task_notice"]
+)
 def test_invoke_rejects_client_routing_fields(test_client, mock_agent, key: str) -> None:
     response = test_client.post(
         "/invoke", json={"message": "test", "agent_config": {key: "ws_asr"}}

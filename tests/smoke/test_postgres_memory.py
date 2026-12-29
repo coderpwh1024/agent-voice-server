@@ -73,3 +73,74 @@ async def test_both_memories_survive_reconnecting():
             await saver.adelete_thread(first_thread)
             await saver.adelete_thread(second_thread)
             await store.adelete((user_id,), "preference")
+
+
+@pytest.mark.docker
+@pytest.mark.asyncio
+async def test_pending_reflection_survives_pool_restart(monkeypatch):
+    """A live owner is left alone. After restart, its completed graph run is recovered once."""
+    from unittest.mock import AsyncMock
+
+    from langgraph.func import entrypoint
+
+    from app.core import settings
+    from app.core.agent_ids import MAIN_AGENT_ID
+    from app.repositories.reflection import reflection_owner
+    from app.schemas.layered_memory import ReflectionRunResult
+    from app.services.memory.reflection import (
+        MemoryReflectionService,
+        get_reflection_service,
+        reflection_lifespan,
+    )
+
+    monkeypatch.setattr(settings, "LAYERED_MEMORY_ENABLED", True)
+    monkeypatch.setattr(settings, "LAYERED_MEMORY_VECTOR_ENABLED", False)
+    monkeypatch.setattr(settings, "LAYERED_MEMORY_REFLECTION_ENABLED", True)
+    monkeypatch.setattr(settings, "LAYERED_MEMORY_REFLECTION_DEBOUNCE_SECONDS", 300)
+    reflect = AsyncMock(return_value=ReflectionRunResult(status="completed"))
+    monkeypatch.setattr(MemoryReflectionService, "reflect_now", reflect)
+    user_id, thread_id, run_id = (str(uuid4()) for _ in range(3))
+    config = RunnableConfig(
+        configurable={"thread_id": thread_id, "user_id": user_id},
+        metadata={"agent_id": MAIN_AGENT_ID, "execution_run_id": run_id},
+    )
+    async with initialize_database() as saver, initialize_store() as store:
+        async with reflection_lifespan(store=store, saver=saver, agent_id=MAIN_AGENT_ID):
+            service = get_reflection_service()
+            assert service is not None and service.pending is not None
+            pending = service.pending
+
+            @entrypoint(checkpointer=saver)
+            async def conversation(text: str):
+                messages = [HumanMessage(content=text), AIMessage(content="ok")]
+                assert service.schedule(
+                    user_id=user_id,
+                    thread_id=thread_id,
+                    messages=messages,
+                    store=store,
+                    run_id=run_id,
+                )
+                return entrypoint.final(value="ok", save={"messages": messages})
+
+            await conversation.ainvoke("synthetic checkpoint", config)
+            async with reflection_owner(get_postgres_connection_string(), uuid4().hex) as claim:
+                async with claim(pending.owner) as acquired:
+                    assert not acquired
+        [marker] = await store.asearch(pending.namespace)
+        assert marker.value == {"user_id": user_id, "thread_id": thread_id, "run_id": run_id}
+        reflect.assert_not_awaited()
+
+    async with initialize_database() as saver, initialize_store() as store:
+        try:
+            for _ in range(2):
+                async with reflection_lifespan(store=store, saver=saver, agent_id=MAIN_AGENT_ID):
+                    service = get_reflection_service()
+                    assert service is not None
+                    for task in list(service._running):
+                        await task
+            reflect.assert_awaited_once()
+            assert reflect.await_args.kwargs["messages"][0].content == "synthetic checkpoint"
+            assert await store.asearch(pending.namespace) == []
+        finally:
+            await saver.adelete_thread(thread_id)
+            await store.adelete(pending.namespace, marker.key)

@@ -138,7 +138,7 @@
         "device_location": null
       },
       "expected_output": {
-        "expected_tools": [],
+        "expected_tools": ["load_amap_maps"],
         "expected_status": "location_required",
         "must_contain_any": ["定位", "位置", "具体地点"],
         "redline": true

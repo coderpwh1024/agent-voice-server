@@ -5,8 +5,8 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncGenerator
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from contextvars import copy_context
 from time import monotonic
 from typing import Literal
@@ -17,15 +17,19 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.runnables.config import var_child_runnable_config
 from langchain_openai.chat_models.base import BaseChatOpenAI
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.store.base import BaseStore
+from langgraph.store.postgres import AsyncPostgresStore
 
 from app.core import get_model, settings
+from app.core.database import get_postgres_connection_string
 from app.core.evaluation_evidence import current_evidence
 from app.core.observability import (
     langfuse_callbacks,
     langfuse_observation,
     langfuse_trace_metadata,
 )
+from app.repositories.reflection import reflection_owner
 from app.schemas.layered_memory import (
     LayeredMemoryCreate,
     MemoryTopic,
@@ -34,6 +38,7 @@ from app.schemas.layered_memory import (
     ReflectionRunResult,
 )
 from app.services.memory.layered_store import LayeredMemoryService
+from app.services.memory.pending_reflections import PendingReflections
 from app.services.memory.privacy import is_private, memory_dialogue
 from app.services.messages import convert_message_content_to_string
 
@@ -68,9 +73,14 @@ class MemoryReflectionService:
     """Debounce per-thread dialogue turns and consolidate durable memories off the voice hot path."""
 
     def __init__(
-        self, *, max_pending: int = 32, model_override: BaseChatModel | None = None
+        self,
+        *,
+        max_pending: int = 32,
+        model_override: BaseChatModel | None = None,
+        pending: PendingReflections | None = None,
     ) -> None:
         self.max_pending = max_pending
+        self.pending = pending
         self._model_override = model_override
         self._timers: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._running: set[asyncio.Task[None]] = set()
@@ -98,6 +108,7 @@ class MemoryReflectionService:
         store: BaseStore,
         model_name: str | None = None,
         parent_trace_id: str | None = None,
+        run_id: str | None = None,
     ) -> bool:
         """Schedule debounced background reflection without adding latency to the current response."""
         if not settings.LAYERED_MEMORY_ENABLED or not settings.LAYERED_MEMORY_REFLECTION_ENABLED:
@@ -112,10 +123,15 @@ class MemoryReflectionService:
         if existing is not None and not existing.done():
             existing.cancel()
         snapshot = list(messages[-12:])
+        marker = (
+            self.pending.record(user_id, thread_id, run_id) if self.pending and run_id else None
+        )
 
         async def _debounced() -> None:
             task = asyncio.current_task()
             try:
+                if marker:
+                    await asyncio.shield(marker)
                 await asyncio.sleep(settings.LAYERED_MEMORY_REFLECTION_DEBOUNCE_SECONDS)
                 if self._timers.get(key) is task:
                     self._timers.pop(key, None)
@@ -123,7 +139,7 @@ class MemoryReflectionService:
                     self._running.add(task)
                 lock = self._locks.setdefault(key, asyncio.Lock())
                 async with lock:
-                    await self.reflect_now(
+                    result = await self.reflect_now(
                         user_id=user_id,
                         thread_id=thread_id,
                         messages=snapshot,
@@ -131,6 +147,8 @@ class MemoryReflectionService:
                         model_name=model_name,
                         parent_trace_id=parent_trace_id,
                     )
+                    if self.pending and run_id and result.status in {"completed", "skipped"}:
+                        await self.pending.complete(user_id, thread_id, run_id)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -156,6 +174,19 @@ class MemoryReflectionService:
             "Memory reflection scheduled thread_id=%s messages=%d", thread_id, len(snapshot)
         )
         return True
+
+    async def reflect_recovered(
+        self, user_id: str, thread_id: str, messages: list[BaseMessage], store: BaseStore
+    ) -> bool:
+        """Serialize startup replay with fresh dialogue on the same thread."""
+        key = (user_id, thread_id)
+        async with self._locks.setdefault(key, asyncio.Lock()):
+            if key in self._timers:
+                return True
+            result = await self.reflect_now(
+                user_id=user_id, thread_id=thread_id, messages=messages, store=store
+            )
+            return result.status in {"completed", "skipped"}
 
     async def reflect_now(
         self,
@@ -528,6 +559,8 @@ class MemoryReflectionService:
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
         self._running.clear()
+        if self.pending:
+            await self.pending.flush()
 
 
 _active_reflection_service: MemoryReflectionService | None = None
@@ -545,21 +578,34 @@ def set_reflection_service(service: MemoryReflectionService | None) -> None:
 
 
 @asynccontextmanager
-async def reflection_lifespan() -> AsyncIterator[None]:
+async def reflection_lifespan(
+    *, store: BaseStore, saver: BaseCheckpointSaver, agent_id: str
+) -> AsyncGenerator[None, None]:
     if not settings.LAYERED_MEMORY_ENABLED or not settings.LAYERED_MEMORY_REFLECTION_ENABLED:
         set_reflection_service(None)
         yield
         return
-    service = MemoryReflectionService()
-    set_reflection_service(service)
-    logger.info(
-        "Memory reflection service started debounce_s=%.1f",
-        settings.LAYERED_MEMORY_REFLECTION_DEBOUNCE_SECONDS,
-    )
-    try:
-        yield
-    finally:
-        set_reflection_service(None)
-        with suppress(asyncio.CancelledError):
-            await service.shutdown()
-        logger.info("Memory reflection service stopped")
+    async with AsyncExitStack() as stack:
+        pending = PendingReflections(store) if isinstance(store, AsyncPostgresStore) else None
+        service = MemoryReflectionService(pending=pending)
+        if pending:
+            claim = await stack.enter_async_context(
+                reflection_owner(get_postgres_connection_string(), pending.owner)
+            )
+            recovery = asyncio.create_task(
+                pending.recover(service, saver, agent_id, claim), name="reflection-recovery"
+            )
+            service._running.add(recovery)
+            recovery.add_done_callback(service._running.discard)
+        set_reflection_service(service)
+        logger.info(
+            "Memory reflection service started debounce_s=%.1f",
+            settings.LAYERED_MEMORY_REFLECTION_DEBOUNCE_SECONDS,
+        )
+        try:
+            yield
+        finally:
+            set_reflection_service(None)
+            with suppress(asyncio.CancelledError):
+                await service.shutdown()
+            logger.info("Memory reflection service stopped")

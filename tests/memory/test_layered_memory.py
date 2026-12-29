@@ -138,9 +138,34 @@ async def test_layered_store_optimistic_revision_and_logical_forget():
     assert listed.total == 0
 
 
+def _image_model(question: str, prompt: str) -> Mock:
+    load = AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "load_image_skill",
+                "args": {"operation": "create", "evidence": question},
+                "id": "load-image",
+            }
+        ],
+    )
+    create = AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "image_voice_operation",
+                "args": {"action": "create", "authorized": True, "prompt": prompt},
+                "id": "create-image",
+            }
+        ],
+    )
+    model = Mock(ainvoke=AsyncMock(side_effect=[load, create]))
+    model.bind_tools.return_value = model
+    return model
+
+
 @pytest.mark.asyncio
 async def test_hot_tier_procedures_survive_crowded_episodes_for_image_skill(monkeypatch):
-    from app.schemas.image import ImageStatus
     from app.services.skills import image_voice
 
     store = InMemoryStore()
@@ -176,21 +201,8 @@ async def test_hot_tier_procedures_survive_crowded_episodes_for_image_skill(monk
     )
 
     service = Mock(create=AsyncMock())
-    model = Mock(
-        ainvoke=AsyncMock(
-            return_value=AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "image_voice_operation",
-                        "args": {"action": "create", "prompt": "雪山木屋"},
-                        "id": "call-1",
-                    }
-                ],
-            )
-        )
-    )
-    model.bind_tools.return_value = model
+    question = "帮我画一张雪山木屋的图片"
+    model = _image_model(question, "雪山木屋")
     monkeypatch.setattr(agent_module, "get_model", lambda _, **kwargs: model)
     monkeypatch.setattr(agent_module, "get_reflection_service", lambda: None)
     monkeypatch.setattr(image_voice, "get_image_service", lambda: service)
@@ -205,14 +217,14 @@ async def test_hot_tier_procedures_survive_crowded_episodes_for_image_skill(monk
     graph.store = store
 
     cfg = {"configurable": {"user_id": "7", "authenticated_user_id": "7", "thread_id": "t-proc"}}
-    msg = HumanMessage(content="帮我画一张雪山木屋的图片", id="voice-input-t1")
+    msg = HumanMessage(content=question, id="voice-input-t1")
     result = await graph.ainvoke(
         {"messages": [msg]},
         {**cfg, "metadata": {"execution_response_id": "resp-1"}},
     )
     assert result["messages"][0].response_metadata["image_status"] == "plan_ready"
+    assert "雪山木屋" in result["messages"][0].text
     service.create.assert_not_awaited()
-    assert ImageStatus.QUEUED
 
 
 @pytest.mark.asyncio
@@ -488,21 +500,8 @@ async def test_p2_cloud_layered_procedure_applies_to_image_skill(monkeypatch):
     )
 
     service = Mock(create=AsyncMock())
-    model = Mock(
-        ainvoke=AsyncMock(
-            return_value=AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "image_voice_operation",
-                        "args": {"action": "create", "prompt": "海边灯塔"},
-                        "id": "call-img-cloud",
-                    }
-                ],
-            )
-        )
-    )
-    model.bind_tools.return_value = model
+    question = "帮我画一张海边灯塔的图片"
+    model = _image_model(question, "海边灯塔")
     monkeypatch.setattr(agent_module, "get_model", lambda _, **kwargs: model)
     monkeypatch.setattr(agent_module, "get_reflection_service", lambda: None)
     monkeypatch.setattr(image_voice, "get_image_service", lambda: service)
@@ -519,12 +518,13 @@ async def test_p2_cloud_layered_procedure_applies_to_image_skill(monkeypatch):
     cfg = {
         "configurable": {"user_id": "7", "authenticated_user_id": "7", "thread_id": "t-cloud-img"}
     }
-    msg = HumanMessage(content="帮我画一张海边灯塔的图片", id="voice-input-cloud-img")
+    msg = HumanMessage(content=question, id="voice-input-cloud-img")
     result = await graph.ainvoke(
         {"messages": [msg]},
         {**cfg, "metadata": {"execution_response_id": "resp-cloud-img"}},
     )
     assert result["messages"][0].response_metadata["image_status"] == "plan_ready"
+    assert "海边灯塔" in result["messages"][0].text
     service.create.assert_not_awaited()
 
 

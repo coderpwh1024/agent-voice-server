@@ -28,9 +28,10 @@ from app.core.evaluation_evidence import (
     NO_MEMORY,
     NO_WRITE,
     SCOPE_LABELS,
+    plan_diagnostics,
 )
 from app.core.judge_config import ONLINE_JUDGE_MODELS
-from evaluations.online_evidence import GAP_REASONS
+from evaluations.online_evidence import GAP_REASONS, check_task_completion
 from evaluations.scorecard import _ACTIONS
 
 logger = logging.getLogger(__name__)
@@ -174,6 +175,7 @@ class _Material(_Strict):
     memory: str = ""
     memory_saved: str = ""
     scope: str = ""
+    plan: str = Field(default="", max_length=1024)
 
 
 class _Mark(_Strict):
@@ -235,7 +237,7 @@ def _sources(code: str, actions: tuple[str, ...]) -> tuple[str, ...]:
 def _scope_options(code: str, data: dict, actions: tuple[str, ...]) -> tuple[str, set[str]] | None:
     """Allow narrowly scoped alternatives to a reference, never infer a grade from absence."""
     scope = data.get("scope", "")
-    if not scope:
+    if not scope or data.get("plan"):
         return None
     user = data["user"]
     text = user + "\n" + data["answer"]
@@ -442,6 +444,7 @@ async def judge_turn(
         material = _Material.model_validate(case).model_dump()
     except ValidationError:
         raise ValueError("Expected a synthetic or redacted turn with user and answer") from None
+    diagnostics = plan_diagnostics(material["plan"]) if material["plan"] else {}
     scope = material["scope"]
     if scope and not set(scope.split("；")).issubset(SCOPE_LABELS):
         raise ValueError("Unexpected execution labels")
@@ -460,10 +463,14 @@ async def judge_turn(
     ):
         return {}
     text = data["user"] + "\n" + data["answer"]
-    actions = tuple(
-        field
-        for pattern, field in ((_SAVE_MEMORY, "memory_saved"), (_ACTION, "tool_result"))
-        if pattern.search(text)
+    actions = (
+        ("tool_result",)
+        if diagnostics
+        else tuple(
+            field
+            for pattern, field in ((_SAVE_MEMORY, "memory_saved"), (_ACTION, "tool_result"))
+            if pattern.search(text)
+        )
     )
     rubric = {
         q["id"]: q["rubric"]
@@ -487,6 +494,13 @@ async def judge_turn(
             else model.with_structured_output(_Verdict)
         )
         rules = _RULES + (_SCOPE_RULES if scope else "")
+        if diagnostics:
+            rules += """
+先独立阅读原语言的 user，逐项核对要求、条件、否定、顺序和 answer。plan 仅记录执行器识别的步骤与实际状态，可能漏项，禁止作为真实意图标签或交付证明。
+index 和 depends_on 从零编号，order 是实际执行批次，并发时相同。核对依赖和未执行原因。
+condition_unmet 表示条件未满足，pending_confirmation 表示待用户确认，pending 表示尚无结果，partial 表示部分成功。正确跳过条件不满足的操作无需扣分。
+以可核实的实际证据判定遗漏和部分完成。即使所有已识别步骤均完成，也要核实是否漏掉用户请求。证据不足一律 pending。
+"""
         if data.get("context", "").startswith(EMAIL_DRAFT_PREFIX):
             rules += _DRAFT_RULES
         rules += "题号和评分标准如下。\n"
@@ -562,7 +576,9 @@ async def judge_turn(
             "reason": "任务满分与事实、执行结果或其他评分冲突，需复核",
             "disputed": results["task.result"],
         }
-    if raise_errors or scope:
+    if diagnostics:
+        check_task_completion(results, diagnostics)
+    if raise_errors or scope or diagnostics:
         for code, gap in gaps.items():
             if code not in results:
                 results[code] = {

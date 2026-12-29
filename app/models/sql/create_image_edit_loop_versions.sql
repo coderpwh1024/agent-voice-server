@@ -73,6 +73,9 @@ CREATE TABLE IF NOT EXISTS image_edit_loop_versions (
     CONSTRAINT ck_image_edit_loop_versions_counters CHECK (lease_version >= 0 AND failure_count >= 0)
 );
 
+ALTER TABLE image_edit_loop_versions ADD COLUMN IF NOT EXISTS thread_id TEXT;
+COMMENT ON COLUMN image_edit_loop_versions.thread_id IS '发起本次任务的已授权对话，用于同用户同线程完成通知；独立 API 任务为空';
+
 CREATE UNIQUE INDEX IF NOT EXISTS uk_image_edit_loop_versions_provider_task_id
     ON image_edit_loop_versions (provider_task_id) WHERE provider_task_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_image_edit_loop_versions_next_poll_time_image_id

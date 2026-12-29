@@ -158,9 +158,13 @@ _NESTED_SETTINGS: dict[str, Any] = {
         "label": "CHAT_PROMPT_LABEL",
     },
     "models": {
-        "chat": {"enable_thinking": "CHAT_LLM_ENABLE_THINKING"},
+        "chat": {
+            "enable_thinking": "CHAT_LLM_ENABLE_THINKING",
+            "timeout_seconds": "CHAT_MODEL_TIMEOUT_SECONDS",
+        },
         "dashscope": {
             "default_model": "DEFAULT_MODEL",
+            "fallback_model": "DASHSCOPE_FALLBACK_MODEL",
             "models": "DASHSCOPE_MODELS",
             "api_key": "DASHSCOPE_API_KEY",
             "base_url": "DASHSCOPE_BASE_URL",

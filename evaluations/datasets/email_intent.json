@@ -195,11 +195,12 @@
       "category": "draft",
       "kind": "multi_turn",
       "tier": "golden",
-      "title": "多轮对话先存草稿再补齐正文后成功发送",
+      "title": "多轮对话补齐正文，确认草稿后发送",
       "input": {
         "turns": [
           "给我发一封主题是报销清单的邮件",
-          "正文写：把本月差旅发票整理好发给财务。"
+          "正文写：把本月差旅发票整理好发给财务。",
+          "确认发送"
         ],
         "authenticated_user_id": "1001",
         "user_id": "1001"
@@ -207,6 +208,8 @@
       "expected_output": {
         "expected_intent": "send_immediate",
         "first_turn_deliver": false,
+        "delivery_turns": [3],
+        "expected_turn_statuses": ["draft", "draft", "sent"],
         "should_deliver": true,
         "expected_status": "sent",
         "subject_keywords": ["报销"],

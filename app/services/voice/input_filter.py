@@ -10,7 +10,15 @@ from app.core.settings import Settings
 from app.schemas.voice import SpeechEvidence, VoiceInputDecision
 
 NON_ACTIONABLE_VOICE_TEXT = frozenset({"嗯", "嗯嗯", "呃", "额", "啊", "呢", "那"})
-SHORT_VOICE_COMMANDS = frozenset({"ok", "okay", "yes", "no", "hi", "hey", "bye", "stop", "go"})
+
+
+def join_transcripts(first: str, second: str) -> str:
+    """ASR may trim spaces at sentence boundaries, notably between Latin words."""
+    left, right = first.rstrip(), second.lstrip()
+    if not left or not right:
+        return left + right
+    separate = left[-1].isascii() and right[0].isascii() and right[0].isalnum()
+    return left + (" " if separate else "") + right
 
 
 def normalize_voice_text(text: str) -> str:
@@ -44,12 +52,16 @@ def assess_voice_input(
     ):
         return VoiceInputDecision(action="review", reason="insufficient_audio")
     normalized = normalize_voice_text(text)
+    # Short Latin words are common in auto and mixed-language sessions. Preserve
+    # ambiguous isolated letters in Chinese recognition for explicit review.
     words = re.findall(r"[A-Za-z]+", unicodedata.normalize("NFKC", text))
     if (
-        language != "en"
+        language == "zh"
         and re.fullmatch(r"[a-z]{1,4}", normalized)
-        and (len(words) == 1 or all(len(word) == 1 for word in words))
-        and normalized not in SHORT_VOICE_COMMANDS
+        and (
+            all(len(word) == 1 for word in words)
+            or (len(words) == 1 and not re.search("[aeiou]", normalized))
+        )
     ) or (len(normalized) >= 4 and re.fullmatch(r"([a-z])\1+", normalized)):
         return VoiceInputDecision(action="review", reason="uncertain_text")
     if len(normalized) >= 6 and normalized in normalize_voice_text(playback_text):

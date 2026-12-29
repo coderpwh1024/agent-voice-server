@@ -158,3 +158,35 @@ async def test_official_amap_does_not_follow_redirects(
 
     assert not isinstance(caught.value, TimeoutError)
     assert seen == ["/mcp"]
+
+
+@pytest.mark.asyncio
+async def test_parallel_rpc_errors_retain_their_own_http_retry_status(
+    amap_transport_settings: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        if request.method != "POST":
+            return httpx2.Response(405)
+        body = json.loads(request.content)
+        method = body["method"]
+        if method == "notifications/initialized":
+            return httpx2.Response(202)
+        if method == "initialize":
+            result = {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "amap-maps", "version": "1"},
+            }
+            return httpx2.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+        return httpx2.Response(int(body["params"]["arguments"]["city"]))
+
+    _use_transport(monkeypatch, respond)
+    async with asyncio.timeout(1):
+        async with AmapMcpService(settings).connect() as client:
+            server, invalid = await asyncio.gather(
+                amap_mcp.call_amap_tool(client, "maps_weather", {"city": "503"}),
+                amap_mcp.call_amap_tool(client, "maps_weather", {"city": "400"}),
+                return_exceptions=True,
+            )
+    assert isinstance(server, ConnectionError)
+    assert isinstance(invalid, Exception) and not isinstance(invalid, ConnectionError)

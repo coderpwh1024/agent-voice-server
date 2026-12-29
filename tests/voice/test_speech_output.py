@@ -154,3 +154,37 @@ def test_tilde_and_eight_char_opening_comma_flush_first_chunk_early():
     ]
     assert SpeechText().feed("你现在住在上海浦东，天气不错") == ["你现在住在上海浦东，"]
     assert SpeechText().feed("好的，今天的安排已经整理好了。") == ["好的，今天的安排已经整理好了。"]
+
+
+def test_english_sentence_end_avoids_decimal_abbreviation_and_word_splits():
+    speech = SpeechText()
+    assert speech.feed("Dr. Chen paid 3.") == []
+    assert speech.feed("14 dollars. Next.") == ["Dr. Chen paid 3.14", "dollars. Next."]
+    assert SpeechText().feed("Hello. Please wait.") == ["Hello.", "Please wait."]
+    assert SpeechText().feed("U.S. data looks good.") == ["U.S. data looks good."]
+    assert SpeechText().feed("We can check the temperature now.") == [
+        "We can check the",
+        "temperature now.",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "filler", "video"),
+    [
+        ("请稍等", "好的，正在处理。", "视频"),
+        ("Please wait", "One moment!", "video"),
+        ("後で知らせて", "少々お待ちください。", "動画"),
+        ("잠깐만", "잠시만요!", "동영상"),
+        ("¿Podrías esperar?", "¡Un momento!", "vídeo"),
+    ],
+)
+def test_auto_prompts_are_transport_only_and_speak_known_status(text, filler, video):
+    from app.services.voice.prompts import voice_prompts
+
+    phrases = voice_prompts("auto", text)
+    assert phrases["filler"] == filler
+    assert SpeechText().feed(filler) == [filler]
+    for status in ("SUCCEEDED", "FAILED", "CANCELED", "SUBMISSION_UNKNOWN", "UNKNOWN"):
+        summary = phrases[status].format(id=23, kind=phrases["video"])
+        assert video in summary and "23" in summary
+    assert voice_prompts("en", text)["filler"] == "One moment!"

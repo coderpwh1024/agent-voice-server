@@ -15,6 +15,7 @@ from app.core.llm import clear_model_cache
 from app.core.nacos import NacosIntegration
 from app.core.observability import langfuse_client, langfuse_lifespan
 from app.core.persistence import initialize_database, initialize_store
+from app.repositories.email import EmailRepository
 from app.repositories.files import FileRepository
 from app.repositories.image import ImageRepository
 from app.repositories.runs import RunRepository
@@ -29,6 +30,7 @@ from app.services.image.runtime import set_image_service
 from app.services.image.service import ImageService
 from app.services.memory.reflection import reflection_lifespan
 from app.services.skills.email import EmailSkillService, set_email_skill_service
+from app.services.task_events import media_notifications
 from app.services.users import QiniuAvatarStorage, UserProfileService
 from app.services.video.providers import HappyHorseClient, QiniuVideoStorage
 from app.services.video.runtime import set_video_service
@@ -71,7 +73,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             agent.store = store
             logger.info("Agent initialized: %s", DEFAULT_AGENT)
             async with (
-                reflection_lifespan(),
+                reflection_lifespan(store=store, saver=saver, agent_id=DEFAULT_AGENT),
                 email_auth_lifespan(app),
                 email_skill_lifespan(app),
                 video_lifespan(app),
@@ -155,7 +157,11 @@ async def email_skill_lifespan(app: FastAPI) -> AsyncIterator[None]:
         raise ValueError("The email skill requires an encrypted SMTP transport")
     if not settings.SMTP_USERNAME or not settings.SMTP_PASSWORD:
         raise ValueError("The email skill requires SMTP credentials")
-    service = EmailSkillService(auth.users, auth.sender, auth.codes.redis)
+    if await auth.codes.redis.zcard("email_skill:scheduled"):
+        raise ValueError("Drain pending legacy emails before upgrade. See docs/email-scheduling.md")
+    tasks = EmailRepository(auth.users.pool, settings.AUTH_SERVICE_ACCOUNT_ID)
+    await tasks.setup()
+    service = EmailSkillService(auth.users, auth.sender, tasks)
     set_email_skill_service(service)
     scheduler = asyncio.create_task(service.run_scheduler(), name="email-scheduler")
     logger.info("Email skill runtime started")
@@ -276,7 +282,14 @@ async def voice_lifespan(app: FastAPI):
         observe = settings.LANGFUSE_ONLINE_SCORING
         async with scoring_lifespan(langfuse_client() if observe else None) as scorer:
             app.state.voice_scorer = scorer
-            yield
+            async with media_notifications(
+                repo.conninfo,
+                repo.pool,
+                app.state.voice_connections,
+                images=settings.VOICE_ENABLED and settings.IMAGE_ENABLED,
+                videos=settings.VOICE_ENABLED and settings.VIDEO_ENABLED,
+            ):
+                yield
     finally:
         app.state.voice_scorer = None
         connections = list(app.state.voice_connections.values())

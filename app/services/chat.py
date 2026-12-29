@@ -19,7 +19,7 @@ from app.repositories.voice import VoiceRepository
 from app.schemas import ChatMessage, UserInput
 from app.schemas.execution import MemoryConfirmation
 from app.services.agent_runner import delivery_context
-from app.services.location import device_location_scope, needs_device_location
+from app.services.location import device_location_scope
 from app.services.messages import ensure_model_available, langchain_to_chat_message
 
 logger = logging.getLogger(__name__)
@@ -39,6 +39,7 @@ RESERVED_CONFIGURABLE_KEYS: frozenset[str] = frozenset(
         "model_purpose",
         "input_source",
         "voice_enable_thinking",
+        "voice_task_notice",
     }
 )
 _HTTP_RESERVED_CONFIGURABLE_KEYS: frozenset[str] = RESERVED_CONFIGURABLE_KEYS | {"user_id", "model"}
@@ -141,12 +142,9 @@ async def build_run_input(
         "input": input,
         "config": config,
     }
-    if (
-        user_input.device_location is not None
-        and user_input.device_location.is_fresh()
-        and needs_device_location(user_input.message)
-    ):
-        kwargs["_device_location"] = user_input.device_location
+    location = user_input.device_location
+    if not resumed and location is not None and location.is_fresh():
+        kwargs["_device_location"] = location
 
     logger.info(
         "Run input prepared run_id=%s agent_id=%s auto_resume=%s resumed=%s "

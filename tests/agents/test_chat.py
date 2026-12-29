@@ -2,6 +2,7 @@ import asyncio
 import json
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -21,10 +22,23 @@ CONFIG = {"configurable": {"user_id": "7", "thread_id": "chat", "model": "qwen3.
 async def test_current_device_location_reaches_map_prompt_for_one_turn(monkeypatch):
     monkeypatch.setattr(settings, "AMAP_MCP_ENABLED", True)
     monkeypatch.setattr(settings, "VIDEO_SKILL_ENABLED", False)
-    model = chat_model(AIMessage(content="收到"))
-    map_answer = AsyncMock(return_value=AIMessage(content="地图结果"))
-    monkeypatch.setattr("app.agents.chat.answer_amap", map_answer)
     human = HumanMessage(content="我现在在哪？")
+    model = chat_model(
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "load_amap_maps",
+                    "id": "locate",
+                    "args": {"query": human.content, "use_device_location": True},
+                }
+            ],
+        )
+    )
+    map_answer = AsyncMock(
+        return_value=AIMessage(content="地图结果", response_metadata={"map_status": "succeeded"})
+    )
+    monkeypatch.setattr("app.agents.chat_reads.answer_amap", map_answer)
     location = DeviceLocation(
         latitude=39.9,
         longitude=116.4,
@@ -32,15 +46,18 @@ async def test_current_device_location_reaches_map_prompt_for_one_turn(monkeypat
         captured_at=datetime.now(UTC),
     )
     with device_location_scope(location):
-        await answer_chat(model, [human], CONFIG)
+        await answer_chat(model, [AIMessage(content="previous private answer"), human], CONFIG)
     first_prompt = map_answer.await_args.args[1]
-    assert first_prompt[-1] is human
+    assert first_prompt[-1].content == human.content
     assert "经度=116.406243,纬度=39.901404" in first_prompt[-2].content
+    assert "previous private answer" not in str(first_prompt)
     assert human.content == "我现在在哪？"
-    model.ainvoke.assert_not_awaited()
+    assert "116.406243" not in str(model.ainvoke.await_args_list)
 
+    model.ainvoke.return_value = AIMessage(content="收到")
     await answer_chat(model, [HumanMessage(content="你好")], CONFIG)
     assert all(message.name != "device_location" for message in model.ainvoke.await_args.args[0])
+    map_answer.assert_awaited_once()
 
 
 def chat_model(response):
@@ -50,6 +67,7 @@ def chat_model(response):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize(
     ("model_name", "enabled", "video_enabled", "expected_search"),
     [
@@ -60,7 +78,7 @@ def chat_model(response):
     ],
 )
 async def test_bailian_search_is_scoped_to_main_answer(
-    monkeypatch, model_name, enabled, video_enabled, expected_search
+    monkeypatch, model_name, enabled, video_enabled, expected_search, streaming
 ):
     monkeypatch.setattr(settings, "DASHSCOPE_ENABLE_SEARCH", enabled)
     monkeypatch.setattr(settings, "DASHSCOPE_MODELS", ["qwen3.8-flash"])
@@ -97,6 +115,8 @@ async def test_bailian_search_is_scoped_to_main_answer(
     human = HumanMessage(content="查最新消息")
     video = VideoSkillSession(human, None, []) if video_enabled else None
     config = {"configurable": {"user_id": "7", "thread_id": "chat", "model": model_name}}
+    if streaming:
+        config["metadata"] = {"model_purpose": "ws_text"}
     async with client:
         reply = await answer_chat(model, [human], config, video=video)
 
@@ -106,6 +126,10 @@ async def test_bailian_search_is_scoped_to_main_answer(
     assert request["enable_thinking"] is False
     assert request.get("enable_search") is (True if expected_search else None)
     assert ("tools" in request) is video_enabled
+    assert all(
+        tool.get("function", {}).get("name") != "answer_directly"
+        for tool in request.get("tools", [])
+    )
     assert model.extra_body == {"enable_thinking": False}
     rules = "\n".join(
         message["content"] for message in request["messages"] if message["role"] == "system"
@@ -124,7 +148,9 @@ async def test_plain_chat_has_no_research_tools_and_uses_runtime_date(monkeypatc
     model.bind_tools.assert_not_called()
     sent_prompt = model.ainvoke.await_args.args[0]
     runtime = next(message for message in sent_prompt if message.name == "runtime_context")
-    assert datetime.now(UTC).date().isoformat() in runtime.content
+    assert (
+        datetime.now(ZoneInfo(settings.EMAIL_SKILL_TIMEZONE)).date().isoformat() in runtime.content
+    )
     assert sent_prompt[-1] == prompt[-1]
     assert "research_status" not in reply.response_metadata
     assert len(prompt) == 2

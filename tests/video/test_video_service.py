@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.core.circuit_breaker import CircuitBreaker
 from app.models.video import VideoRecord, derive_video_title
 from app.schemas.video import (
     ProviderResult,
@@ -56,6 +57,7 @@ def record(**changes) -> VideoRecord:
 
 class MemoryRepository:
     def __init__(self):
+        self.pool = object()
         self.records = {}
         self.keys = {}
         self.locked = set()
@@ -72,7 +74,7 @@ class MemoryRepository:
         finally:
             self.locked.remove(key)
 
-    async def reserve(self, user_id, key, request_hash, body):
+    async def reserve(self, user_id, key, request_hash, body, *, thread_id=None):
         existing = self.keys.get((user_id, key))
         if existing:
             return self.records[existing].model_copy(deep=True), False
@@ -85,7 +87,8 @@ class MemoryRepository:
             title=body.title or derive_video_title(body.prompt),
             cover_url=str(body.cover_url) if body.cover_url is not None else None,
             task_id=None,
-            status="SUBMITTING",
+            status="QUEUED",
+            thread_id=thread_id,
         )
         self.records[current.id] = current.model_copy(deep=True)
         self.keys[(user_id, key)] = current.id
@@ -120,12 +123,23 @@ class MemoryRepository:
         self.records[record_id] = current
 
     async def save(self, current, actor):
+        if current.lease_version != self.records[current.id].lease_version:
+            raise LookupError
+        current.lease_version += 1
         self.saved_actors.append(actor)
         self.records[current.id] = current.model_copy(deep=True)
         return current
 
     async def due(self):
-        return list(self.records.values())[:10]
+        return [
+            row.model_copy(deep=True)
+            for row in self.records.values()
+            if not row.is_delete
+            and (
+                row.status in {"QUEUED", "SUBMITTING", "PENDING", "RUNNING"}
+                or (row.status == "SUCCEEDED" and row.storage_status != "STORED")
+            )
+        ][:10]
 
 
 @pytest.fixture
@@ -161,6 +175,9 @@ async def test_edit_is_new_idempotent_task_with_original_preserved(service):
     first = await service.edit(12, "edit-key", 1, "改为水墨风格", audio_setting="origin")
     second = await service.edit(12, "edit-key", 1, "改为水墨风格", audio_setting="origin")
     assert first.id == second.id and first.id != source.id
+    assert first.status == second.status == "QUEUED"
+    service.provider.create.assert_not_awaited()
+    await service.sync_once()
     service.provider.create.assert_awaited_once()
     body = service.provider.create.await_args.args[0]
     assert isinstance(body, VideoEdit)
@@ -303,10 +320,70 @@ async def test_concurrent_repeated_submission_and_parameter_conflict(service):
     body = VideoCreate(prompt="私人提示词")
     results = await asyncio.gather(*(service.create(12, "same", body) for _ in range(20)))
     assert {result.id for result in results} == {1}
+    assert all(result.status == "QUEUED" for result in results)
+    service.provider.create.assert_not_awaited()
+    await asyncio.gather(service.sync_once(), service.sync_once())
     assert service.provider.create.await_count == 1
     with pytest.raises(VideoConflictError):
         await service.create(12, "same", VideoCreate(prompt="其他参数"))
     assert service.provider.create.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_worker_wakes_on_enqueue_and_status_reads_do_not_interrupt_submission(service):
+    idle = asyncio.Event()
+    posting = asyncio.Event()
+
+    async def due():
+        idle.set()
+        return await MemoryRepository.due(service.repo)
+
+    async def blocked_post(body):
+        posting.set()
+        await asyncio.Event().wait()
+
+    service.repo.due = due
+    service.provider.create.side_effect = blocked_post
+    worker = asyncio.create_task(service.run())
+    try:
+        await asyncio.wait_for(idle.wait(), timeout=1)
+        queued = await service.create(12, "wake", VideoCreate(prompt="海边"))
+        assert queued.status == "QUEUED"
+        await asyncio.wait_for(posting.wait(), timeout=1)
+        in_flight = await service.query(queued.id, 12)
+        assert in_flight.status == "SUBMITTING" and in_flight.task_id is None
+        service.provider.query.assert_not_awaited()
+    finally:
+        worker.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await worker
+    assert not service.repo.locked
+    await service.sync_once()
+    assert (await service.query(queued.id, 12)).status == "SUBMISSION_UNKNOWN"
+    service.provider.create.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_breaker_defers_new_submissions_but_never_retries_uncertain_write(
+    service, monkeypatch
+):
+    breaker = CircuitBreaker(threshold=1)
+    monkeypatch.setattr("app.services.video.service.get_breaker", lambda name: breaker)
+    service.provider.create.side_effect = VideoProviderError(uncertain=True, transient=True)
+    first = await service.create(12, "first", VideoCreate(prompt="山水"))
+    await service.sync_once()
+    assert not breaker.available
+    assert (await service.query(first.id, 12)).status == "SUBMISSION_UNKNOWN"
+    queued = await service.create(12, "second", VideoCreate(prompt="日落"))
+    await service.sync_once()
+    assert (await service.query(queued.id, 12)).status == "QUEUED"
+    service.provider.create.assert_awaited_once()
+    service.provider.create.side_effect = None
+    breaker = CircuitBreaker()
+    await service.sync_once()
+    assert service.repo.records[queued.id].status == "PENDING"
+    assert service.provider.create.await_count == 2
+    assert (await service.query(first.id, 12)).status == "SUBMISSION_UNKNOWN"
 
 
 @pytest.mark.asyncio
@@ -316,6 +393,7 @@ async def test_metadata_survives_submission_query_and_conflicts_on_change(servic
     )
     result = await service.create(12, "metadata", body)
     assert result.title == body.title and result.cover_url == str(body.cover_url)
+    await service.sync_once()
     service.provider.query.return_value = ProviderResult.model_validate(
         {"output": {"task_id": "task-123", "task_status": "RUNNING"}}
     )
@@ -405,7 +483,9 @@ async def test_failed_submission_is_never_automatically_reposted(service, uncert
     service.provider.create.side_effect = VideoProviderError(uncertain=uncertain)
     body = VideoCreate(prompt="a")
     result = await service.create(12, "same", body)
-    assert result.status == expected
+    assert result.status == "QUEUED"
+    await service.sync_once()
+    assert (await service.query(result.id, 12)).status == expected
     assert (await service.create(12, "same", body)).id == result.id
     await service.sync_once()
     assert service.provider.create.await_count == 1
@@ -495,7 +575,9 @@ async def test_cover_cancellation_keeps_video_for_resume_without_regeneration(se
 
 
 @pytest.mark.asyncio
-async def test_immediate_success_is_returned_with_title_and_permanent_cover(service):
+async def test_immediate_success_is_archived_and_notified_once_by_worker(service, monkeypatch):
+    notify = AsyncMock()
+    monkeypatch.setattr("app.services.video.service.publish_media_event", notify)
     service.provider.create.return_value = ProviderResult.model_validate(
         {
             "output": {
@@ -505,9 +587,17 @@ async def test_immediate_success_is_returned_with_title_and_permanent_cover(serv
             }
         }
     )
-    result = await service.create(12, "immediate", VideoCreate(prompt="海边日落。镜头推进"))
+    queued = await service.create(
+        12, "immediate", VideoCreate(prompt="海边日落。镜头推进"), thread_id="thread"
+    )
+    notify.assert_not_awaited()
+    await service.sync_once()
+    result = await service.query(queued.id, 12)
     assert result.title == "海边日落" and result.cover_url == "https://cdn.example/cover.jpg"
     assert result.storage_status == "STORED"
+    stored = service.repo.records[queued.id]
+    assert stored.thread_id == "thread"
+    notify.assert_awaited_once_with("video", stored, service.repo.pool)
     service.provider.query.assert_not_awaited()
 
 
@@ -538,6 +628,7 @@ async def test_completed_query_preserves_custom_title_and_original_request_hash(
         prompt="描述首句。后续镜头", title="自定义标题", cover_url="https://outside.example/c.jpg"
     )
     result = await service.create(12, "ready", body)
+    await service.sync_once()
     original_payload = service.repo.records[result.id].request_payload.model_dump()
     original_hash = service.repo.records[result.id].request_hash
     service.provider.query.return_value = ProviderResult.model_validate(
@@ -692,6 +783,7 @@ async def test_wan3_create_replay_query_and_archive_preserve_inputs(service, cap
     replay = await service.create(12, "wan-key", body)
     assert replay.id == created.id
     assert created.model == body.model and created.first_frame_url == str(body.first_frame_url)
+    await service.sync_once()
     service.provider.create.assert_awaited_once_with(body)
     with pytest.raises(VideoConflictError):
         await service.create(12, "wan-key", body.model_copy(update={"last_frame_url": None}))
@@ -719,6 +811,7 @@ async def test_wan3_create_replay_query_and_archive_preserve_inputs(service, cap
 async def test_wan3_image_only_has_generated_title(service) -> None:
     body = VideoCreate(model="wan3.0-video", first_frame_url="https://images.example/start.png")
     created = await service.create(12, "image-only", body)
+    await service.sync_once()
     service.provider.query.return_value = ProviderResult.model_validate(
         {
             "output": {

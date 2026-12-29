@@ -165,6 +165,7 @@ async def test_wan3_list_model_is_preserved_on_next_page(video_skill) -> None:
 @pytest.mark.asyncio
 async def test_generation_uses_no_watermark_and_replay_key(video_skill):
     service, _ = video_skill
+    service.create.return_value = task(status="QUEUED", task_id=None)
     intent = {
         "action": "create",
         "authorized": True,
@@ -181,9 +182,12 @@ async def test_generation_uses_no_watermark_and_replay_key(video_skill):
     await invoke(video_skill, "按上面描述做十秒", intent)
     first, second = service.create.await_args_list
     assert first.args == second.args
+    assert first.kwargs == second.kwargs == {"thread_id": "video"}
     assert first.args[0] == 7 and first.args[1].startswith("voice-video-")
     assert first.args[2] == VideoCreate(prompt="海边日落", duration=10, watermark=False)
     assert response.response_metadata["video"]["record_id"] == 123
+    assert response.response_metadata["video"]["status"] == "QUEUED"
+    assert "已加入后台队列" in response.content and "已提交" not in response.content
     assert events[0].content[0]["type"] == "video.task"
 
 
@@ -335,7 +339,11 @@ async def test_edit_passes_explicit_metadata_to_new_task(video_skill):
             "editing": {"prompt": "水墨风格", **metadata},
         },
     )
-    assert service.edit.await_args.kwargs == {"prompt": "水墨风格", **metadata}
+    assert service.edit.await_args.kwargs == {
+        "thread_id": "video",
+        "prompt": "水墨风格",
+        **metadata,
+    }
     assert response.response_metadata["video"]["title"] == metadata["title"]
 
 
@@ -575,7 +583,11 @@ async def test_edit_uses_owned_record_and_does_not_generate_text_video(video_ski
     assert response.response_metadata["video"]["record_id"] == 124
     assert service.edit.await_args.args[0] == 7
     assert service.edit.await_args.args[2] == 3
-    assert service.edit.await_args.kwargs == {"prompt": "改为水墨风格", "audio_setting": "origin"}
+    assert service.edit.await_args.kwargs == {
+        "thread_id": "video",
+        "prompt": "改为水墨风格",
+        "audio_setting": "origin",
+    }
     service.create.assert_not_awaited()
 
 
@@ -651,6 +663,25 @@ async def test_authentication_failure_does_not_access_service(video_skill):
     service.list_tasks.assert_not_awaited()
 
 
+def video_turn(text, operation, intent):
+    return [
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "load_video_skill",
+                    "args": {"operation": operation, "evidence": text},
+                    "id": "load",
+                }
+            ],
+        ),
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "video_operation", "args": intent, "id": "run"}],
+        ),
+    ]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("agent_name", ["voice_chat"])
 async def test_agents_use_skill_for_counts_without_old_keywords(
@@ -662,17 +693,52 @@ async def test_agents_use_skill_for_counts_without_old_keywords(
     graph = getattr(module, agent_name).copy()
     graph.checkpointer = MemorySaver()
     model.bind_tools.return_value = model
-    model.ainvoke.side_effect = [
-        AIMessage(content="", tool_calls=[{"name": "load_video_skill", "args": {}, "id": "load"}]),
-        AIMessage(
-            content="",
-            tool_calls=[{"name": "video_operation", "args": {"action": "count"}, "id": "count"}],
-        ),
-    ]
-    result = await graph.ainvoke(
-        {"messages": [HumanMessage(content="我现在有几个视频啊")]}, config()
-    )
+    text = "我现在有几个视频啊"
+    model.ainvoke.side_effect = video_turn(text, "query", {"action": "count"})
+    result = await graph.ainvoke({"messages": [HumanMessage(content=text)]}, config())
     assert "42" in result["messages"][0].content
     service.list_tasks.assert_awaited_once()
     assert model.ainvoke.await_count == 2
     model.with_structured_output.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create", "edit"])
+async def test_confirmation_uses_only_saved_video_parameters_and_source(
+    video_skill, monkeypatch, operation
+):
+    service, model = video_skill
+    module = importlib.import_module("app.agents.voice_chat")
+    monkeypatch.setattr(module, "get_model", lambda *_, **kwargs: model)
+    graph = module.voice_chat.copy()
+    graph.checkpointer = MemorySaver()
+    model.bind_tools.return_value = model
+    if operation == "create":
+        text = "先起草十秒的海边短片，别提交。"
+        original = {"generation": {"prompt": "海边", "duration": 10}}
+        replacement = {"generation": {"prompt": "森林", "duration": 15}}
+    else:
+        text = "把12号视频改成水墨风，先留作草稿。"
+        original = {"record_id": 12, "editing": {"prompt": "水墨风"}}
+        replacement = {"record_id": 89, "editing": {"prompt": "动画风"}}
+    confirm = "按刚才的草稿确认提交。"
+    model.ainvoke.side_effect = [
+        *video_turn(text, "draft", {"action": operation, "authorized": True, **original}),
+        *video_turn(confirm, "confirm", {"action": operation, "authorized": True, **replacement}),
+    ]
+    drafted = await graph.ainvoke({"messages": [HumanMessage(content=text)]}, config())
+    assert drafted["messages"][0].response_metadata["video_status"] == "draft"
+    service.create.assert_not_awaited()
+    service.edit.assert_not_awaited()
+    result = await graph.ainvoke({"messages": [HumanMessage(content=confirm)]}, config())
+    assert result["messages"][0].response_metadata["video_status"] == "result"
+    assert model.ainvoke.await_count == 4
+    if operation == "create":
+        service.create.assert_awaited_once()
+        service.edit.assert_not_awaited()
+        assert service.create.await_args.args[2] == VideoCreate(prompt="海边", duration=10)
+    else:
+        service.edit.assert_awaited_once()
+        service.create.assert_not_awaited()
+        assert service.edit.await_args.args[2] == 12
+        assert service.edit.await_args.kwargs["prompt"] == "水墨风"

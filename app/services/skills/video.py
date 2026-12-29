@@ -13,6 +13,7 @@ from langgraph.types import StreamWriter
 from pydantic import ValidationError
 
 from app.core import settings
+from app.models.video import video_task_data
 from app.schemas.events import CustomData
 from app.schemas.video import (
     VideoCreate,
@@ -22,7 +23,7 @@ from app.schemas.video import (
     VideoTask,
 )
 from app.schemas.video_skill import VideoSkillDialogue, VideoSkillIntent
-from app.services.execution import record_video_result
+from app.services.execution import record_video_result, shielded_commit
 from app.services.video.runtime import get_video_service
 from app.services.video.service import (
     VideoBusyError,
@@ -93,21 +94,6 @@ def _history(messages: list[BaseMessage]) -> list[dict[str, str]]:
     return list(reversed(result))
 
 
-def _task_data(task: VideoTask) -> dict[str, object]:
-    return {
-        "record_id": task.id,
-        "model": task.model,
-        "first_frame_url": task.first_frame_url,
-        "last_frame_url": task.last_frame_url,
-        "title": task.title,
-        "cover_url": task.cover_url,
-        "status": task.status.value,
-        "storage_status": task.storage_status.value,
-        "qiniu_video_url": task.qiniu_video_url,
-        "error_code": task.error_code,
-    }
-
-
 def _task_text(task: VideoTask) -> str:
     if task.error_code == "QUERY_FAILED":
         return "本次刷新失败，显示的是已保存状态；任务已保留，请稍后查询。"
@@ -121,6 +107,7 @@ def _task_text(task: VideoTask) -> str:
             VideoStorageStatus.FAILED: "已生成，但转存失败，后台会继续重试。",
         }.get(task.storage_status, "已生成，正在等待转存。")
     return {
+        VideoStatus.QUEUED: "已加入后台队列，等待提交。",
         VideoStatus.SUBMITTING: "正在提交，请稍后查询。",
         VideoStatus.SUBMISSION_UNKNOWN: "提交结果暂不确定，请先核实原任务，避免重复生成。",
         VideoStatus.PENDING: "已提交，正在排队，请稍后查询。",
@@ -192,6 +179,7 @@ async def _execute(
     service: VideoService,
     user_id: int,
     key: str,
+    thread_id: str | None,
     writer: StreamWriter | None,
 ) -> AIMessage:
     search = (
@@ -243,7 +231,7 @@ async def _execute(
             _reply("".join(lines), "list"),
             "video.list",
             {
-                "items": [_task_data(task) for task in page.items],
+                "items": [video_task_data(task) for task in page.items],
                 "total": page.total,
                 "page": page.page,
                 "page_size": page.page_size,
@@ -270,7 +258,8 @@ async def _execute(
         if draft.model is None and (draft.first_frame_url or draft.last_frame_url):
             parameters["model"] = "wan3.0-video"
         body = VideoCreate.model_validate(parameters)
-        task = await service.create(user_id, key, body)
+        with shielded_commit():
+            task = await service.create(user_id, key, body, thread_id=thread_id)
     else:
         record_id = await _record_id(intent, dialogue, service, user_id)
         if record_id is None:
@@ -280,9 +269,14 @@ async def _execute(
             draft_edit = dialogue.draft_editing
             if draft_edit is None or not draft_edit.prompt or not draft_edit.prompt.strip():
                 return _reply("请说明如何编辑视频，例如改成水墨画风格。", "draft")
-            task = await service.edit(
-                user_id, key, record_id, **draft_edit.model_dump(exclude_none=True)
-            )
+            with shielded_commit():
+                task = await service.edit(
+                    user_id,
+                    key,
+                    record_id,
+                    thread_id=thread_id,
+                    **draft_edit.model_dump(exclude_none=True),
+                )
         else:
             task = await service.query(record_id, user_id)
     dialogue.last_record_id = task.id
@@ -290,7 +284,7 @@ async def _execute(
     return _publish(
         _reply(f"视频编号 {task.id}，{_task_text(task)}", "result"),
         "video.task",
-        {"video": _task_data(task)},
+        {"video": video_task_data(task)},
         writer,
     )
 
@@ -412,7 +406,13 @@ async def execute_video_skill(
         ).hexdigest()
         try:
             response = await _execute(
-                intent, dialogue, service, int(str(user_id)), "voice-video-" + digest, writer
+                intent,
+                dialogue,
+                service,
+                int(user_id),
+                "voice-video-" + digest,
+                values.get("thread_id"),
+                writer,
             )
         except ValidationError as exc:
             response = _reply(_validation_message(exc), "invalid")

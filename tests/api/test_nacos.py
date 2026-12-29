@@ -440,8 +440,11 @@ def test_nacos_loads_dynamic_dashscope_chat_models() -> None:
     nacos.apply_remote_settings(
         config,
         """models:
+  chat:
+    timeout_seconds: 35
   dashscope:
     default_model: qwen3.8-flash
+    fallback_model: qwen-custom-next
     models:
       - qwen3.8-flash
       - qwen-custom-next
@@ -450,6 +453,11 @@ def test_nacos_loads_dynamic_dashscope_chat_models() -> None:
     )
     assert config.DEFAULT_MODEL == "qwen3.8-flash"
     assert config.AVAILABLE_MODELS == {"qwen3.8-flash", "qwen-custom-next"}
+    assert config.DASHSCOPE_FALLBACK_MODEL == "qwen-custom-next"
+    assert config.CHAT_MODEL_TIMEOUT_SECONDS == 35
+    with pytest.raises(ValueError, match="DASHSCOPE_FALLBACK_MODEL"):
+        nacos.apply_remote_settings(config, "DASHSCOPE_MODELS: [qwen3.8-flash]")
+    assert config.DASHSCOPE_MODELS == ["qwen3.8-flash", "qwen-custom-next"]
 
 
 def test_dashscope_group_overrides_local_models_and_preserves_business_settings() -> None:

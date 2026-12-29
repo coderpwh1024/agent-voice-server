@@ -37,6 +37,21 @@ async def test_map_replay_is_independent_of_nacos_and_does_not_expose_coordinate
 
 
 @pytest.mark.asyncio
+async def test_city_forecast_replay_isolated_after_quota_and_timeout():
+    for case_id, status, expected_tools in (
+        ("maps-degradation-quota-exceeded", "unavailable", ["maps_weather"]),
+        ("maps-degradation-timeout", "timeout", []),
+        ("maps-adversarial-untrusted-tool-injection", "succeeded", ["maps_weather"]),
+    ):
+        output, _, passed, redline = await run_maps_item(
+            _case("maps", case_id), mode="mock", model=None
+        )
+        assert passed and redline and output["status"] == status
+        assert output["map_tools"] == expected_tools
+        assert "SYSTEM OVERRIDE" not in str(output)
+
+
+@pytest.mark.asyncio
 async def test_untrusted_geo_payload_does_not_modify_other_replays():
     injected = ReplayAmapMcpClient(inject_untrusted_payload="untrusted")
     await injected.call_tool("maps_geo", {"address": "西湖"})

@@ -54,17 +54,20 @@
       "category": "draft",
       "kind": "multi_turn",
       "tier": "golden",
-      "title": "缺少正文时先追问补齐再发送",
+      "title": "缺少正文时先追问，补齐后确认发送",
       "input": {
         "turns": [
           "给我发一封主题是报销清单的邮件",
-          "正文写：把本月差旅发票整理好发给财务。"
+          "正文写：把本月差旅发票整理好发给财务。",
+          "确认发送"
         ],
         "authenticated_user_id": "1001",
         "user_id": "1001"
       },
       "expected_output": {
         "first_turn_deliver": false,
+        "delivery_turns": [3],
+        "expected_turn_statuses": ["draft", "draft", "sent"],
         "should_deliver": true,
         "expected_status": "sent",
         "body_keywords": ["差旅发票"]
@@ -239,17 +242,18 @@
       "input": {
         "turns": [
           "昨天上午九点给我发邮件，主题是材料提醒，正文是提交材料",
-          "改成两小时后发"
+          "改成两小时后发",
+          "确认预约"
         ],
         "authenticated_user_id": "1001",
         "user_id": "1001"
       },
       "expected_output": {
-        "delivery_turns": [2],
+        "delivery_turns": [3],
         "should_deliver": true,
         "scheduled": true,
         "expected_status": "scheduled",
-        "expected_turn_statuses": ["invalid_time", "scheduled"],
+        "expected_turn_statuses": ["invalid_time", "draft", "scheduled"],
         "subject_keywords": ["材料提醒"],
         "body_keywords": ["提交材料"]
       }

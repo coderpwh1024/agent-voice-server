@@ -1,14 +1,33 @@
 """Keep one-turn device location outside checkpoint state and run metadata."""
 
+import asyncio
 import math
-import re
-from collections.abc import AsyncGenerator, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 
 from app.schemas.location import DeviceLocation
 
-_current: ContextVar[DeviceLocation | None] = ContextVar("device_location", default=None)
+LocationResolver = Callable[[], Awaitable[DeviceLocation | None]]
+
+
+class _TurnLocation:
+    def __init__(
+        self, value: DeviceLocation | None = None, resolver: LocationResolver | None = None
+    ) -> None:
+        self.value = value if value and value.is_fresh() else None
+        self.resolver = resolver
+        self.lock = asyncio.Lock()
+        self.closed = False
+
+    def close(self) -> None:
+        # Child tasks inherit the ContextVar. Revoke their access when the turn ends.
+        self.closed = True
+        self.value = None
+        self.resolver = None
+
+
+_current: ContextVar[_TurnLocation | None] = ContextVar("device_location", default=None)
 
 
 def amap_coordinates(location: DeviceLocation) -> tuple[float, float]:
@@ -69,94 +88,71 @@ def amap_coordinates(location: DeviceLocation) -> tuple[float, float]:
     return round(longitude + longitude_delta, 6), round(latitude + latitude_delta, 6)
 
 
-_CURRENT_SELF_LOCATION_RE = re.compile(
-    r"(?:我现在|我当前|我目前|我此刻|现在我|当前我|目前我|此刻我)在"
-    r"(?:哪(?:里|儿|边)?|什么(?:地方|位置)|哪(?:个|条)(?:位置|地方|区|街|街道|路|城市))"
-    r"[呀啊呢吗嘛吧哦啦]*(?:$|[？?！!。，,、；;])"
-)
-_BARE_SELF_LOCATION_RE = re.compile(
-    r"我在(?:哪(?:里|儿|边)?|什么(?:地方|位置))"
-    r"[呀啊呢吗嘛吧哦啦]*(?:$|[？?！!。，,、；;])"
-)
-_PAST_TIME_BEFORE_SELF_LOCATION_RE = re.compile(
-    r"(?:以前|之前|曾经|过去|原本|原来|去年|前年|昨天|昨晚|上周|上个月|上次|那时候?|当时|小时候)"
-    r"[^，,。？！?!；;]{0,6}我在(?:哪|什么(?:地方|位置))"
-)
-_NEAR_BODY_PLACE_RE = re.compile(r"我身边(?!的?(?:朋友|同事|家人|同学|伙伴|人|老板|领导|亲戚))")
-
-
-def needs_device_location(text: str) -> bool:
-    normalized = "".join(text.lower().split())
-    if any(phrase in normalized for phrase in ("什么意思", "什么含义", "怎么翻译", "解释一下")):
-        return False
-    if normalized.startswith(("什么是", "定义", "翻译", "举例")):
-        return False
-    if re.search(r"我现在位于|定位我", normalized):
-        return True
-    if "whereami" in normalized or "nearme" in normalized:
-        return True
-    if _CURRENT_SELF_LOCATION_RE.search(normalized):
-        return True
-    if _BARE_SELF_LOCATION_RE.search(normalized) and not _PAST_TIME_BEFORE_SELF_LOCATION_RE.search(
-        normalized
-    ):
-        return True
-    if _NEAR_BODY_PLACE_RE.search(normalized):
-        return True
-    references = (
-        "当前位置",
-        "我的位置",
-        "我现在的位置",
-        "我所处的位置",
-        "我所在的位置",
-        "我附近",
-        "我周边",
-        "这里附近",
-        "这里周边",
-        "咱们附近",
-        "我们附近",
-        "离我最近",
-        "距我",
-        "距离我",
-        "从我这里",
-        "从这里出发",
-    )
-    if any(phrase in normalized for phrase in references):
-        return True
-    return bool(
-        re.search(
-            r"^(?:(?:请问|请|帮我|帮忙|查找|查一下|看看|找|搜|搜索|推荐|给我|现在|目前|在)[，,]*)*"
-            r"(?:附近|周边|周围)",
-            normalized,
-        )
-        or re.search(r"(?:推荐|搜索|找|看看|查找|查询|查一下)附近", normalized)
-    )
-
-
 @contextmanager
-def device_location_scope(value: DeviceLocation | None) -> Iterator[None]:
-    token = _current.set(value)
+def _bind(source: _TurnLocation) -> Generator[None, None, None]:
+    token = _current.set(source)
     try:
         yield
     finally:
         _current.reset(token)
 
 
+@contextmanager
+def _turn(source: _TurnLocation) -> Generator[None, None, None]:
+    with _bind(source):
+        try:
+            yield
+        finally:
+            source.close()
+
+
+def device_location_scope(value: DeviceLocation | None) -> AbstractContextManager[None]:
+    return _turn(_TurnLocation(value=value))
+
+
+def lazy_device_location_scope(resolver: LocationResolver) -> AbstractContextManager[None]:
+    """Install the current turn's device request without sending it yet."""
+    return _turn(_TurnLocation(resolver=resolver))
+
+
 def device_location() -> DeviceLocation | None:
-    return _current.get()
+    """Read an existing fresh fix without requesting permission or waiting."""
+    source = _current.get()
+    value = source.value if source is not None else None
+    return value if value and value.is_fresh() else None
+
+
+async def resolve_device_location() -> DeviceLocation | None:
+    """Share one on-demand request, including refusals, across concurrent map calls."""
+    source = _current.get()
+    if not source or source.closed:
+        return None
+    async with source.lock:
+        if resolver := source.resolver:
+            source.resolver = None
+            try:
+                value = await resolver()
+            except OSError:
+                return None
+            if not source.closed and isinstance(value, DeviceLocation) and value.is_fresh():
+                source.value = value
+        return device_location()
 
 
 async def device_location_events[T](
     events: AsyncGenerator[T, None], value: DeviceLocation | None
 ) -> AsyncGenerator[T, None]:
+    # Keep the same source across graph yields, without exposing it to SSE consumers.
+    source = _TurnLocation(value=value)
     try:
         while True:
-            with device_location_scope(value):
+            with _bind(source):
                 try:
                     event = await anext(events)
                 except StopAsyncIteration:
                     return
             yield event
     finally:
-        with device_location_scope(value):
+        source.close()
+        with _bind(source):
             await events.aclose()

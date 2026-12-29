@@ -30,6 +30,7 @@ class ImageLoopProcessingError(ImageConflictError):
 
 
 class ImageClaim(ImageTask):
+    thread_id: str | None = None
     previous_status: ImageStatus
     provider_task_id: str | None
     provider_image_url: str | None

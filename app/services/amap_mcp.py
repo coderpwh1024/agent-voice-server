@@ -1,20 +1,50 @@
 """Connect directly to the official Amap Maps MCP service."""
 
+import asyncio
 import logging
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Generator
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
+from typing import Any
 
 import httpx2
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.types import CallToolResult
 
 from app.core.settings import Settings
 
 logger = logging.getLogger(__name__)
+_http_5xx: ContextVar[asyncio.Event | None] = ContextVar("amap_http_5xx", default=None)
 
 
 class AmapMcpPlaceholderKey(ValueError):
     """The Nacos Amap key still has its initial placeholder value."""
+
+
+class AmapQuotaExceeded(RuntimeError):
+    """The provider rejected the request before or during an MCP session."""
+
+
+@contextmanager
+def _distinguish_server_errors() -> Generator[None, None, None]:
+    # MCP maps both 4xx and 5xx to a generic RPC error. The HTTP hook runs in
+    # the caller's context, so parallel failures retain their own retry semantics.
+    failed = asyncio.Event()
+    token = _http_5xx.set(failed)
+    try:
+        yield
+    except Exception as exc:
+        if failed.is_set():
+            raise ConnectionError("Amap server error") from exc
+        raise
+    finally:
+        _http_5xx.reset(token)
+
+
+async def call_amap_tool(client: Client, name: str, args: dict[str, Any]) -> CallToolResult:
+    with _distinguish_server_errors():
+        return await client.call_tool(name, args)
 
 
 async def _check_response(response: httpx2.Response) -> None:
@@ -24,9 +54,11 @@ async def _check_response(response: httpx2.Response) -> None:
             response.request.method,
             response.status_code,
         )
-    if response.request.method != "POST" or not response.headers.get(
-        "content-type", ""
-    ).lower().startswith("application/json"):
+    if response.request.method != "POST":
+        return
+    if response.is_server_error and (failed := _http_5xx.get()) is not None:
+        failed.set()
+    if not response.headers.get("content-type", "").lower().startswith("application/json"):
         return
     await response.aread()
     try:
@@ -47,6 +79,8 @@ async def _check_response(response: httpx2.Response) -> None:
         response.status_code,
         code,
     )
+    if "DAILY_QUERY_OVER_LIMIT" in str(payload.get("info", "")):
+        raise AmapQuotaExceeded
     raise RuntimeError(f"Amap MCP provider error: {code}")
 
 
@@ -62,7 +96,7 @@ class AmapMcpService:
         self.timeout = config.AMAP_MCP_TIMEOUT_SECONDS
 
     @asynccontextmanager
-    async def connect(self) -> AsyncIterator[Client]:
+    async def connect(self) -> AsyncGenerator[Client, None]:
         key = self._api_key.get_secret_value().strip()
         if key.upper() == "XXXXXXX":
             raise AmapMcpPlaceholderKey
@@ -74,10 +108,11 @@ class AmapMcpService:
             max_redirects=0,
             event_hooks={"response": [_check_response]},
         ) as http_client:
-            async with Client(
-                streamable_http_client(self.url, http_client=http_client),
-                read_timeout_seconds=self.timeout,
-                mode="legacy",
-            ) as client:
-                logger.info("Official Amap MCP session initialized")
-                yield client
+            with _distinguish_server_errors():
+                async with Client(
+                    streamable_http_client(self.url, http_client=http_client),
+                    read_timeout_seconds=self.timeout,
+                    mode="legacy",
+                ) as client:
+                    logger.info("Official Amap MCP session initialized")
+                    yield client

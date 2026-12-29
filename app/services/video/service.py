@@ -1,13 +1,14 @@
-"""Idempotent submission, refresh and five-minute background synchronization."""
+"""Durable video submission, refresh and archival."""
 
 import asyncio
 import hashlib
 import json
 import logging
 
+from app.core.circuit_breaker import get_breaker
 from app.core.observability import langfuse_observation
 from app.core.settings import settings
-from app.models.video import VideoRecord, derive_video_title
+from app.models.video import VideoRecord, derive_video_title, video_is_terminal
 from app.repositories.video import VideoRepository
 from app.schemas.video import (
     ProviderResult,
@@ -20,6 +21,7 @@ from app.schemas.video import (
     VideoTask,
     VideoTaskPage,
 )
+from app.services.task_events import publish_media_event
 from app.services.video.providers import (
     HappyHorseClient,
     QiniuVideoStorage,
@@ -71,9 +73,12 @@ class VideoService:
         self.provider = provider
         self.storage = storage
         self.service_account_id = service_account_id
+        self.wake = asyncio.Event()
 
-    async def create(self, user_id: int, key: str, body: VideoCreate) -> VideoTask:
-        return await self._submit(user_id, key, body)
+    async def create(
+        self, user_id: int, key: str, body: VideoCreate, *, thread_id: str | None = None
+    ) -> VideoTask:
+        return await self._submit(user_id, key, body, thread_id=thread_id)
 
     async def edit(
         self,
@@ -87,6 +92,7 @@ class VideoService:
         seed: int | None = None,
         title: str | None = None,
         cover_url: str | None = None,
+        thread_id: str | None = None,
     ) -> VideoTask:
         source = await self.repo.get(source_record_id, user_id)
         if source is None:
@@ -122,9 +128,11 @@ class VideoService:
                 "cover_url": cover_url,
             }
         )
-        return await self._submit(user_id, key, body)
+        return await self._submit(user_id, key, body, thread_id=thread_id)
 
-    async def _submit(self, user_id: int, key: str, body: VideoCreate | VideoEdit) -> VideoTask:
+    async def _submit(
+        self, user_id: int, key: str, body: VideoCreate | VideoEdit, *, thread_id: str | None = None
+    ) -> VideoTask:
         with langfuse_observation(
             "video.submit",
             as_type="tool",
@@ -143,7 +151,7 @@ class VideoService:
                 "has_last_frame": isinstance(body, VideoCreate) and body.last_frame_url is not None,
             },
         ) as obs:
-            task = await self._submit_inner(user_id, key, body)
+            task = await self._submit_inner(user_id, key, body, thread_id)
             obs.update(
                 output={
                     "record_id": task.id,
@@ -160,7 +168,7 @@ class VideoService:
             return task
 
     async def _submit_inner(
-        self, user_id: int, key: str, body: VideoCreate | VideoEdit
+        self, user_id: int, key: str, body: VideoCreate | VideoEdit, thread_id: str | None
     ) -> VideoTask:
         payload = body.model_dump(mode="json")
         for field in (
@@ -185,33 +193,13 @@ class VideoService:
             isinstance(body, VideoCreate) and body.first_frame_url is not None,
             isinstance(body, VideoCreate) and body.last_frame_url is not None,
         )
-        record, created = await self.repo.reserve(user_id, key, request_hash, body)
+        record, created = await self.repo.reserve(
+            user_id, key, request_hash, body, thread_id=thread_id
+        )
         if record.request_hash != request_hash:
             raise VideoConflictError("幂等键已被其他生成参数使用")
         if created:
-            async with self.repo.guard(f"video-task:{record.id}") as acquired:
-                if not acquired:
-                    raise VideoBusyError("视频任务正在处理中")
-                try:
-                    result = await self.provider.create(body)
-                except VideoProviderError as exc:
-                    logger.error(
-                        "视频提交失败：记录ID=%s 模型=%s 结果不确定=%s",
-                        record.id,
-                        body.model,
-                        exc.uncertain,
-                    )
-                    record.status = (
-                        VideoStatus.SUBMISSION_UNKNOWN if exc.uncertain else VideoStatus.FAILED
-                    )
-                    record.error_code = (
-                        "SUBMISSION_UNCERTAIN" if exc.uncertain else "SUBMISSION_REJECTED"
-                    )
-                else:
-                    self._apply(record, result)
-                record = await self.repo.save(record, user_id)
-                if record.status == VideoStatus.SUCCEEDED:
-                    record = await self._refresh(record, user_id)
+            self.wake.set()
         return self._output(record)
 
     async def query(self, record_id: int, user_id: int) -> VideoTask:
@@ -219,6 +207,9 @@ class VideoService:
         record = await self.repo.get(record_id, user_id)
         if record is None:
             raise LookupError("视频任务不存在")
+        if record.status in {VideoStatus.QUEUED, VideoStatus.SUBMITTING}:
+            # A read cannot initiate a billed submission or declare a live one lost.
+            return self._output(record)
         async with self.repo.guard(f"video-task:{record_id}") as acquired:
             if not acquired:
                 raise VideoBusyError("视频任务正在同步，请稍后查询")
@@ -324,7 +315,10 @@ class VideoService:
                 "previous_storage_status": record.storage_status.value,
             },
         ) as obs:
+            was_terminal = video_is_terminal(record)
             updated = await self._refresh_inner(record, actor)
+            if updated.thread_id and not was_terminal and video_is_terminal(updated):
+                await publish_media_event("video", updated, self.repo.pool)
             obs.update(
                 output={
                     "status": updated.status.value,
@@ -367,26 +361,66 @@ class VideoService:
             record.status = VideoStatus.SUBMISSION_UNKNOWN
             record.error_code = "SUBMISSION_UNCERTAIN"
             return await self.repo.save(record, actor)
-        if record.status not in {VideoStatus.PENDING, VideoStatus.RUNNING, VideoStatus.SUCCEEDED}:
-            return record
-        if not record.task_id:
-            return record
-        if record.status != VideoStatus.SUCCEEDED or not (
-            record.aliyun_video_url or (record.qiniu_video_url and record.qiniu_object_key)
+        if record.status == VideoStatus.QUEUED:
+            record = await self._provider_step(record, actor)
+        elif record.task_id and record.status in {
+            VideoStatus.PENDING,
+            VideoStatus.RUNNING,
+            VideoStatus.SUCCEEDED,
+        }:
+            source_ready = record.aliyun_video_url or (
+                record.qiniu_video_url and record.qiniu_object_key
+            )
+            if record.status != VideoStatus.SUCCEEDED or not source_ready:
+                record = await self._provider_step(record, actor)
+        if (
+            record.status == VideoStatus.SUCCEEDED
+            and record.task_id
+            and record.error_code != "QUERY_FAILED"
         ):
-            try:
-                result = await self.provider.query(record.task_id)
-            except VideoProviderError:
-                logger.error(
-                    "视频刷新失败：记录ID=%s 模型=%s", record.id, record.request_payload.model
-                )
-                record.error_code = "QUERY_FAILED"
-                return await self.repo.save(record, actor)
-            self._apply(record, result)
-            record = await self.repo.save(record, actor)
-        if record.status == VideoStatus.SUCCEEDED and record.task_id:
             return await self._complete_assets(record, actor)
         return record
+
+    async def _provider_step(self, record: VideoRecord, actor: int) -> VideoRecord:
+        submitting = record.status == VideoStatus.QUEUED
+        breaker = get_breaker("video")
+        if not breaker.allow():
+            # Reschedule without consuming a submission attempt during an outage.
+            if not submitting:
+                record.error_code = "QUERY_FAILED"
+            return await self.repo.save(record, actor)
+        try:
+            if submitting:
+                # Commit before the non-idempotent POST. Recovery observes SUBMITTING
+                # and reports uncertainty instead of sending the same request twice.
+                record.status = VideoStatus.SUBMITTING
+                record = await self.repo.save(record, actor)
+                async with asyncio.timeout(60):
+                    result = await self.provider.create(record.request_payload)
+            elif record.task_id:
+                async with asyncio.timeout(8):
+                    result = await self.provider.query(record.task_id)
+            else:
+                raise ValueError("视频查询缺少上游任务编号")
+        except (VideoProviderError, TimeoutError) as exc:
+            if isinstance(exc, TimeoutError) or exc.transient:
+                breaker.failure()
+            else:
+                breaker.release()
+            if submitting:
+                uncertain = isinstance(exc, TimeoutError) or exc.uncertain
+                record.status = VideoStatus.SUBMISSION_UNKNOWN if uncertain else VideoStatus.FAILED
+                record.error_code = "SUBMISSION_UNCERTAIN" if uncertain else "SUBMISSION_REJECTED"
+            else:
+                record.error_code = "QUERY_FAILED"
+            logger.warning("视频供应商调用失败：记录ID=%s 错误=%s", record.id, record.error_code)
+        except BaseException:
+            breaker.release()
+            raise
+        else:
+            breaker.success()
+            self._apply(record, result)
+        return await self.repo.save(record, actor)
 
     async def _complete_assets(self, record: VideoRecord, actor: int) -> VideoRecord:
         task_id = record.task_id
@@ -449,34 +483,37 @@ class VideoService:
             if not acquired:
                 return
             records = await self.repo.due()
-            logger.info("视频定时同步入参：待处理数量=%s 每批上限=10", len(records))
-            for record in records:
+            if not records:
+                return
+            # Bound concurrent uploads without holding a pooled transaction over HTTP.
+            slots = asyncio.Semaphore(3)
+
+            async def refresh_due(record: VideoRecord) -> None:
                 try:
-                    async with self.repo.guard(f"video-task:{record.id}") as locked:
+                    async with slots, self.repo.guard(f"video-task:{record.id}") as locked:
                         if not locked:
-                            continue
+                            return
                         current = await self.repo.get(record.id, record.user_id)
-                        if current is not None:
+                        if current is not None and current.lease_version == record.lease_version:
                             await self._refresh(current, self.service_account_id)
                 except Exception as exc:
                     logger.error(
                         "视频定时同步异常：记录ID=%s 异常类型=%s", record.id, type(exc).__name__
                     )
-            logger.info("视频定时同步出参：本批处理结束 数量=%s", len(records))
+
+            await asyncio.gather(*(refresh_due(record) for record in records))
 
     async def run(self) -> None:
         while True:
+            self.wake.clear()
             try:
-                async with self.repo.guard("video-worker") as leader:
-                    if leader:
-                        while True:
-                            started = asyncio.get_running_loop().time()
-                            await self.sync_once()
-                            elapsed = asyncio.get_running_loop().time() - started
-                            await asyncio.sleep(max(0, 300 - elapsed))
+                await self.sync_once()
             except Exception as exc:
                 logger.error("视频定时任务异常：异常类型=%s", type(exc).__name__)
-            await asyncio.sleep(300)
+            try:
+                await asyncio.wait_for(self.wake.wait(), timeout=8)
+            except TimeoutError:
+                pass
 
     @staticmethod
     def _output(record: VideoRecord) -> VideoTask:

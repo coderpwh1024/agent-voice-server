@@ -95,7 +95,8 @@ async def invoke_chat_model(
         json.dumps(fixed_content, ensure_ascii=False, sort_keys=True).encode()
     ).hexdigest()[:12]
     try:
-        response = await model.ainvoke(prompt, callback_config)
+        async with asyncio.timeout(settings.CHAT_MODEL_TIMEOUT_SECONDS):
+            response = await model.ainvoke(prompt, callback_config)
     except asyncio.CancelledError:
         logger.info("Model call cancelled stage=%s", stage)
         raise

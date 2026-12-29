@@ -135,6 +135,7 @@ async def test_provider_error_classification(http_status, uncertain):
         with pytest.raises(VideoProviderError) as caught:
             await HappyHorseClient(client, config()).create(VideoCreate(prompt="horse"))
         assert caught.value.uncertain == uncertain
+        assert caught.value.transient == (http_status in {408, 429, 500})
 
 
 @pytest.mark.asyncio
@@ -147,6 +148,7 @@ async def test_timeout_and_malformed_reply_do_not_enable_resubmission():
             with pytest.raises(VideoProviderError) as caught:
                 await HappyHorseClient(client, config()).create(VideoCreate(prompt="horse"))
             assert caught.value.uncertain
+            assert caught.value.transient
 
 
 @pytest.mark.asyncio
