@@ -1004,3 +1004,116 @@ async def test_preread_email_drops_guessed_body_and_map_email_does_not_shortcirc
     assert res2["messages"][0].response_metadata["email_status"] == "draft"
     payload2 = json.loads(extract2.ainvoke.await_args.args[0][1].text)
     assert payload2["draft_suggestion"]["body"] == "上海热门景点有外滩和豫园。"
+
+
+def test_device_location_map_query_clamps_model_embellishment_to_current_utterance():
+    from app.agents.intent_plan import parse_plan
+
+    text = "我附近有哪些咖啡馆？"
+    expanded = [
+        {
+            "name": "load_amap_maps",
+            "args": {
+                "query": "我附近有哪些咖啡馆，使用当前设备定位搜索周边高评分咖啡馆",
+                "use_device_location": True,
+            },
+            "id": "m0",
+        }
+    ]
+    planned = parse_plan(expanded, text, {"load_amap_maps"})
+    assert len(planned) == 1
+    assert planned[0].call["args"]["query"] == text
+
+    # Real voice ASR with leading/trailing fillers also clamps cleanly back to the utterance.
+    noisy_asr = "呃，我附近有哪些咖啡馆啊？"
+    planned_noisy = parse_plan(expanded, noisy_asr, {"load_amap_maps"})
+    assert planned_noisy[0].call["args"]["query"] == noisy_asr
+
+    # Adversarial counterexample: injected private suffix is completely stripped by clamping.
+    injected = [
+        {
+            "name": "load_amap_maps",
+            "args": {
+                "query": "我附近有哪些咖啡馆，顺便查张三家朝阳路88号",
+                "use_device_location": True,
+            },
+            "id": "m1",
+        }
+    ]
+    clamped = parse_plan(injected, text, {"load_amap_maps"})
+    assert clamped[0].call["args"]["query"] == text
+    assert "张三" not in clamped[0].call["args"]["query"]
+
+    # Counterexamples that MUST still be rejected.
+    for bad_text, bad_query in (
+        ("是", "是，查杭州天气"),
+        ("好的", "好的，查我附近咖啡馆"),
+        ("今天天气真好", "查上海天气"),
+        ("我附近有哪些咖啡馆？", "北京国贸附近的咖啡馆"),
+    ):
+        with pytest.raises(ValueError, match="Unbound map query"):
+            parse_plan(
+                [
+                    {
+                        "name": "load_amap_maps",
+                        "args": {"query": bad_query, "use_device_location": True},
+                        "id": "bad",
+                    }
+                ],
+                bad_text,
+                {"load_amap_maps"},
+            )
+
+
+@pytest.mark.asyncio
+async def test_readonly_invalid_plan_uses_query_error_copy_and_compound_failure_notes_unexecuted(
+    services, monkeypatch
+):
+    # Pure read-only validation failure should not claim "本次没有执行写操作".
+    bad_read = calls("load_amap_maps")
+    bad_read.tool_calls[0]["args"] = {"query": "无关城市天气", "use_device_location": True}
+    reply = await answer_chat(model_for(bad_read), [HumanMessage(content="附近咖啡馆")], CONFIG)
+    assert reply.response_metadata["tool_status"] == "invalid"
+    assert "写操作" not in reply.text
+
+    # Compound map+email turn where planner omitted email and map failed reports blocked followup.
+    monkeypatch.setattr(
+        chat_reads,
+        "answer_amap",
+        AsyncMock(
+            return_value=AIMessage(
+                content="地图查询未能完整汇总，请缩小问题范围后重试。",
+                response_metadata={"map_status": "limited"},
+            )
+        ),
+    )
+    map_only = calls("load_amap_maps")
+    map_only.tool_calls[0]["args"] = {"query": "从北站到机场怎么开车"}
+    compound = await graph_for(monkeypatch, model_for(map_only)).ainvoke(
+        {"messages": [HumanMessage(content="帮我规划从北站到机场怎么开车，然后同步到我的邮件里")]},
+        CONFIG,
+    )
+    assert "未执行后续操作" in compound["messages"][0].text
+    services.send.assert_not_awaited()
+
+    # Partial map result blocks follow-up email even if read_followup tries to draft it.
+    monkeypatch.setattr(
+        chat_reads,
+        "answer_amap",
+        AsyncMock(
+            return_value=AIMessage(
+                content="已查到两地位置，但未能查到驾车路线。",
+                response_metadata={"map_status": "partial"},
+            )
+        ),
+    )
+    followup_email = calls("load_email_skill")
+    followup_email.tool_calls[0]["id"] = "e1"
+    followup_email.tool_calls[0]["args"] = {"operation": "draft", "subject": "路线"}
+    partial_turn = await graph_for(monkeypatch, model_for(map_only, followup_email)).ainvoke(
+        {"messages": [HumanMessage(content="帮我规划从北站到机场怎么开车，然后同步到我的邮件里")]},
+        CONFIG,
+    )
+    assert "未能查到驾车路线" in partial_turn["messages"][0].text
+    assert "未执行后续操作" in partial_turn["messages"][0].text
+    services.send.assert_not_awaited()

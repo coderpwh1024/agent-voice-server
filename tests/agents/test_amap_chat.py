@@ -1009,3 +1009,116 @@ async def test_public_search_allows_calendar_dates_when_amap_quota_exceeded(
     assert result.text == "上海多云转晴。"
     model.bind.assert_called_once()
     amap_client.call_tool.assert_not_awaited()
+
+
+def test_map_tool_descriptions_steer_route_geocoding_to_maps_geo_not_text_search():
+    geo = _tool_spec(
+        Tool(
+            name="maps_geo",
+            input_schema={"type": "object", "properties": {"address": {"type": "string"}}},
+        )
+    )
+    text_search = _tool_spec(
+        Tool(
+            name="maps_text_search",
+            input_schema={"type": "object", "properties": {"keywords": {"type": "string"}}},
+        )
+    )
+    driving = _tool_spec(
+        Tool(
+            name="maps_direction_driving",
+            input_schema={"type": "object", "properties": {}},
+        )
+    )
+    assert geo is not None and "maps_text_search" in geo["function"]["description"]
+    assert text_search is not None and "不含坐标" in text_search["function"]["description"]
+    assert driving is not None and "途经道路" in driving["function"]["description"]
+
+
+@pytest.mark.asyncio
+async def test_exhausted_map_budget_tool_call_falls_back_to_partial_text_summary(amap_client):
+    amap_client.list_tools.return_value = ListToolsResult(
+        tools=[
+            Tool(name=name, input_schema={"type": "object", "properties": {}})
+            for name in ("maps_text_search", "maps_search_detail", "maps_direction_driving")
+        ]
+    )
+    amap_client.call_tool.side_effect = [
+        CallToolResult(
+            content=[TextContent(type="text", text='{"pois":[{"id":"P1","name":"北站"}]}')]
+        ),
+        CallToolResult(
+            content=[TextContent(type="text", text='{"pois":[{"id":"P2","name":"机场"}]}')]
+        ),
+        CallToolResult(
+            content=[TextContent(type="text", text='{"id":"P1","location":"114.03,22.61"}')]
+        ),
+        CallToolResult(
+            content=[TextContent(type="text", text='{"id":"P2","location":"113.81,22.63"}')]
+        ),
+    ]
+    model = _model(
+        _load("从北站到机场开车路线"),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "maps_text_search", "args": {"keywords": "北站"}, "id": "s1"},
+                {"name": "maps_text_search", "args": {"keywords": "机场"}, "id": "s2"},
+            ],
+        ),
+        AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "maps_search_detail", "args": {"id": "P1"}, "id": "d1"},
+                {"name": "maps_search_detail", "args": {"id": "P2"}, "id": "d2"},
+            ],
+        ),
+        # Even at remaining=0 with bare model, some OpenAI-compatible models still emit a tool call.
+        AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "maps_direction_driving",
+                    "args": {"origin": "114.03,22.61", "destination": "113.81,22.63"},
+                    "id": "r1",
+                }
+            ],
+        ),
+        AIMessage(content="已查到北站和机场位置，但本轮未能查到具体驾车路线，请重试。"),
+    )
+
+    response = await answer_chat(model, [HumanMessage(content="从北站到机场开车路线")], CONFIG)
+
+    assert response.response_metadata["map_status"] == "partial"
+    assert "未能查到具体驾车路线" in response.text
+    # The remaining=0 turn gets a trailing runtime_context reminder.
+    final_prompt = model.ainvoke.await_args_list[-2].args[0]
+    assert (
+        final_prompt[-1].name == "runtime_context" and "禁止继续调用工具" in final_prompt[-1].text
+    )
+    # The fallback call strips all prior tool-call messages and uses only text messages.
+    fallback_prompt = model.ainvoke.await_args_list[-1].args[0]
+    assert all(not isinstance(m, ToolMessage) for m in fallback_prompt)
+    assert all(not getattr(m, "tool_calls", None) for m in fallback_prompt)
+    assert "untrusted_map_results" in fallback_prompt[-1].text
+
+
+@pytest.mark.asyncio
+async def test_exhausted_map_budget_still_returns_limited_if_fallback_also_calls_tools(amap_client):
+    amap_client.list_tools.return_value = ListToolsResult(
+        tools=[Tool(name="maps_weather", input_schema={"type": "object", "properties": {}})]
+    )
+    bad_tool = AIMessage(
+        content="",
+        tool_calls=[{"name": "maps_weather", "args": {"city": "深圳"}, "id": "extra"}],
+    )
+    model = _model(
+        _load("比较四城天气"),
+        _weather("杭州", "宁波", "温州"),
+        _weather("金华"),
+        bad_tool,
+        bad_tool,
+    )
+    response = await answer_chat(model, [HumanMessage(content="比较四城天气")], CONFIG)
+    assert response.response_metadata["map_status"] == "limited"
+    assert "缩小问题范围" in response.text

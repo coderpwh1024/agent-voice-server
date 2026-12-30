@@ -44,17 +44,17 @@ logger = logging.getLogger(__name__)
 
 _MAP_TOOL_DESCRIPTIONS = {
     "maps_weather": "按城市名称或行政区划编码查询天气预报。",
-    "maps_text_search": "按关键词和城市查找地点。",
+    "maps_text_search": "按关键词和城市搜索地点列表（不含坐标；查路线或距离的起终点坐标请直接用 maps_geo）。",
     "maps_around_search": "按坐标查找附近地点。仅使用本轮用户指定的地点、坐标或手机提供的当前位置。",
     "maps_search_detail": "查询指定地点的详细信息。",
-    "maps_geo": "将用户提供的地址转换成坐标。",
+    "maps_geo": "将用户提供的地名或地址转换成经度,纬度坐标（路线或距离查询的起终点地名直接并行调用本工具，勿先用 maps_text_search）。",
     "maps_regeocode": "将本轮用户或手机提供的坐标转换成地址。",
-    "maps_direction_driving": "规划详细驾车路线（仅查距离请优先用 maps_distance）。",
+    "maps_direction_driving": "规划详细驾车路线、距离、耗时与途经道路（问怎么开车/路线/路径/耗时/路况时使用；仅查两地距离优先 maps_distance）。",
     "maps_direction_walking": "规划步行路线。",
     "maps_bicycling": "规划骑行路线。",
     "maps_direction_bicycling": "规划骑行路线。",
     "maps_direction_transit_integrated": "规划公共交通路线。",
-    "maps_distance": "测量两个坐标之间的直线或驾车距离（仅查两地距离优先使用）。",
+    "maps_distance": "仅测量两个坐标之间的直线或驾车距离（只问多远/距离时优先使用；问具体行驶路线用 maps_direction_*）。",
 }
 _COORDINATE_DESCRIPTION = (
     "经度,纬度坐标，例如 116.397755,39.903182。本轮手机定位可直接使用；"
@@ -83,7 +83,10 @@ def load_tool() -> dict[str, Any]:
         "parameters": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "本项地图请求原文。"},
+                "query": {
+                    "type": "string",
+                    "description": "直接照抄本轮地图请求原话（可去口语词），勿自行扩写修饰词。",
+                },
                 "use_device_location": {
                     "type": "boolean",
                     "description": "仅明确需当前设备定位时为真。",
@@ -418,6 +421,73 @@ async def _run_map(
         return response
 
 
+async def _summarize_without_tools(
+    model: BaseChatModel,
+    context: list[BaseMessage],
+    observations: list[BaseMessage],
+    config: RunnableConfig,
+) -> AIMessage | None:
+    """Force a clean text-only partial summary if the model still emits tool calls at budget=0."""
+    collected: list[str] = []
+    used_chars = 0
+    for message in observations:
+        if not isinstance(message, ToolMessage) or message.status != "success":
+            continue
+        try:
+            payload = json.loads(message.text)
+        except (ValueError, RecursionError):
+            continue
+        raw = (
+            payload.get("data", {}).get("untrusted_map_result")
+            if isinstance(payload, dict)
+            else None
+        )
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        remaining_chars = _MAX_RESULT_CHARS - used_chars
+        if remaining_chars <= 0:
+            break
+        snippet = raw[:remaining_chars]
+        collected.append(snippet)
+        used_chars += len(snippet)
+    if not collected:
+        return None
+    question = next(
+        (
+            message.text
+            for message in reversed(context)
+            if isinstance(message, HumanMessage) and not message.name and message.text.strip()
+        ),
+        "",
+    )
+    if not question:
+        return None
+    summary_prompt: list[BaseMessage] = [
+        SystemMessage(
+            content=(
+                "本轮高德地图工具调用次数已用完。仅根据下面已获取的不可信原始数据，"
+                "用用户提问的语言输出 1 至 2 句自然纯文本（严禁 Markdown 和工具调用）。"
+                "只陈述已查到的核心事实，并如实说明用户要求中哪些部分尚未查到（例如未查到具体路线或耗时），"
+                "严禁编造任何未返回的路线、距离或时间。"
+            )
+        ),
+        HumanMessage(content=question),
+        HumanMessage(
+            name="map_results",
+            content=json.dumps({"untrusted_map_results": collected}, ensure_ascii=False),
+        ),
+    ]
+    try:
+        result = await invoke_chat_model(model, summary_prompt, config, stage="map_final_fallback")
+    except Exception as exc:
+        logger.warning("Map final fallback failed error_type=%s", type(exc).__name__)
+        return None
+    if result.tool_calls or result.invalid_tool_calls or not result.text.strip():
+        return None
+    result.response_metadata["map_status"] = "partial"
+    return result
+
+
 async def _lookup(
     client: Client,
     model: BaseChatModel,
@@ -449,6 +519,16 @@ async def _lookup(
     for _ in range(_MAX_CALLS + 2):
         remaining = 0 if partial else _MAX_CALLS - len(tools_used)
         prompt = [*context, _lookup_instructions(call_id, remaining), *observations]
+        if not remaining:
+            prompt.append(
+                HumanMessage(
+                    name="runtime_context",
+                    content=(
+                        "本轮地图工具调用次数已用完（剩余 0 次）。禁止继续调用工具，"
+                        "请直接用自然纯文本总结已查到的结果，并如实指出用户要求中哪些部分未查到。"
+                    ),
+                )
+            )
         if correction:
             prompt = repair_prompt(prompt, correction)
             correction = None
@@ -465,6 +545,10 @@ async def _lookup(
             logger.warning("Map model failed error_type=%s", type(exc).__name__)
             return None
         if not remaining and (decision.invalid_tool_calls or decision.tool_calls):
+            if fallback_summary := await _summarize_without_tools(
+                model, context, observations, config
+            ):
+                return fallback_summary
             break
         if len(decision.tool_calls) > min(remaining, 3):
             if not tools_used:

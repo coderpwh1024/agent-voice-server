@@ -188,3 +188,23 @@ def test_auto_prompts_are_transport_only_and_speak_known_status(text, filler, vi
         summary = phrases[status].format(id=23, kind=phrases["video"])
         assert video in summary and "23" in summary
     assert voice_prompts("en", text)["filler"] == "One moment!"
+
+
+@pytest.mark.asyncio
+async def test_reset_opening_after_filler_keeps_fast_first_phrase_for_long_answer():
+    queue: asyncio.Queue = asyncio.Queue()
+    long_answer = (
+        "您附近（深圳宝安一带）的咖啡馆推荐这几家：浅品咖啡、星巴克、瑞幸咖啡、"
+        "烘焙工作室、社区咖啡空间以及手冲小店。整体集中在地铁站和园区周边，步行即可到达。"
+    )
+    queue.put_nowait("好的，正在处理。")
+    queue.put_nowait(SpeechText.RESET_OPENING)
+    queue.put_nowait(long_answer)
+    queue.put_nowait(None)
+
+    phrases = [phrase async for phrase in SpeechText().stream(queue)]
+
+    assert phrases[0] == "好的，正在处理。"
+    assert len(phrases) >= 3
+    assert len(phrases[1]) <= SpeechText.FIRST_CHUNK_CHARS
+    assert "".join(phrases[1:]) == long_answer

@@ -2,6 +2,7 @@ import asyncio
 import re
 from collections.abc import AsyncIterator
 from time import monotonic
+from typing import Any, Final
 
 URL_PATTERN = re.compile(r"(?i)(?<!\w)(?:https?://|https?:|www\.)[^\s，。！？；、）】<>]*")
 
@@ -34,6 +35,7 @@ class SpeechText:
     FIRST_COMMA_MIN_CHARS = 8
     FIRST_CHUNK_DELAY = 0.07
     CHUNK_DELAY = 0.4
+    RESET_OPENING: Final[object] = object()
 
     def __init__(self, max_chars: int = 160):
         self.buffer = ""
@@ -110,11 +112,12 @@ class SpeechText:
                 result.append(cleaned)
         return result
 
-    async def stream(self, queue: asyncio.Queue[str | None]) -> AsyncIterator[str]:
+    async def stream(self, queue: asyncio.Queue[Any]) -> AsyncIterator[str]:
         pending_since: float | None = None
         while True:
             delay = self.CHUNK_DELAY if self.started else self.FIRST_CHUNK_DELAY
             timeout = max(0, pending_since + delay - monotonic()) if pending_since else None
+            reset = False
             try:
                 text = (
                     queue.get_nowait()
@@ -125,13 +128,29 @@ class SpeechText:
                 phrases = self.feed("", flush=True)
                 pending_since = monotonic() if self.buffer else None
             else:
+                if text is self.RESET_OPENING:
+                    phrases = self.feed("", flush=True)
+                    for phrase in phrases:
+                        yield phrase
+                    self.started = False
+                    pending_since = None
+                    continue
                 final = text is None
                 tokens = [text or ""]
                 while not final and not queue.empty():
                     token = queue.get_nowait()
+                    if token is self.RESET_OPENING:
+                        reset = True
+                        break
                     final = token is None
                     tokens.append(token or "")
-                phrases = self.feed("".join(tokens), final=final)
+                phrases = self.feed("".join(tokens), final=final, flush=reset)
+                if reset:
+                    for phrase in phrases:
+                        yield phrase
+                    self.started = False
+                    pending_since = None
+                    continue
                 if self.buffer and pending_since is None:
                     pending_since = monotonic()
                 elif not self.buffer:

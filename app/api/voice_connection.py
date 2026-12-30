@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import logging
+import re
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass
@@ -77,6 +78,7 @@ if TYPE_CHECKING:
 
 type VoiceInputSource = Literal["ws_text", "ws_asr", "ws_approval", "ws_memory_confirmation"]
 
+_SHORT_LATIN_ACK_RE = re.compile(r"^(?:yes|yeah|yep|ok|okay|sure|no|nope)$")
 _FILLER_DELAY = 1.2
 _CHAT_FILLER_DELAY = 2.2
 _CONTINUATION_SECONDS = 0.12
@@ -177,6 +179,8 @@ class VoiceConnection:
         self.deferred_notices: deque[str] = deque(maxlen=4)
         self.filler_response_id: str | None = None
         self.prompts = voice_prompts(session.language)
+        self.has_language_turn = False
+        self.completed_text_responses: set[str] = set()
         self.manual_recording = False
         self.turn_cancelled: dict[str, asyncio.Event] = {}
         self.cleanup_tasks: set[asyncio.Task[Any]] = set()
@@ -331,7 +335,7 @@ class VoiceConnection:
             return self.prompts["greeting"]
         return greeting
 
-    def _play_filler(self, turn: VoiceTurn, queue: asyncio.Queue[str | None]) -> None:
+    def _play_filler(self, turn: VoiceTurn, queue: asyncio.Queue[Any]) -> None:
         if (
             not self.closed.is_set()
             and not turn.interrupted
@@ -343,6 +347,8 @@ class VoiceConnection:
         ):
             self.filler_response_id = turn.response_id
             queue.put_nowait(self.filler_text)
+            if not queue.full():
+                queue.put_nowait(SpeechText.RESET_OPENING)
 
     async def emit_audio(self, pcm: bytes, turn: VoiceTurn, segment: AudioSegment) -> None:
         for offset in range(0, len(pcm), 4096):
@@ -1225,7 +1231,7 @@ class VoiceConnection:
         self.close_reason = "false_wake"
         self.closed.set()
 
-    async def speak(self, turn: VoiceTurn, text_queue: asyncio.Queue[str | None]) -> None:
+    async def speak(self, turn: VoiceTurn, text_queue: asyncio.Queue[Any]) -> None:
         retries = 0
         with langfuse_observation(
             "voice.tts",
@@ -1368,7 +1374,7 @@ class VoiceConnection:
                         "tts_text_to_audio_ms", latencies["text_to_audio_ms"], trace_level=True
                     )
 
-    async def enqueue_speech(self, text_queue: asyncio.Queue[str | None], text: str | None) -> bool:
+    async def enqueue_speech(self, text_queue: asyncio.Queue[Any], text: str | None) -> bool:
         tts_task = self.tts_task
         if tts_task is None or tts_task.done():
             return False
@@ -1389,7 +1395,7 @@ class VoiceConnection:
         self,
         turn: VoiceTurn,
         resume: dict | None,
-        text_queue: asyncio.Queue[str | None],
+        text_queue: asyncio.Queue[Any],
         source: VoiceInputSource = "ws_text",
     ) -> None:
         from app.services.chat import build_run_input
@@ -1572,6 +1578,12 @@ class VoiceConnection:
                                     break
                     if final_ai:
                         await output(final_ai.content)
+                if (
+                    not self.pending
+                    and turn.response_id not in self.invalid
+                    and turn.generated_text.strip()
+                ):
+                    self.completed_text_responses.add(turn.response_id)
                 turn.execution_status = "waiting_approval" if self.pending else "completed"
         except asyncio.CancelledError:
             turn.execution_status = "cancelled"
@@ -1613,7 +1625,7 @@ class VoiceConnection:
         self,
         turn: VoiceTurn,
         tts_task: asyncio.Task[None],
-        queue: asyncio.Queue[str | None],
+        queue: asyncio.Queue[Any],
         cancelled: asyncio.Event,
     ) -> None:
         if turn.interrupted or turn.response_id in self.invalid:
@@ -1658,13 +1670,16 @@ class VoiceConnection:
             return
         self.current = turn
         if self.session.language == "auto" and turn.input_text and source in {"ws_text", "ws_asr"}:
-            self.prompts = voice_prompts(self.session.language, turn.input_text)
+            normalized_ack = "".join(ch for ch in turn.input_text.casefold() if ch.isalnum())
+            if not (self.has_language_turn and _SHORT_LATIN_ACK_RE.fullmatch(normalized_ack)):
+                self.prompts = voice_prompts(self.session.language, turn.input_text)
+                self.has_language_turn = True
         self.mark_timing(turn.response_id, "accepted")
         turn.status = "running"
         turn.execution_status = "running"
         turn.audio_status = "running"
         cancelled = self.turn_cancelled.setdefault(turn.response_id, asyncio.Event())
-        queue: asyncio.Queue[str | None] = asyncio.Queue(self.settings.VOICE_QUEUE_SIZE)
+        queue: asyncio.Queue[Any] = asyncio.Queue(self.settings.VOICE_QUEUE_SIZE)
         turn_trace_id = self.turn_traces.get(turn.response_id)
         with (
             voice_commit_scope(self.committing),
@@ -1764,13 +1779,22 @@ class VoiceConnection:
             and self.settings.LANGFUSE_TRACE_VOICE
             and turn.response_id in self.traced_turns
         ):
-            self.scorer.notify(
-                self.session.thread_id,
-                self.turn_traces.get(turn.response_id),
-                user=turn.input_text if turn.status == "completed" else "",
-                answer=turn.generated_text if turn.status == "completed" else "",
-                evidence=evidence,
-            )
+            trace_id = self.turn_traces.get(turn.response_id)
+            completed_text = turn.response_id in self.completed_text_responses
+            self.completed_text_responses.discard(turn.response_id)
+            if turn.response_id == self.wake_greeting_response_id and not turn.input_text:
+                self.scorer.notify(self.session.thread_id, trace_id)
+            else:
+                judgeable = turn.status == "completed" or (
+                    turn.execution_status == "completed" and completed_text
+                )
+                self.scorer.notify(
+                    self.session.thread_id,
+                    trace_id,
+                    user=turn.input_text if judgeable else "",
+                    answer=turn.generated_text if judgeable else "",
+                    evidence=evidence,
+                )
 
     async def worker(self) -> None:
         while not self.closed.is_set():

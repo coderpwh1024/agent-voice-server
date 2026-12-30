@@ -3460,3 +3460,79 @@ def test_cancelled_location_lookup_rejects_late_reply(voice_env, monkeypatch):
         event(ws, "session.close")
         read_until(ws, "session.closed")
     assert next(iter(repo.records.values())).execution_status == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_auto_language_keeps_session_prompt_on_short_latin_ack(background_voice):
+    conn = background_voice
+    conn.session.language = "auto"
+    await conn.submit("今天天气怎么样？", "zh-1")
+    await conn.execute(*conn.inputs.get_nowait())
+    _drain_control_events(conn)
+    assert conn.filler_text == "好的，正在处理。"
+
+    await conn.submit("Yes.", "ack-2")
+    await conn.execute(*conn.inputs.get_nowait())
+    _drain_control_events(conn)
+    assert conn.filler_text == "好的，正在处理。"
+
+    await conn.submit("Please check the weather in London.", "en-3")
+    await conn.execute(*conn.inputs.get_nowait())
+    _drain_control_events(conn)
+    assert conn.filler_text == "One moment!"
+
+
+@pytest.mark.asyncio
+async def test_scorer_notification_distinguishes_wake_greeting_playback_interrupt_and_midstream_cancel(
+    background_voice, monkeypatch
+):
+    from app.services.agent_runner import AgentEvent
+
+    conn = background_voice
+    scorer = Mock()
+    conn.scorer = scorer
+    monkeypatch.setattr(settings, "LANGFUSE_TRACE_VOICE", True)
+
+    # 1. Pure wake-word greeting notifies timing refresh only (no empty-user QA payload).
+    await conn.submit("", "wake-only", wake_greeting=True)
+    await conn.execute(*conn.inputs.get_nowait())
+    _drain_control_events(conn)
+    assert scorer.notify.call_count == 1
+    assert scorer.notify.call_args.kwargs == {}
+
+    # 2. Execution completes full text, then TTS playback is interrupted -> still judgeable.
+    scorer.reset_mock()
+    answer = "邮件草稿已准备好。主题：路线规划。确认发送吗？"
+
+    async def complete_events(*args, **kwargs):
+        yield AgentEvent("token", answer, "msg-full")
+
+    monkeypatch.setattr("app.api.voice_connection.graph_events", complete_events)
+    original_finish = conn._finish_tts
+
+    async def interrupt_during_playback(turn, tts_task, queue, cancelled):
+        await conn.cancel_response(turn.response_id, "new_input")
+        await original_finish(turn, tts_task, queue, cancelled)
+
+    monkeypatch.setattr(conn, "_finish_tts", interrupt_during_playback)
+    await conn.submit("查路线同步邮件", "full-text-barge-in")
+    await conn.execute(*conn.inputs.get_nowait())
+    _drain_control_events(conn)
+    assert scorer.notify.call_args.kwargs["user"] == "查路线同步邮件"
+    assert scorer.notify.call_args.kwargs["answer"] == answer
+
+    # 3. Counterexample: mid-stream cancellation leaves incomplete text -> empty user/answer.
+    scorer.reset_mock()
+    monkeypatch.setattr(conn, "_finish_tts", original_finish)
+
+    async def interrupted_midstream(*args, **kwargs):
+        yield AgentEvent("token", "半截", "msg-half")
+        await conn.cancel_response(conn.current.response_id, "new_input")
+        yield AgentEvent("token", "未输出", "msg-half")
+
+    monkeypatch.setattr("app.api.voice_connection.graph_events", interrupted_midstream)
+    await conn.submit("讲个故事", "mid-cancel")
+    await conn.execute(*conn.inputs.get_nowait())
+    _drain_control_events(conn)
+    assert scorer.notify.call_args.kwargs["user"] == ""
+    assert scorer.notify.call_args.kwargs["answer"] == ""

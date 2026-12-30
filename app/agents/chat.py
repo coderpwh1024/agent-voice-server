@@ -24,7 +24,15 @@ from app.agents.chat_reads import (
     read_tool,
     task_owner,
 )
-from app.agents.intent_plan import PLAN_RULES, READS, PlanLimit, PlannedTask, parse_plan, skill_tool
+from app.agents.intent_plan import (
+    KINDS,
+    PLAN_RULES,
+    READS,
+    PlanLimit,
+    PlannedTask,
+    parse_plan,
+    skill_tool,
+)
 from app.agents.skill_adapter import SkillSession
 from app.agents.weather_reply import condition_notice, weather_summary
 from app.core import settings
@@ -88,14 +96,18 @@ def _has_followup_action_cue(text: str) -> bool:
     return any(cue in lowered for cue in _FOLLOWUP_ACTION_CUES)
 
 
-def _invalid(key: str = "tool_status", *, multiple: bool = False) -> AIMessage:
+def _invalid(
+    key: str = "tool_status", *, multiple: bool = False, read_only: bool = False
+) -> AIMessage:
     record_online_score("plan_invalid_calls", 1)
+    if multiple:
+        content = "请说明先处理哪一项，本次没有执行写操作。"
+    elif read_only:
+        content = "查询参数无效，请换一种说法重试。"
+    else:
+        content = "工具参数无效，本次没有执行写操作，请重新说明。"
     return AIMessage(
-        content=(
-            "请说明先处理哪一项，本次没有执行写操作。"
-            if multiple
-            else "工具参数无效，本次没有执行写操作，请重新说明。"
-        ),
+        content=content,
         response_metadata={key: "invalid"},
     )
 
@@ -323,7 +335,12 @@ async def _execute_plan(
             str(exc)[:120],
             [c.get("name") for c in selection.tool_calls],
         )
-        return _invalid(invalid_key)
+        read_only = (
+            bool(selection.tool_calls)
+            and all(KINDS.get(c.get("name", "")) in READS for c in selection.tool_calls)
+            and not _has_followup_action_cue(text)
+        )
+        return _invalid(invalid_key, read_only=read_only)
 
     internal = _internal(config)
     reads = [t.call for t in tasks if t.kind in READS]
@@ -339,7 +356,17 @@ async def _execute_plan(
             return AIMessage(content=summaries, response_metadata=metadata)
         if not any(r.status in {"succeeded", "partial", "empty"} for r in results):
             _record(tasks, results)
-            return AIMessage(content=summaries, response_metadata=metadata)
+            content = summaries
+            if _has_followup_action_cue(text) and "未执行后续操作" not in content:
+                is_latin_only = any("a" <= ch.lower() <= "z" for ch in text) and not any(
+                    "\u3040" <= ch <= "\u30ff"
+                    or "\u4e00" <= ch <= "\u9fff"
+                    or "\uac00" <= ch <= "\ud7af"
+                    for ch in text
+                )
+                notice = condition_notice("blocked", "en" if is_latin_only else "zh")
+                content = f"{content} {notice}" if is_latin_only else f"{content}{notice}"
+            return AIMessage(content=content, response_metadata=metadata)
         after_reads = [
             *prompt,
             AIMessage(content="", tool_calls=reads),

@@ -19,8 +19,8 @@ PLAN_RULES = """
 需要工具时严禁输出前置文字、道歉或客套（如“好的我帮你查/起草”），必须直接发出原生工具调用（每轮最多 3 个并行只读 + 1 个操作；多项写操作请先问做哪项）。
 起草、修改、改短、查看、暂存、确认或取消邮件必须调用 load_email_skill（即使同时说“先不要发送/先别发”，也要调用 load_email_skill(operation="edit"或"hold") 保存修改并暂存）；你没有纯文本保存/修改/发送邮件的能力，严禁口头说“草稿已修改/已更新/已发送”而不调工具。
 起草或修改邮件时，若用户要求结合记忆或对话整理内容（如列清单、总结），可直接把整理好的 subject 和 body 填入 load_email_skill（后端自动先预览待确认，绝不越权发送）。
-单日城市天气用 query_weather(city, day)（中文标准城市名，本地时区日期；多城分开调）；路线、距离、地点、定位用 load_amap_maps（public_info/use_device_location 时 query 应基于本轮地图原话）。
-先查后写邮件（天气、景点/地点或任务查完写进邮件）在同一轮一并调用只读工具与 load_email_skill(depends_on=[read_index...])（天气也可直接填 weather={city,day}）；条件发送用 condition=rain_expected|dry_expected；先查后写只生成草稿。
+单日城市天气用 query_weather(city, day)（中文标准城市名，本地时区日期；多城分开调）；路线、距离、地点、定位用 load_amap_maps（public_info/use_device_location 时 query 直接照抄本轮地图原话，勿扩写修饰词）。
+先查后写邮件（天气、路线、距离、景点/地点或任务查完写进邮件）在同一轮一并调用只读工具与 load_email_skill(depends_on=[read_index...])（天气也可直接填 weather={city,day}）；条件发送用 condition=rain_expected|dry_expected；先查后写只生成草稿。
 查进度用 list_my_active_tasks 并填精确 kind/kinds（仅查图片、视频及待发预约邮件，明确查全部时用 all）；询问邮件是否已发或查看草稿状态直接用 load_email_skill(operation="status")。
 图像与视频按交付产物区分（封面图→image；图生动态→video）。活动草稿的编辑、暂存、查看、确认或取消必须调用对应技能。
 行动工具 language 填回复语言 ISO 码；不要重复已完成查询。
@@ -157,6 +157,56 @@ def _map_query_grounded(query: str, text: str) -> bool:
     return False
 
 
+def _utterance_covered(text: str, query: str) -> bool:
+    """True when query echoes the core of the current utterance (even after ASR filler cleanup)."""
+    norm_t = normalize_evidence(text)
+    norm_q = normalize_evidence(query)
+    if len(norm_t) < 4 or not norm_q:
+        return False
+    if norm_t in norm_q:
+        return True
+    cjk_t = [ch for ch in norm_t if not ch.isascii()]
+    if len(cjk_t) >= 4:
+        matched = [False] * len(cjk_t)
+        for idx in range(len(cjk_t) - 1):
+            if "".join(cjk_t[idx : idx + 2]) in norm_q:
+                matched[idx] = True
+                matched[idx + 1] = True
+        hit = sum(matched)
+        return hit >= 4 and hit / len(cjk_t) >= 0.7
+    words_t = [word for word in re.findall(r"[a-z0-9]+", text.casefold()) if len(word) >= 2]
+    if len(words_t) >= 2:
+        return sum(word in norm_q for word in words_t) / len(words_t) >= 0.75
+    return False
+
+
+def _normalize_map_call(call: ToolCall, text: str) -> ToolCall:
+    item = MapQuery.model_validate(call["args"])
+    if not item.query.strip() or (item.use_device_location and item.public_info):
+        raise ValueError("Invalid map scope")
+    if not (item.public_info or item.use_device_location):
+        return call
+    if _map_query_grounded(item.query, text):
+        return call
+    # When the model echoed the current utterance (optionally stripping ASR fillers) and appended
+    # extra phrasing, clamp back to the verbatim current utterance so no extra model text or
+    # history can leak downstream.
+    stripped = text.strip()
+    can_clamp = _utterance_covered(stripped, item.query) and (
+        (item.use_device_location and len(stripped) <= 120)
+        or (
+            item.public_info
+            and len(stripped) <= 60
+            and "@" not in stripped
+            and "://" not in stripped
+            and not re.search(r"\d{7,}", stripped)
+        )
+    )
+    if can_clamp:
+        return {**call, "args": {**call["args"], "query": stripped}}
+    raise ValueError("Unbound map query")
+
+
 def _validate_read(kind: str, args: dict[str, Any], text: str) -> None:
     if kind == "weather":
         item = Weather.model_validate(args)
@@ -164,13 +214,7 @@ def _validate_read(kind: str, args: dict[str, Any], text: str) -> None:
         if not item.city.strip():
             raise ValueError("Empty city")
     elif kind == "map":
-        item = MapQuery.model_validate(args)
-        if not item.query.strip() or (item.use_device_location and item.public_info):
-            raise ValueError("Invalid map scope")
-        if (item.public_info or item.use_device_location) and not _map_query_grounded(
-            item.query, text
-        ):
-            raise ValueError("Unbound map query")
+        _normalize_map_call(ToolCall(name="load_amap_maps", args=args, id="validate"), text)
     elif kind == "tasks":
         TaskQuery.model_validate(args)
     elif kind == "archive":
@@ -181,7 +225,11 @@ def _validate_read(kind: str, args: dict[str, Any], text: str) -> None:
 
 def parse_plan(calls: list[ToolCall], text: str, names: set[str]) -> list[PlannedTask]:
     """No model-chosen identities, external tools, cycles or writes without current-turn evidence."""
-    if len(calls) > 4 or sum(KINDS.get(c["name"]) not in READS for c in calls) > 1:
+    if (
+        len(calls) > 4
+        or sum(KINDS.get(c["name"]) not in READS for c in calls) > 1
+        or sum(KINDS.get(c["name"]) in READS for c in calls) > 3
+    ):
         raise PlanLimit
     if len({c.get("id") for c in calls}) != len(calls):
         raise ValueError("Duplicate tool call")
@@ -197,7 +245,10 @@ def parse_plan(calls: list[ToolCall], text: str, names: set[str]) -> list[Planne
             continue
         if len(reads) >= 3:
             raise PlanLimit
-        _validate_read(kind, call["args"], text)
+        if kind == "map":
+            call = _normalize_map_call(call, text)
+        else:
+            _validate_read(kind, call["args"], text)
         if any(
             previous.kind == kind and (kind in {"archive", "map"} or previous.args == call["args"])
             for previous in reads

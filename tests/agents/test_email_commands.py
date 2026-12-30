@@ -1819,3 +1819,61 @@ async def test_draft_suggestion_forwarded_with_references_when_no_conflicting_pe
     }
     assert reply.response_metadata["email_status"] == "draft" and saved is not None
     service.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_short_latin_confirm_preserves_chinese_draft_language_without_affecting_english(
+    email_runtime,
+):
+    service, model, structured = email_runtime
+    zh_draft = {
+        "user_id": "7",
+        "subject": "路线规划",
+        "body": "全程约33公里。",
+        "timing": "immediate",
+        "send_at": None,
+        "requires_confirmation": True,
+        "composing": True,
+        "edit_pending": False,
+        "paused": False,
+        "previewed": True,
+        "expires_at": datetime.now(UTC).timestamp() + 600,
+    }
+    structured.ainvoke.return_value = direct("confirm", "Yes.")
+    service.send.return_value = EmailSendResult(status="sent")
+    zh_reply, cleared = await handle_email_command(
+        HumanMessage(content="Yes.", id="confirm-yes-zh"),
+        zh_draft,
+        model,
+        config(),
+        operation="confirm",
+        language="zh",
+    )
+    assert zh_reply.response_metadata["email_status"] == "sent"
+    assert cleared is None
+    assert "提交发送至你的注册邮箱" in zh_reply.text
+
+    # Counterexample 1: English draft + "Yes." stays English.
+    en_draft = {**zh_draft, "subject": "Route Plan", "body": "About 33 km."}
+    en_reply, _ = await handle_email_command(
+        HumanMessage(content="Yes.", id="confirm-yes-en"),
+        en_draft,
+        model,
+        config(),
+        operation="confirm",
+        language="zh",
+    )
+    assert "submitted for delivery to your registered address" in en_reply.text
+
+    # Counterexample 2: Full English sentence on Chinese draft still responds in English.
+    structured.ainvoke.return_value = direct("cancel", "Please cancel this email draft.")
+    cancel_reply, _ = await handle_email_command(
+        HumanMessage(content="Please cancel this email draft.", id="cancel-en"),
+        zh_draft,
+        model,
+        config(),
+        operation="cancel",
+        language="zh",
+    )
+    assert cancel_reply.response_metadata["email_status"] == "cancelled"
+    assert "Draft cancelled" in cancel_reply.text
