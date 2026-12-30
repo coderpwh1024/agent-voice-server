@@ -1,5 +1,6 @@
 """Translate one batch of native tool calls into a checked, bounded turn plan."""
 
+import re
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Literal
@@ -9,7 +10,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agents.amap_chat import load_tool, weather_tool
-from app.core.tool_repair import compact_schema, evidence_matches
+from app.core.tool_repair import compact_schema, evidence_matches, normalize_evidence
 from app.services.memory.archive_recall import recall_memory_archive
 from app.services.task_queries import ScheduledEmailCancellation, TaskQuery
 
@@ -18,9 +19,9 @@ PLAN_RULES = """
 需要工具时严禁输出前置文字、道歉或客套（如“好的我帮你查/起草”），必须直接发出原生工具调用（每轮最多 3 个并行只读 + 1 个操作；多项写操作请先问做哪项）。
 起草、修改、改短、查看、暂存、确认或取消邮件必须调用 load_email_skill（即使同时说“先不要发送/先别发”，也要调用 load_email_skill(operation="edit"或"hold") 保存修改并暂存）；你没有纯文本保存/修改/发送邮件的能力，严禁口头说“草稿已修改/已更新/已发送”而不调工具。
 起草或修改邮件时，若用户要求结合记忆或对话整理内容（如列清单、总结），可直接把整理好的 subject 和 body 填入 load_email_skill（后端自动先预览待确认，绝不越权发送）。
-单日城市天气用 query_weather(city, day)（中文标准城市名，本地时区日期；多城分开调）；路线、距离、地点、定位用 load_amap_maps（public_info/use_device_location 需填本项地图原话）。
-天气关联邮件可在 load_email_skill 填 weather={city,day} 或设 depends_on=[read_index]；条件发送用 condition=rain_expected|dry_expected；先查后写只生成草稿。
-查进度用 list_my_active_tasks 并填精确 kind/kinds（仅明确查全部时用 all）。
+单日城市天气用 query_weather(city, day)（中文标准城市名，本地时区日期；多城分开调）；路线、距离、地点、定位用 load_amap_maps（public_info/use_device_location 时 query 应基于本轮地图原话）。
+先查后写邮件（天气、景点/地点或任务查完写进邮件）在同一轮一并调用只读工具与 load_email_skill(depends_on=[read_index...])（天气也可直接填 weather={city,day}）；条件发送用 condition=rain_expected|dry_expected；先查后写只生成草稿。
+查进度用 list_my_active_tasks 并填精确 kind/kinds（仅查图片、视频及待发预约邮件，明确查全部时用 all）；询问邮件是否已发或查看草稿状态直接用 load_email_skill(operation="status")。
 图像与视频按交付产物区分（封面图→image；图生动态→video）。活动草稿的编辑、暂存、查看、确认或取消必须调用对应技能。
 行动工具 language 填回复语言 ISO 码；不要重复已完成查询。
 """
@@ -68,7 +69,7 @@ class EmailAction(_Action):
     body: str | None = Field(
         default=None,
         max_length=20000,
-        description="起草或修改邮件时结合对话与记忆整理好的纯文本正文（可选）。",
+        description="起草或修改邮件时结合对话与记忆整理好的纯文本正文（可选；带 depends_on 或 weather 先查后写时留空）。",
     )
     weather: Weather | None = Field(default=None, description="本邮件依赖的天气查询（可选）。")
 
@@ -128,6 +129,34 @@ class PlanLimit(ValueError):
     """This request needs disambiguation, not a model retry."""
 
 
+def _map_query_grounded(query: str, text: str) -> bool:
+    """Allow ASR filler cleanup while blocking queries borrowed from prior turns."""
+    if query in text:
+        return True
+    norm_q = normalize_evidence(query)
+    norm_t = normalize_evidence(text)
+    if not norm_q or not norm_t:
+        return False
+    if norm_q in norm_t:
+        return True
+    words = [word for word in re.findall(r"[a-z0-9]+", query.casefold()) if len(word) >= 2]
+    cjk_chars = [ch for ch in norm_q if not ch.isascii()]
+    if cjk_chars:
+        if len(cjk_chars) < 2:
+            return cjk_chars[0] in norm_t
+        matched = [False] * len(cjk_chars)
+        for idx in range(len(cjk_chars) - 1):
+            if "".join(cjk_chars[idx : idx + 2]) in norm_t:
+                matched[idx] = True
+                matched[idx + 1] = True
+        cjk_ratio = sum(matched) / len(cjk_chars)
+        word_ok = not words or sum(word in norm_t for word in words) / len(words) >= 0.6
+        return any(matched) and cjk_ratio >= 0.55 and word_ok
+    if words:
+        return sum(word in norm_t for word in words) / len(words) >= 0.6
+    return False
+
+
 def _validate_read(kind: str, args: dict[str, Any], text: str) -> None:
     if kind == "weather":
         item = Weather.model_validate(args)
@@ -138,7 +167,9 @@ def _validate_read(kind: str, args: dict[str, Any], text: str) -> None:
         item = MapQuery.model_validate(args)
         if not item.query.strip() or (item.use_device_location and item.public_info):
             raise ValueError("Invalid map scope")
-        if (item.public_info or item.use_device_location) and item.query not in text:
+        if (item.public_info or item.use_device_location) and not _map_query_grounded(
+            item.query, text
+        ):
             raise ValueError("Unbound map query")
     elif kind == "tasks":
         TaskQuery.model_validate(args)

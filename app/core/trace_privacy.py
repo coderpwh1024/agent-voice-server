@@ -29,14 +29,16 @@ _PII_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 
 def redact_sensitive_text(text: str) -> str:
-    if text.lstrip().startswith(("{", "[")):
+    stripped = text.lstrip()
+    if stripped.startswith(("{", "[")):
         try:
             decoded = json.loads(text)
             masked = mask_trace_data(data=decoded)
             if masked != decoded:
                 return json.dumps(masked, ensure_ascii=False)
         except (ValueError, RecursionError):
-            return "<REDACTED>"
+            if stripped.startswith("{") or re.match(r'^\[\s*[\{"\[]', stripped):
+                return "<REDACTED>"
     cleaned = text
     for pattern, repl in _PII_PATTERNS:
         cleaned = pattern.sub(repl, cleaned)

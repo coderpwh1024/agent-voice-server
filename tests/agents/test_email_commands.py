@@ -1700,3 +1700,122 @@ async def test_draft_operation_with_edit_intent_preserves_existing_draft(email_r
     assert saved is not None
     assert saved["subject"] == "Weekly Sync" and saved["body"] == "Meet at 4pm."
     service.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recent_context_excludes_voice_delivery_and_preserves_confirmation_tail(
+    email_runtime,
+):
+    service, model, structured = email_runtime
+    long_preview = (
+        "邮件草稿已准备好。\n主题：今日上海\n正文："
+        + "外滩、豫园、城隍庙、上海海洋水族馆、迪士尼度假区、" * 20
+        + "\n将立即发送到你的注册邮箱，确认发送吗？"
+    )
+    draft = {
+        "user_id": "7",
+        "subject": "今日上海",
+        "body": "精简正文",
+        "timing": "immediate",
+        "send_at": None,
+        "requires_confirmation": True,
+        "composing": True,
+        "edit_pending": False,
+        "paused": False,
+        "previewed": True,
+        "expires_at": datetime.now(UTC).timestamp() + 600,
+    }
+    history = [
+        HumanMessage(content="帮我查上海景点写进邮件"),
+        AIMessage(content=long_preview, response_metadata={"email_status": "draft"}),
+        AIMessage(
+            content="[语音播放记录：上次回答已中断。其余内容未确认听完。]",
+            additional_kwargs={"voice_delivery": True},
+        ),
+    ]
+    structured.ainvoke.return_value = direct("confirm", "是。")
+    service.send.return_value = EmailSendResult(status="sent")
+    reply, cleared = await handle_email_command(
+        HumanMessage(content="是。", id="confirm-short"),
+        draft,
+        model,
+        config(),
+        history=history,
+        operation="confirm",
+    )
+    payload = json.loads(structured.ainvoke.await_args.args[0][1].text)
+    recent = payload["recent_dialogue"]
+    assert all("语音播放记录" not in item["content"] for item in recent)
+    assert "确认发送吗？" in recent[-1]["content"]
+    assert reply.response_metadata["email_status"] == "sent"
+    assert cleared is None
+
+
+@pytest.mark.asyncio
+async def test_status_without_draft_reports_recent_delivery_and_keeps_cancel_rejected(
+    email_runtime,
+):
+    from app.schemas.email_skill import RecentEmailSummary
+
+    service, model, structured = email_runtime
+    now = datetime(2026, 12, 29, 2, 25, 52, tzinfo=UTC)
+    structured.ainvoke.return_value = EmailIntent(action="status")
+
+    service.list_recent = AsyncMock(
+        return_value=[RecentEmailSummary(id=11, status="sent", send_at=None, update_time=now)]
+    )
+    sent_reply, saved = await handle_email_command(
+        HumanMessage(content="你确认发送了吗？"), None, model, config(), operation="status"
+    )
+    assert sent_reply.response_metadata["email_status"] == "sent" and saved is None
+    assert "提交发送至你的注册邮箱" in sent_reply.text and "无法撤回" not in sent_reply.text
+
+    when = now + timedelta(hours=2)
+    service.list_recent.return_value = [
+        RecentEmailSummary(id=12, status="scheduled", send_at=when, update_time=now)
+    ]
+    sched_reply, _ = await handle_email_command(
+        HumanMessage(content="邮件发了吗？"), None, model, config(), operation="status"
+    )
+    assert sched_reply.response_metadata["email_status"] == "scheduled"
+    assert "编号12" in sched_reply.text
+
+    service.list_recent.return_value = []
+    empty_reply, _ = await handle_email_command(
+        HumanMessage(content="发了吗？"), None, model, config(), operation="status"
+    )
+    assert empty_reply.response_metadata["email_status"] == "empty"
+
+    structured.ainvoke.return_value = EmailIntent(action="cancel")
+    cancel_reply, _ = await handle_email_command(
+        HumanMessage(content="帮我撤回刚才发的邮件"), None, model, config(), operation="cancel"
+    )
+    assert cancel_reply.response_metadata["email_status"] == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_draft_suggestion_forwarded_with_references_when_no_conflicting_pending(
+    email_runtime,
+):
+    service, model, structured = email_runtime
+    structured.ainvoke.return_value = EmailIntent(
+        action="draft", subject="今日上海", body="上海阴，推荐外滩、豫园。"
+    )
+    reply, saved = await handle_email_command(
+        HumanMessage(content="帮我查上海景点并写进邮件，主题今日上海"),
+        None,
+        model,
+        config(),
+        references=['{"city": "上海", "day_weather": "阴"}'],
+        draft_only=True,
+        operation="draft",
+        planned_subject="今日上海",
+        planned_body="上海阴，推荐外滩、豫园。",
+    )
+    payload = json.loads(structured.ainvoke.await_args.args[0][1].text)
+    assert payload["draft_suggestion"] == {
+        "subject": "今日上海",
+        "body": "上海阴，推荐外滩、豫园。",
+    }
+    assert reply.response_metadata["email_status"] == "draft" and saved is not None
+    service.send.assert_not_awaited()

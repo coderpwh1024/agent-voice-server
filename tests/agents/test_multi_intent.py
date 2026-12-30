@@ -812,3 +812,195 @@ def test_exported_planner_schemas_omit_evidence_and_expose_email_draft_fields():
         assert "evidence" not in req, f"{name} should not require evidence in LLM schema"
     email_props = tools["load_email_skill"]["parameters"]["properties"]
     assert "subject" in email_props and "body" in email_props
+
+
+def test_public_info_map_query_allows_asr_filler_cleanup_while_blocking_history_borrow():
+    from app.agents.intent_plan import parse_plan
+
+    spoken = (
+        "啊帮我搜索一下上海有哪些好玩的一些地方，并且帮我同步到我的邮件，然后主题就是上海今日游。"
+    )
+    cleaned = [
+        {
+            "name": "load_amap_maps",
+            "args": {"query": "上海有哪些好玩的地方 景点推荐", "public_info": True},
+            "id": "m0",
+        }
+    ]
+    planned = parse_plan(cleaned, spoken, {"load_amap_maps"})
+    assert len(planned) == 1 and planned[0].kind == "map"
+
+    # Reject partial generic-word overlap or history-borrowed queries.
+    borrowed = [
+        {"name": "load_amap_maps", "args": {"query": "查上海天气", "public_info": True}, "id": "m1"}
+    ]
+    for unrelated in ("今天天气真好", "What time is it?"):
+        with pytest.raises(ValueError):
+            parse_plan(borrowed, unrelated, {"load_amap_maps"})
+
+
+@pytest.mark.asyncio
+async def test_map_and_weather_absorbed_by_email_draft_are_not_spoken_twice(services, monkeypatch):
+    text = "帮我查上海景点和今天天气，整理写进邮件，主题今日上海。"
+    selection = calls("query_weather", "load_amap_maps", "load_email_skill", evidence=text)
+    selection.tool_calls[0]["args"] = {"city": "上海", "day": "2026-12-29"}
+    selection.tool_calls[1]["args"] = {"query": "上海景点", "public_info": True}
+    selection.tool_calls[2]["args"] = {
+        "operation": "draft",
+        "depends_on": [0, 1],
+        "subject": "今日上海",
+    }
+    weather_facts = {
+        "city": "上海",
+        "date": "2026-12-29",
+        "day_weather": "阴",
+        "night_weather": "阴",
+        "day_temp": 11,
+        "night_temp": 5,
+        "rain": False,
+    }
+    map_summary = "上海热门景点包括外滩、豫园、城隍庙、迪士尼度假区和朱家角古镇。"
+    monkeypatch.setattr(
+        chat_reads,
+        "query_weather",
+        AsyncMock(
+            return_value=AIMessage(
+                content="上海今天阴，11度到5度。",
+                response_metadata={"map_status": "succeeded", "weather": weather_facts},
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        chat_reads,
+        "answer_amap",
+        AsyncMock(
+            return_value=AIMessage(
+                content=map_summary, response_metadata={"map_status": "succeeded"}
+            )
+        ),
+    )
+    model = model_for(selection)
+    extract = Mock(
+        ainvoke=AsyncMock(
+            return_value=EmailIntent(
+                action="draft",
+                subject="今日上海",
+                body="上海今天阴，5至11度；推荐外滩、豫园和朱家角古镇。",
+            )
+        )
+    )
+    extract.with_config.return_value = extract
+    model.with_structured_output.return_value = extract
+    result = await graph_for(monkeypatch, model).ainvoke(
+        {"messages": [HumanMessage(content=text)]}, CONFIG
+    )
+    reply = result["messages"][0]
+    assert reply.response_metadata["email_status"] == "draft"
+    assert reply.text.startswith("邮件草稿已准备好。")
+    assert map_summary not in reply.text
+    assert "上海今天阴，11度到5度" not in reply.text
+
+
+@pytest.mark.asyncio
+async def test_email_status_supersedes_empty_scheduled_email_task_summary(services, monkeypatch):
+    from app.schemas.email_skill import RecentEmailSummary
+
+    text = "你确认发送了吗？"
+    services.list_scheduled.return_value = []
+    services.list_recent = AsyncMock(
+        return_value=[
+            RecentEmailSummary(
+                id=9,
+                status="sent",
+                send_at=None,
+                update_time=datetime(2026, 12, 29, 2, 25, 52, tzinfo=UTC),
+            )
+        ]
+    )
+    task_call = calls("list_my_active_tasks")
+    task_call.tool_calls[0]["args"] = {"kinds": ["email"]}
+    status_call = calls("load_email_skill", evidence=text)
+    status_call.tool_calls[0]["id"] = "call_1"
+    status_call.tool_calls[0]["args"] = {"operation": "status"}
+    model = model_for(task_call, status_call)
+    extract = Mock(ainvoke=AsyncMock(return_value=EmailIntent(action="status")))
+    extract.with_config.return_value = extract
+    model.with_structured_output.return_value = extract
+    result = await graph_for(monkeypatch, model).ainvoke(
+        {"messages": [HumanMessage(content=text)]}, CONFIG
+    )
+    reply = result["messages"][0]
+    assert reply.response_metadata["email_status"] == "sent"
+    assert "没有查到对应的预约邮件任务" not in reply.text
+    assert "提交发送至你的注册邮箱" in reply.text
+
+
+@pytest.mark.asyncio
+async def test_preread_email_drops_guessed_body_and_map_email_does_not_shortcircuit(
+    services, monkeypatch
+):
+    text = "帮我搜索上海好玩的地方并同步到我的邮件，主题上海今日游。"
+    monkeypatch.setattr(
+        chat_reads,
+        "answer_amap",
+        AsyncMock(
+            return_value=AIMessage(
+                content="上海热门景点有外滩和豫园。",
+                response_metadata={"map_status": "succeeded"},
+            )
+        ),
+    )
+
+    # Case 1: Round-1 parallel map + email drops pre-read guessed body while keeping subject.
+    parallel = calls("load_amap_maps", "load_email_skill", evidence=text)
+    parallel.tool_calls[0]["args"] = {"query": "上海好玩的地方", "public_info": True}
+    parallel.tool_calls[1]["args"] = {
+        "operation": "draft",
+        "subject": "上海今日游",
+        "body": "未查工具前瞎猜的正文",
+        "depends_on": [0],
+    }
+    model1 = model_for(parallel)
+    extract1 = Mock(
+        ainvoke=AsyncMock(
+            return_value=EmailIntent(
+                action="draft", subject="上海今日游", body="上海热门景点有外滩和豫园。"
+            )
+        )
+    )
+    extract1.with_config.return_value = extract1
+    model1.with_structured_output.return_value = extract1
+    res1 = await graph_for(monkeypatch, model1).ainvoke(
+        {"messages": [HumanMessage(content=text)]}, CONFIG
+    )
+    payload1 = json.loads(extract1.ainvoke.await_args.args[0][1].text)
+    assert payload1["draft_suggestion"] == {"subject": "上海今日游"}
+    assert "body" not in payload1["draft_suggestion"]
+    assert res1["messages"][0].response_metadata["email_status"] == "draft"
+
+    # Case 2: Round-1 map-only on a compound email turn still invokes read_followup for the draft.
+    map_only = calls("load_amap_maps")
+    map_only.tool_calls[0]["args"] = {"query": "上海好玩的地方", "public_info": True}
+    followup = calls("load_email_skill", evidence=text)
+    followup.tool_calls[0]["id"] = "call_1"
+    followup.tool_calls[0]["args"] = {
+        "operation": "draft",
+        "subject": "上海今日游",
+        "body": "上海热门景点有外滩和豫园。",
+    }
+    model2 = model_for(map_only, followup)
+    extract2 = Mock(
+        ainvoke=AsyncMock(
+            return_value=EmailIntent(
+                action="draft", subject="上海今日游", body="上海热门景点有外滩和豫园。"
+            )
+        )
+    )
+    extract2.with_config.return_value = extract2
+    model2.with_structured_output.return_value = extract2
+    res2 = await graph_for(monkeypatch, model2).ainvoke(
+        {"messages": [HumanMessage(content=text)]}, CONFIG
+    )
+    assert res2["messages"][0].response_metadata["email_status"] == "draft"
+    payload2 = json.loads(extract2.ainvoke.await_args.args[0][1].text)
+    assert payload2["draft_suggestion"]["body"] == "上海热门景点有外滩和豫园。"

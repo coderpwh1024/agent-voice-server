@@ -60,3 +60,10 @@ async def test_media_extraction_disabled_before_init_and_feedback_masked(monkeyp
         )
     args = client.create_score.call_args.kwargs
     assert args["comment"] == "<EMAIL>" and args["metadata"]["password"] == "<REDACTED>"
+
+
+def test_bracketed_non_json_notes_remain_readable_while_truncated_json_fails_closed():
+    note = "[语音播放记录：上次回答已中断。联系 tester@example.org]"
+    assert mask_trace_data(data=note) == "[语音播放记录：上次回答已中断。联系 <EMAIL>]"
+    assert mask_trace_data(data='{"api_key": "secret') == "<REDACTED>"
+    assert mask_trace_data(data='[{"token": "secret') == "<REDACTED>"

@@ -129,3 +129,12 @@ class ScheduledEmailSummary(BaseModel):
 
     id: int = Field(gt=0)
     send_at: AwareDatetime
+
+
+class RecentEmailSummary(BaseModel):
+    """Recent email status summary without recipient, subject or body."""
+
+    id: int = Field(gt=0)
+    status: Literal["scheduled", "unknown", "sent", "cancelled", "discarded"]
+    send_at: AwareDatetime | None = None
+    update_time: AwareDatetime

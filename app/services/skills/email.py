@@ -19,6 +19,7 @@ from app.schemas import UserProfile
 from app.schemas.email_skill import (
     EmailContent,
     EmailSendResult,
+    RecentEmailSummary,
     ScheduledEmailSummary,
     validate_send_at,
 )
@@ -96,6 +97,13 @@ class EmailSkillService:
         user = await self._user(user_id)
         try:
             return await self.tasks.list_scheduled(user.id, max(1, min(limit, 20)), self.clock())
+        except (PostgresError, OSError):
+            raise EmailSkillUnavailable("Email queue unavailable") from None
+
+    async def list_recent(self, user_id: str, limit: int = 5) -> list[RecentEmailSummary]:
+        user = await self._user(user_id)
+        try:
+            return await self.tasks.list_recent(user.id, max(1, min(limit, 10)), self.clock())
         except (PostgresError, OSError):
             raise EmailSkillUnavailable("Email queue unavailable") from None
 

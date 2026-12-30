@@ -10,7 +10,12 @@ from psycopg.sql import SQL
 from psycopg_pool import AsyncConnectionPool
 
 from app.models import SQL_DIRECTORY
-from app.schemas.email_skill import EmailContent, EmailSendResult, ScheduledEmailSummary
+from app.schemas.email_skill import (
+    EmailContent,
+    EmailSendResult,
+    RecentEmailSummary,
+    ScheduledEmailSummary,
+)
 
 
 class EmailQuotaExceeded(Exception):
@@ -124,6 +129,21 @@ class EmailRepository:
                 )
             ).fetchall()
         return [ScheduledEmailSummary.model_validate(row) for row in rows]
+
+    async def list_recent(
+        self, user_id: int, limit: int, now: datetime
+    ) -> list[RecentEmailSummary]:
+        async with self.pool.connection() as conn:
+            rows = await (
+                await conn.execute(
+                    """SELECT id, status, send_at, update_time FROM email_scheduled_tasks
+                       WHERE user_id = %s AND is_delete = 0
+                         AND create_time > %s - INTERVAL '24 hours'
+                       ORDER BY create_time DESC, id DESC LIMIT %s""",
+                    (user_id, now, limit),
+                )
+            ).fetchall()
+        return [RecentEmailSummary.model_validate(row) for row in rows]
 
     async def cancel_scheduled(self, user_id: int, task_id: int, key: str) -> bool:
         async with self.pool.connection() as conn, conn.transaction():

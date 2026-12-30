@@ -19,6 +19,7 @@ from app.schemas.email_skill import (
     EmailScheduleError,
     EmailSendRequest,
     EmailSendResult,
+    RecentEmailSummary,
     ScheduledEmailSummary,
     validate_send_at,
 )
@@ -226,6 +227,10 @@ async def test_scheduled_list_and_cancel_use_signed_in_user(scheduled_delivery):
     tasks.cancel_scheduled.return_value = True
     assert await service.list_scheduled("7") == [item]
     tasks.list_scheduled.assert_awaited_once_with(7, 20, NOW)
+    recent = RecentEmailSummary(id=13, status="sent", send_at=None, update_time=NOW)
+    tasks.list_recent.return_value = [recent]
+    assert await service.list_recent("7", limit=99) == [recent]
+    tasks.list_recent.assert_awaited_once_with(7, 10, NOW)
     assert await service.cancel_scheduled("7", 12, request_id="cancel")
     tasks.cancel_scheduled.assert_awaited_once_with(7, 12, hashlib.sha256(b"7:cancel").hexdigest())
     with pytest.raises(email.EmailSkillUserUnavailable):
