@@ -3493,12 +3493,34 @@ async def test_scorer_notification_distinguishes_wake_greeting_playback_interrup
     conn.scorer = scorer
     monkeypatch.setattr(settings, "LANGFUSE_TRACE_VOICE", True)
 
-    # 1. Pure wake-word greeting notifies timing refresh only (no empty-user QA payload).
+    # 1. Pure wake-word greeting notifies timing refresh only and records turn_wake_greeting.
+    from contextlib import contextmanager
+
+    wake_scores: list[tuple[str, object]] = []
+    orig_obs = __import__(
+        "app.api.voice_connection", fromlist=["langfuse_observation"]
+    ).langfuse_observation
+
+    @contextmanager
+    def capture_wake_obs(name, *args, **kwargs):
+        with orig_obs(name, *args, **kwargs) as handle:
+            orig_score = handle.online_score
+
+            def spy(metric, value, **skw):
+                if name == "voice.turn":
+                    wake_scores.append((metric, value))
+                return orig_score(metric, value, **skw)
+
+            handle.online_score = spy
+            yield handle
+
+    monkeypatch.setattr("app.api.voice_connection.langfuse_observation", capture_wake_obs)
     await conn.submit("", "wake-only", wake_greeting=True)
     await conn.execute(*conn.inputs.get_nowait())
     _drain_control_events(conn)
     assert scorer.notify.call_count == 1
     assert scorer.notify.call_args.kwargs == {}
+    assert ("turn_wake_greeting", True) in wake_scores
 
     # 2. Execution completes full text, then TTS playback is interrupted -> still judgeable.
     scorer.reset_mock()
@@ -3536,3 +3558,314 @@ async def test_scorer_notification_distinguishes_wake_greeting_playback_interrup
     _drain_control_events(conn)
     assert scorer.notify.call_args.kwargs["user"] == ""
     assert scorer.notify.call_args.kwargs["answer"] == ""
+
+
+@pytest.mark.asyncio
+async def test_pre_tool_model_preface_is_reclassified_out_of_formal_answer_latency(
+    background_voice, monkeypatch
+):
+    from app.schemas import ChatMessage
+    from app.services.agent_runner import AgentEvent
+
+    conn = background_voice
+    conn.ws = AsyncMock()
+    monkeypatch.setattr(settings, "LANGFUSE_TRACE_VOICE", True)
+    scores = Mock()
+    monkeypatch.setattr("app.api.voice_connection.record_online_score", scores)
+
+    async def leaky_tool_events(*args, **kwargs):
+        # Model leaks preface text before emitting the tool call, then emits the real answer.
+        yield AgentEvent("token", "我先帮你查一下。", "msg-preface")
+        await asyncio.sleep(0.05)
+        yield AgentEvent(
+            "message",
+            ChatMessage(
+                type="ai",
+                content="我先帮你查一下。",
+                tool_calls=[
+                    {"name": "recall_memory_archive", "args": {"query": "咖啡"}, "id": "tc1"}
+                ],
+            ),
+            "msg-preface",
+        )
+        await asyncio.sleep(0.05)
+        yield AgentEvent("token", "你上次买的是耶加雪菲。", "msg-final")
+
+    monkeypatch.setattr("app.api.voice_connection.graph_events", leaky_tool_events)
+    await conn.submit("我上次买啥咖啡了？", "leaky-preface")
+    turn, resume, source = conn.inputs.get_nowait()
+    sender_task = asyncio.create_task(conn.sender())
+    try:
+        await conn.execute(turn, resume, source)
+        await asyncio.sleep(0.05)
+    finally:
+        sender_task.cancel()
+        await asyncio.gather(sender_task, return_exceptions=True)
+
+    assert len(turn.segments) == 2
+    preface_seg, answer_seg = turn.segments
+    assert not conn._is_answer_segment(turn.response_id, preface_seg)
+    assert conn._is_answer_segment(turn.response_id, answer_seg)
+    lat = conn.latency_ms(turn.response_id)
+    assert lat["answer_ttfa_ms"] > lat["e2e_first_audio_ms"]
+    assert lat["text_to_audio_ms"] >= 0
+    # turn_filler_used must be recorded as 1 after preface reclassification.
+    filler_calls = [c.args[1] for c in scores.call_args_list if c.args[0] == "turn_filler_used"]
+    assert filler_calls and filler_calls[-1] == 1
+
+
+@pytest.mark.asyncio
+async def test_stale_undelivered_filler_is_dropped_when_formal_answer_arrives_first(
+    background_voice, monkeypatch
+):
+    from langgraph.config import get_stream_writer
+
+    from app.schemas.events import CustomData
+
+    monkeypatch.setattr("app.api.voice_connection._EMAIL_FILLER_DELAY", 0.01)
+    conn = background_voice
+    filler_tts_started = asyncio.Event()
+    release_filler_tts = asyncio.Event()
+    original_synthesize = conn.provider.synthesize
+
+    async def slow_filler_tts(tts, text):
+        if text == conn.filler_text:
+            filler_tts_started.set()
+            await release_filler_tts.wait()
+        async for chunk in original_synthesize(tts, text):
+            yield chunk
+
+    monkeypatch.setattr(conn.provider, "synthesize", slow_filler_tts)
+
+    @entrypoint(checkpointer=MemorySaver())
+    async def agent(inputs, *, previous, config):
+        CustomData(
+            data={
+                "type": "execution.progress",
+                "steps": [{"stage": "email.prepare", "status": "running"}],
+            }
+        ).dispatch(get_stream_writer())
+        await filler_tts_started.wait()
+        return {"messages": [AIMessage(content="邮件已提交发送。")]}
+
+    conn.agent = agent
+    await conn.submit("确认发送", "turn-3-race")
+    turn, resume, source = conn.inputs.get_nowait()
+
+    async def release_after_formal_text():
+        while not turn.generated_text:
+            await asyncio.sleep(0.005)
+        release_filler_tts.set()
+
+    releaser = asyncio.create_task(release_after_formal_text())
+    try:
+        async with asyncio.timeout(3):
+            await conn.execute(turn, resume, source)
+    finally:
+        await releaser
+
+    events = _drain_control_events(conn)
+    started_texts = [e["text"] for e in events if e["type"] == "audio.segment.started"]
+    # Stale filler must be dropped cleanly before emitting any segment or audio frame.
+    assert started_texts == ["邮件已提交发送。"]
+    assert [s.text for s in turn.segments] == ["邮件已提交发送。"]
+    assert conn.filler_response_id is None
+    assert conn.latency_ms(turn.response_id)["text_to_audio_ms"] >= 0
+
+
+@pytest.mark.asyncio
+async def test_stage_transition_never_plays_filler_twice_or_marks_second_filler_as_answer(
+    background_voice, monkeypatch
+):
+    from langgraph.config import get_stream_writer
+
+    from app.schemas.events import CustomData
+
+    monkeypatch.setattr("app.api.voice_connection._CHAT_FILLER_DELAY", 0.01)
+    monkeypatch.setattr("app.api.voice_connection._EMAIL_FILLER_DELAY", 0.01)
+    monkeypatch.setattr("app.api.voice_connection._FILLER_DELAY", 0.01)
+    conn = background_voice
+    conn.ws = AsyncMock()
+    release_answer = asyncio.Event()
+
+    @entrypoint(checkpointer=MemorySaver())
+    async def agent(inputs, *, previous, config):
+        CustomData(
+            data={
+                "type": "execution.progress",
+                "steps": [{"stage": "chat.answer", "status": "running"}],
+            }
+        ).dispatch(get_stream_writer())
+        await asyncio.sleep(0.06)
+        CustomData(
+            data={
+                "type": "execution.progress",
+                "steps": [
+                    {"stage": "chat.answer", "status": "running"},
+                    {"stage": "email.prepare", "status": "running"},
+                ],
+            }
+        ).dispatch(get_stream_writer())
+        await asyncio.sleep(0.06)
+        CustomData(
+            data={
+                "type": "execution.progress",
+                "steps": [{"stage": "map.lookup", "status": "running"}],
+            }
+        ).dispatch(get_stream_writer())
+        await asyncio.sleep(0.06)
+        await release_answer.wait()
+        return {"messages": [AIMessage(content="邮件草稿已准备好。")]}
+
+    conn.agent = agent
+    await conn.submit("帮我起草一封邮件", "single-filler-only")
+    turn, resume, source = conn.inputs.get_nowait()
+    sender_task = asyncio.create_task(conn.sender())
+    try:
+        release_answer.set()
+        async with asyncio.timeout(3):
+            await conn.execute(turn, resume, source)
+            await asyncio.sleep(0.05)
+    finally:
+        sender_task.cancel()
+        await asyncio.gather(sender_task, return_exceptions=True)
+
+    # Filler must play at most once; never a second filler misclassified as formal answer.
+    assert [s.text for s in turn.segments] == ["", "邮件草稿已准备好。"]
+    lat = conn.latency_ms(turn.response_id)
+    assert lat["answer_audio_sent_ms"] >= lat["first_text_ms"]
+    assert lat["answer_ttfa_ms"] > lat["e2e_first_audio_ms"]
+
+
+@pytest.mark.asyncio
+async def test_node_internal_tool_progress_reclassifies_leaked_preface(
+    background_voice, monkeypatch
+):
+    from app.schemas import ChatMessage
+    from app.services.agent_runner import AgentEvent
+
+    conn = background_voice
+    conn.ws = AsyncMock()
+    monkeypatch.setattr(settings, "LANGFUSE_TRACE_VOICE", True)
+    scores = Mock()
+    monkeypatch.setattr("app.api.voice_connection.record_online_score", scores)
+
+    async def node_internal_tool_events(*args, **kwargs):
+        # Real voice_chat node emits preface tokens, then custom execution.progress (no tool_calls message).
+        yield AgentEvent("token", "我先帮你翻一下记忆。", "msg-preface")
+        await asyncio.sleep(0.05)
+        yield AgentEvent(
+            "message",
+            ChatMessage(
+                type="custom",
+                content="",
+                custom_data={
+                    "type": "execution.progress",
+                    "steps": [
+                        {"stage": "chat.answer", "status": "running"},
+                        {"stage": "memory.archive", "status": "running"},
+                    ],
+                },
+            ),
+            None,
+        )
+        # Repeated progress updates must not double-reset timings.
+        yield AgentEvent(
+            "message",
+            ChatMessage(
+                type="custom",
+                content="",
+                custom_data={
+                    "type": "execution.progress",
+                    "steps": [{"stage": "memory.archive", "status": "running"}],
+                },
+            ),
+            None,
+        )
+        await asyncio.sleep(0.05)
+        yield AgentEvent("token", "你上次提到最喜欢拿铁。", "msg-final")
+
+    monkeypatch.setattr("app.api.voice_connection.graph_events", node_internal_tool_events)
+    await conn.submit("我上次说喜欢喝什么？", "turn10-preface-progress")
+    turn, resume, source = conn.inputs.get_nowait()
+    sender_task = asyncio.create_task(conn.sender())
+    try:
+        await conn.execute(turn, resume, source)
+        await asyncio.sleep(0.05)
+    finally:
+        sender_task.cancel()
+        await asyncio.gather(sender_task, return_exceptions=True)
+
+    assert len(turn.segments) == 2
+    preface_seg, answer_seg = turn.segments
+    assert not conn._is_answer_segment(turn.response_id, preface_seg)
+    assert conn._is_answer_segment(turn.response_id, answer_seg)
+    lat = conn.latency_ms(turn.response_id)
+    assert lat["answer_ttfa_ms"] > lat["e2e_first_audio_ms"]
+    filler_calls = [c.args[1] for c in scores.call_args_list if c.args[0] == "turn_filler_used"]
+    assert filler_calls and filler_calls[-1] == 1
+
+
+@pytest.mark.asyncio
+async def test_playback_barge_in_records_phase_and_upserts_interrupted_while_expired_ack_is_ignored(
+    background_voice, monkeypatch
+):
+    import time
+
+    from app.schemas.voice import AudioSegment, VoiceTurn
+
+    conn = background_voice
+    conn.settings.LANGFUSE_TRACE_VOICE = True
+    events = Mock()
+    monkeypatch.setattr("app.api.voice_connection.record_langfuse_event", events)
+
+    # Case 1: Completed streaming turn still within physical playback window -> real during_playback barge-in.
+    now = time.monotonic()
+    active_turn = VoiceTurn(
+        session_id=conn.session.session_id,
+        thread_id=conn.session.thread_id,
+        input_id="in-active",
+        input_text="起草邮件",
+        status="completed",
+        execution_status="completed",
+        audio_status="completed",
+        segments=[
+            AudioSegment(
+                index=1, text="长草稿", samples=24000 * 30, played_samples=24000 * 5, complete=True
+            )
+        ],
+    )
+    conn.turns[active_turn.response_id] = active_turn
+    conn.turn_traces[active_turn.response_id] = "c" * 32
+    conn.timings[active_turn.response_id] = {"first_playback_ack": now - 10.0}
+    await conn.cancel_response(active_turn.response_id, "user_barge_in")
+    conn._record_cancellation(active_turn.response_id, "user_barge_in")
+
+    events.assert_called_once()
+    kwargs = events.call_args.kwargs
+    assert events.call_args.args == ("voice.barge_in",)
+    assert kwargs["output"]["barge_in_phase"] == "during_playback"
+    assert kwargs["scores"]["user_interrupted"] is True
+    assert kwargs["scores"]["barge_in_overrun_ms"] == 25000
+
+    # Case 2: Completed turn whose playback ack went stale well past audio duration + grace -> ignored.
+    events.reset_mock()
+    stale_turn = VoiceTurn(
+        session_id=conn.session.session_id,
+        thread_id=conn.session.thread_id,
+        input_id="in-stale",
+        input_text="早安",
+        status="completed",
+        execution_status="completed",
+        audio_status="completed",
+        segments=[
+            AudioSegment(index=1, text="早安", samples=24000 * 3, played_samples=0, complete=True)
+        ],
+    )
+    conn.turns[stale_turn.response_id] = stale_turn
+    conn.turn_traces[stale_turn.response_id] = "d" * 32
+    conn.timings[stale_turn.response_id] = {"first_playback_ack": now - 60.0}
+    await conn.cancel_response(stale_turn.response_id, "user_barge_in")
+    assert stale_turn.response_id not in conn.pending_cancellations
+    assert stale_turn.segments[0].played_samples == stale_turn.segments[0].samples
+    events.assert_not_called()

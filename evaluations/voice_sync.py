@@ -17,7 +17,7 @@ from openai import APIConnectionError, APITimeoutError
 from pydantic import ValidationError
 
 from app.core.chat_evaluation import set_chat_scorer
-from app.core.evaluation_evidence import EvaluationEvidence, plan_diagnostics
+from app.core.evaluation_evidence import EMAIL_DRAFT_PREFIX, EvaluationEvidence, plan_diagnostics
 from app.core.judge_config import JUDGE_TIMEOUT_SECONDS, ONLINE_JUDGE_MODELS
 from app.core.settings import settings
 from app.core.trace_privacy import mask_trace_data
@@ -29,12 +29,39 @@ from evaluations.voice_scorecard import build_report, fetch_session, publish
 
 logger = logging.getLogger(__name__)
 _BEIJING = timezone(timedelta(hours=8))
-_PRIVATE_MATERIAL = re.compile(
-    r"密码|密钥|验证码|身份证|银行卡|收件人|邮件正文|正文[为是：:]|家庭住址|家庭地址|我住在|"
+_PRIVATE_CORE = re.compile(
+    r"密码|密钥|验证码|身份证|银行卡|家庭住址|家庭地址|我住在|"
     r"\b(?:password|secret|token|authorization|bearer|api[ _-]?key)\b|https?://|"
-    r"<(?:REDACTED|API_KEY|BINARY)>|\d{15,}|-?\d{1,3}\.\d{3,}\s*[,，]\s*-?\d{1,3}\.\d{3,}",
+    r"<(?:REDACTED|API_KEY|BINARY|PHONE)>|\d{15,}|-?\d{1,3}\.\d{3,}\s*[,，]\s*-?\d{1,3}\.\d{3,}",
     re.IGNORECASE,
 )
+_PRIVATE_EMAIL_PHRASE = re.compile(r"收件人|邮件正文\s*[为是：:]|正文\s*[为是：:]")
+_PRIVATE_MATERIAL = re.compile(
+    f"{_PRIVATE_CORE.pattern}|{_PRIVATE_EMAIL_PHRASE.pattern}",
+    re.IGNORECASE,
+)
+_SYSTEM_DRAFT_PREVIEW = re.compile(r"邮件草稿已准备好。\n主题：[^\n]+\n正文：")
+
+
+def _has_private_material(
+    redacted: dict[str, str], evidence: EvaluationEvidence | None = None
+) -> bool:
+    user = redacted.get("user", "")
+    answer = redacted.get("answer", "")
+    if _PRIVATE_CORE.search(user) or _PRIVATE_CORE.search(answer):
+        return True
+    if _PRIVATE_EMAIL_PHRASE.search(user):
+        return True
+    answer_check = answer
+    if evidence is not None and evidence.snapshot().get("context", "").startswith(
+        EMAIL_DRAFT_PREFIX
+    ):
+        # Allow our own draft preview header ("正文：") when the turn has draft evidence
+        # and neither user nor body carries real secrets, PII, recipients or coordinates.
+        answer_check = _SYSTEM_DRAFT_PREVIEW.sub("", answer, count=1)
+    return bool(_PRIVATE_EMAIL_PHRASE.search(answer_check))
+
+
 _JUDGE_STATUS = "card_judge_status"
 _REASONS = {
     "judged": ("已有判定", "请按各题的分数和证据查看，裁判返回不代表整轮评完。"),
@@ -198,7 +225,7 @@ class VoiceScorer:
         else:
             try:
                 redacted = mask_trace_data(data={"user": user, "answer": answer})
-                if not any(_PRIVATE_MATERIAL.search(value) for value in redacted.values()):
+                if not _has_private_material(redacted, evidence):
                     self.cases[key] = (redacted, evidence)
                     self._skipped.pop(key, None)
                     if _supplement:

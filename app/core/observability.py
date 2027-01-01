@@ -423,6 +423,7 @@ class ObservationHandle:
         trace_id = self.trace_id
         if not trace_id:
             return
+        score_id = _online_score_id(trace_id, name) if trace_level else None
         _write_score_safe(
             self._client,
             trace_id=trace_id,
@@ -432,6 +433,7 @@ class ObservationHandle:
             data_type=data_type,
             comment=comment,
             metadata=metadata,
+            score_id=score_id,
         )
 
 
@@ -528,6 +530,17 @@ def update_current_observation_metadata(metadata: dict[str, Any]) -> None:
         logger.debug("Langfuse span metadata update skipped error_type=%s", type(exc).__name__)
 
 
+_UPSERT_ONLINE_METRICS = frozenset(
+    {"turn_answer_ttfa_ms", "answer_playback_ack_ms", "turn_filler_used", "user_interrupted"}
+)
+
+
+def _online_score_id(trace_id: str, name: str) -> str | None:
+    if name not in _UPSERT_ONLINE_METRICS:
+        return None
+    return str(uuid5(NAMESPACE_URL, f"agent-voice/online/{trace_id}/{name}"))
+
+
 def record_online_score(
     name: str,
     value: float | str | bool,
@@ -546,6 +559,7 @@ def record_online_score(
     resolved_trace = _normalized_trace_id(trace_id) or current_langfuse_trace_id()
     if not resolved_trace:
         return False
+    score_id = _online_score_id(resolved_trace, name)
     return _write_score_safe(
         client,
         trace_id=resolved_trace,
@@ -554,6 +568,7 @@ def record_online_score(
         data_type=data_type,
         comment=comment,
         metadata=metadata,
+        score_id=score_id,
     )
 
 
@@ -565,6 +580,7 @@ _RESERVED_FEEDBACK_KEYS = frozenset(
         "turn_answer_ttfa_ms",
         "answer_playback_ack_ms",
         "turn_filler_used",
+        "turn_wake_greeting",
         "plan_task_count",
         "plan_incomplete",
         "plan_dependency_error",

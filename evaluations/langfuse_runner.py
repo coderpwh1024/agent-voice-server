@@ -34,7 +34,13 @@ from app.core.observability import langfuse_client
 from app.core.settings import settings
 from app.core.skills import SkillDefinition
 from app.core.trace_privacy import mask_trace_data, redact_sensitive_text
-from app.schemas.email_skill import EmailContent, EmailIntent, EmailSendResult
+from app.schemas.email_skill import (
+    EmailContent,
+    EmailDecisionIntent,
+    EmailDraftAudit,
+    EmailIntent,
+    EmailSendResult,
+)
 from app.schemas.image import (
     ImageCreate,
     ImageLoop,
@@ -517,8 +523,12 @@ class _SandboxMockModel(BaseChatModel):
         self, messages: list[BaseMessage], schema: type[BaseModel]
     ) -> BaseModel:
         raw_payload = str(messages[-1].content)
-        if schema is EmailIntent:
-            return _replay_email(str(json.loads(raw_payload).get("user_input", "")))
+        if schema in (EmailIntent, EmailDecisionIntent, EmailDraftAudit):
+            intent = _replay_email(str(json.loads(raw_payload).get("user_input", "")))
+            if schema is EmailIntent:
+                return intent
+            data = intent.model_dump(exclude={"subject", "body"})
+            return schema.model_validate(data)
 
         if schema is ReflectionProposalBatch:
             parsed = json.loads(raw_payload)

@@ -138,7 +138,16 @@ class EmailSkillService:
         ) as obs:
             result = await self._send(user_id, request_id, content, send_at=send_at)
             if evidence := current_evidence():
-                evidence.email(result.status)
+                fields = [
+                    key
+                    for key, present in (
+                        ("subject", bool(content.subject.strip())),
+                        ("body", bool(content.body.strip())),
+                        ("send_at", send_at is not None),
+                    )
+                    if present
+                ]
+                evidence.email(result.status, fields=fields)
             obs.update(
                 output={
                     "status": result.status,

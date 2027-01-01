@@ -128,6 +128,14 @@ class SpeechText:
                 phrases = self.feed("", flush=True)
                 pending_since = monotonic() if self.buffer else None
             else:
+                if callable(text):
+                    phrases = self.feed("", flush=True)
+                    for phrase in phrases:
+                        yield phrase
+                    text()
+                    self.started = False
+                    pending_since = None
+                    continue
                 if text is self.RESET_OPENING:
                     phrases = self.feed("", flush=True)
                     for phrase in phrases:
@@ -137,10 +145,15 @@ class SpeechText:
                     continue
                 final = text is None
                 tokens = [text or ""]
+                boundary = None
                 while not final and not queue.empty():
                     token = queue.get_nowait()
                     if token is self.RESET_OPENING:
                         reset = True
+                        break
+                    if callable(token):
+                        reset = True
+                        boundary = token
                         break
                     final = token is None
                     tokens.append(token or "")
@@ -148,6 +161,8 @@ class SpeechText:
                 if reset:
                     for phrase in phrases:
                         yield phrase
+                    if boundary is not None:
+                        boundary()
                     self.started = False
                     pending_since = None
                     continue

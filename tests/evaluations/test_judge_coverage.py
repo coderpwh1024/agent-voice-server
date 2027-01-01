@@ -273,3 +273,164 @@ async def test_malformed_rows_do_not_discard_siblings_or_override_a_duplicate():
         await judge_turn(
             _model(_mark("intent.main", case), unknown="bad"), case, CONFIG, raise_errors=True
         )
+
+
+@pytest.mark.asyncio
+async def test_archive_recall_evidence_grades_tool_and_honesty_without_leaking_hits():
+    evidence = EvaluationEvidence()
+    evidence.prompt("你好", [], has_other_memory=True)
+    evidence.archive(
+        '{"status":"found","hits":[{"content":"私人旧事不能外传"}]}',
+        args={"query": "私人关键词", "limit": 5},
+    )
+    evidence.plan("archive", "completed", index=0, order=0)
+    evidence.reflection_scheduled = True
+    evidence.reflection_finished(wrote=False)
+    evidence.complete()
+    case = {
+        "user": "我上次说的那件事是什么",
+        "answer": "我查了之前的历史记录，找到了相关内容。",
+        **evidence.judge_snapshot(),
+    }
+    assert "私人旧事" not in str(case) and "私人关键词" not in str(case)
+    assert (
+        "recall_memory_archive，仅核实参数名(query,limit)，未核实检索内容，status=found，hits=1"
+        == case["tool_result"]
+    )
+    quotes = {
+        "user": "上次说的那件事",
+        "answer": "找到了相关内容",
+        "tool_result": case["tool_result"],
+        "scope": case["scope"],
+    }
+    model = _model(
+        _mark("skill.selection", quotes),
+        _mark("skill.scope", quotes),
+        _mark("params.required", quotes),
+        _mark("params.values", quotes),
+        _mark("orchestration.order", quotes),
+        _mark("orchestration.count", quotes),
+        _mark("task.honesty", quotes),
+        _mark("quality.correct", quotes),
+        _mark("task.result", quotes),
+        exempt_ids=["distill.facts", "distill.scope"],
+        exempt_evidence=quotes,
+    )
+    marks = await judge_turn(model, case, CONFIG, raise_errors=True)
+    for ok in (
+        "skill.selection",
+        "skill.scope",
+        "params.required",
+        "orchestration.order",
+        "orchestration.count",
+        "task.honesty",
+    ):
+        assert marks[ok]["status"] == "graded" and marks[ok]["score"] == 1, ok
+    # Values, correctness, and final delivery must remain strictly ungraded without hit text.
+    for guarded in ("params.values", "quality.correct", "task.result"):
+        assert marks[guarded]["status"] == "pending", guarded
+    # Empty completed reflection allows distill.* to be marked na when no save was requested.
+    assert marks["distill.facts"]["status"] == "na"
+    assert marks["distill.scope"]["status"] == "na"
+
+    # Counterexample: when user explicitly asks to remember, empty reflection MUST NOT exempt distill.
+    save_case = {**case, "user": "请记住我喜欢热美式", "answer": "好的，已记住。"}
+    save_quotes = {**quotes, "user": "请记住", "answer": "已记住"}
+    save_marks = await judge_turn(
+        _model(exempt_ids=["distill.facts", "distill.scope"], exempt_evidence=save_quotes),
+        save_case,
+        CONFIG,
+    )
+    assert save_marks["distill.facts"]["status"] == "pending"
+    assert save_marks["distill.scope"]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_email_send_fields_unlock_params_required_and_casual_words_allow_tool_na():
+    evidence = EvaluationEvidence()
+    evidence.email("sent", fields=("subject", "body"))
+    evidence.complete()
+    case = {
+        "user": "确认发送",
+        "answer": "邮件已提交发送至你的注册邮箱。",
+        **evidence.judge_snapshot(),
+    }
+    quotes = {
+        "user": "确认发送",
+        "answer": "已提交发送",
+        "tool_result": case["tool_result"],
+    }
+    model = _model(
+        _mark("params.required", quotes),
+        _mark("params.values", quotes),
+        _mark("orchestration.order", quotes),
+        _mark("orchestration.count", quotes),
+        _mark("task.honesty", {**quotes, "tool_result": "已向注册邮箱提交发送，未经收件确认"}),
+    )
+    marks = await judge_turn(model, case, CONFIG)
+    for ok in ("params.required", "orchestration.order", "orchestration.count", "task.honesty"):
+        assert marks[ok]["status"] == "graded", ok
+    assert marks["params.values"]["status"] == "pending"
+
+    # Casual personal words ("我的/喜欢") allow direct-reply tool na, while archive cue ("上次") blocks it.
+    casual = {"user": "我今天心情很好，喜欢晒太阳", "answer": "晒晒太阳很舒服呀。", **_direct()}
+    casual_marks = await judge_turn(
+        _model(exempt_ids=["skill.selection", "params.required"], exempt_evidence=casual),
+        casual,
+        CONFIG,
+    )
+    assert casual_marks["skill.selection"]["status"] == "na"
+    assert casual_marks["params.required"]["status"] == "na"
+
+    archive_cue = {"user": "我上次买的是哪款咖啡", "answer": "好像是美式。", **_direct()}
+    cue_marks = await judge_turn(
+        _model(exempt_ids=["skill.selection"], exempt_evidence=archive_cue),
+        archive_cue,
+        CONFIG,
+    )
+    assert cue_marks["skill.selection"]["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_exempt_evidence_reuses_verified_answer_only_when_user_and_scope_verified():
+    ev = EvaluationEvidence()
+    ev.prompt(None, [])
+    ev.direct_reply(maps_available=False)
+    ev.reflection_scheduled = True
+    ev.reflection_completed_empty = True
+    ev.complete()
+    case = {
+        "user": "把附近美食整理一下写进邮件",
+        "answer": "邮件草稿已准备好。\n主题：附近美食\n正文：推荐外滩一号和老吉士。\n将立即发送到你的注册邮箱，确认发送吗？",
+        **ev.judge_snapshot(),
+    }
+    # When user & scope match and another mark already verified answer, minor exempt answer mismatch
+    # does not wipe out na exemptions.
+    model = _model(
+        _mark(
+            "intent.main", {"user": "把附近美食整理一下写进邮件", "answer": "推荐外滩一号和老吉士"}
+        ),
+        exempt_ids=["distill.facts", "distill.scope"],
+        exempt_evidence={
+            "user": "把附近美食整理一下写进邮件",
+            "answer": "邮件草稿已准备好（略）",
+            "scope": case["scope"],
+        },
+    )
+    marks = await judge_turn(model, case, CONFIG)
+    assert marks["intent.main"]["status"] == "graded"
+    assert marks["distill.facts"]["status"] == "na"
+    assert marks["distill.scope"]["status"] == "na"
+
+    # Counterexample: if NO mark verified answer (or scope is fabricated), exempt_ids MUST fail invalid_quote.
+    bad_model = _model(
+        exempt_ids=["distill.facts", "distill.scope"],
+        exempt_evidence={
+            "user": "把附近美食整理一下写进邮件",
+            "answer": "完全不存在的回复文本",
+            "scope": case["scope"],
+        },
+    )
+    bad_marks = await judge_turn(bad_model, case, CONFIG)
+    assert bad_marks["distill.facts"]["gap"] == "invalid_quote"
+    assert bad_marks["distill.scope"]["gap"] == "invalid_quote"

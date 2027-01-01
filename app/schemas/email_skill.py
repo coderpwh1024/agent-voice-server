@@ -51,7 +51,7 @@ class EmailSendResult(BaseModel):
     send_at: AwareDatetime | None = None
 
 
-class EmailIntent(BaseModel):
+class _EmailIntentBase(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     action: Literal[
@@ -69,13 +69,15 @@ class EmailIntent(BaseModel):
     )
     recipient: Literal["current_user", "other"] = Field(
         default="current_user",
-        description="Always current_user unless user_input explicitly names another person/address, CC, BCC or attachment.",
+        description=(
+            "Always current_user unless user_input explicitly asks to send the email TO another "
+            "person/external address, CC, BCC or attachments. Places, shops, landmarks or companies "
+            "mentioned in a search/topic are NOT recipients."
+        ),
     )
     new_message: bool = False
     hold: bool = False
     review_requested: bool = False
-    subject: str = Field(default="", max_length=200)
-    body: str = Field(default="", max_length=20000)
     timing: Literal["immediate", "scheduled", "unclear"] = "immediate"
     send_at: AwareDatetime | None = None
     clear_send_at: bool = False
@@ -92,13 +94,9 @@ class EmailIntent(BaseModel):
             "timezone",
             "composing",
             "recent_dialogue",
+            "draft_suggestion",
         }
         return {key: item for key, item in value.items() if key not in echoed}
-
-    @field_validator("subject", "body", mode="before")
-    @classmethod
-    def normalize_none_text(cls, value: Any) -> Any:
-        return "" if value is None else value
 
     @field_validator("send_at", mode="before")
     @classmethod
@@ -106,6 +104,33 @@ class EmailIntent(BaseModel):
         if isinstance(value, str) and value.strip().lower() in {"", "none", "null"}:
             return None
         return value
+
+
+class EmailDecisionIntent(_EmailIntentBase):
+    """Compact intent schema for confirm/cancel/status/review on an active draft without body fields."""
+
+
+class EmailDraftAudit(_EmailIntentBase):
+    """Compact audit schema when a complete draft_suggestion already exists; avoids regenerating body."""
+
+    needs_rewrite: bool = Field(
+        default=False,
+        strict=True,
+        description=(
+            "Set true ONLY if draft_suggestion violates any user constraint/exclusion/length/language "
+            "requirement, omits facts requested by user_input, or needs substantive rewriting."
+        ),
+    )
+
+
+class EmailIntent(_EmailIntentBase):
+    subject: str = Field(default="", max_length=200)
+    body: str = Field(default="", max_length=20000)
+
+    @field_validator("subject", "body", mode="before")
+    @classmethod
+    def normalize_none_text(cls, value: Any) -> Any:
+        return "" if value is None else value
 
 
 class EmailDialogue(BaseModel):

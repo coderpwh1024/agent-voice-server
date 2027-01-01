@@ -1083,3 +1083,79 @@ def test_internal_voice_metrics_are_reserved_against_user_feedback():
     for key in METRICS - {"human-feedback-stars"}:
         assert is_reserved_feedback_key(key), key
     assert not is_reserved_feedback_key("human-feedback-stars")
+
+
+def test_wake_greeting_turn_exempts_business_and_tools_while_keeping_latency_and_interrupt():
+    config = load_scorecard()
+    snapshot = _snapshot()
+    snapshot["turns"][0]["metrics"] = {
+        "turn_wake_greeting": [1],
+        "turn_answer_ttfa_ms": [874],
+        "answer_playback_ack_ms": [2308],
+        "turn_filler_used": [0],
+        "user_interrupted": [0],
+    }
+    snapshot["turns"][0]["annotations"] = {_annotation_name("intent.main", config): [0]}
+    snapshot["turns"][1]["metrics"] = {
+        "turn_answer_ttfa_ms": [1500],
+        "answer_playback_ack_ms": [2600],
+        "turn_filler_used": [0],
+        "user_interrupted": [0],
+    }
+    judgments = {B: {"intent.main": {"source": "llm", "score": 1, "reason": "ok"}}}
+    report = build_report(snapshot, config, judgments=judgments)
+    wake_turn, real_turn = report["turns"]
+    assert wake_turn["applicable_weight"] == 5
+    assert wake_turn["graded_weight"] == 5
+    assert wake_turn["coverage"] == 1.0
+    assert wake_turn["critical_pending"] == []
+    assert wake_turn["score"] == 100
+    assert real_turn["sections"][0]["subjects"][0]["questions"][0]["score"] == 100
+    # Session intent.main must not be dragged down by the wake greeting turn.
+    session_intent_main = report["session"]["sections"][0]["subjects"][0]["questions"][0]
+    assert session_intent_main["status"] == "complete"
+    assert session_intent_main["applicable_weight"] == 9
+    writes = _publish_rows(report)
+    wake_status = next(w for w in writes if w.get("trace_id") == A and w["name"] == "card_status")
+    detail = _detail_from_sdk(wake_status)
+    assert detail["scope"] == "timing_only"
+    assert detail["items"]["intent.main"]["status"] == "na"
+    assert "唤醒问候" in detail["items"]["intent.main"]["reason"]
+    assert not any(w.get("trace_id") == A and w["name"] == "card_total" for w in writes)
+
+    # Counterexample: if user barged in during wake greeting, interrupt questions remain pending.
+    snapshot["turns"][0]["metrics"]["user_interrupted"] = [1]
+    interrupted_wake = build_report(snapshot, config)["turns"][0]
+    assert interrupted_wake["applicable_weight"] == 10
+    assert interrupted_wake["graded_weight"] == 5
+
+
+def test_archive_recall_observation_attaches_tool_grades_uniquely():
+    sdk = _sdk()
+    sdk.api.observations.get_many.return_value = _page(
+        _span(A, "voice.turn", "turnA"),
+        _span(A, "recall_memory_archive", "archA"),
+        _span(B, "voice.turn", "turnB"),
+        _span(B, "recall_memory_archive", "archB"),
+        _span(B, "map.lookup", "mapB"),
+    )
+    snapshot = fetch_session(sdk, "project", "session")
+    mark = {"score": 1, "source": "llm", "reason": "ok"}
+    report = build_report(
+        snapshot,
+        load_scorecard(),
+        judgments={A: {"skill.selection": mark}, B: {"skill.selection": mark}},
+    )
+    writes = _publish_rows(report)
+    obs_a = [
+        w["observation_id"]
+        for w in writes
+        if w.get("trace_id") == A and w["name"] == "card_obs_skill.selection"
+    ]
+    obs_b = [
+        w["observation_id"]
+        for w in writes
+        if w.get("trace_id") == B and w["name"] == "card_obs_skill.selection"
+    ]
+    assert obs_a == ["archA"]
+    assert obs_b == []

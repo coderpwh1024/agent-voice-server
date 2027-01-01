@@ -1122,3 +1122,111 @@ async def test_exhausted_map_budget_still_returns_limited_if_fallback_also_calls
     response = await answer_chat(model, [HumanMessage(content="比较四城天气")], CONFIG)
     assert response.response_metadata["map_status"] == "limited"
     assert "缩小问题范围" in response.text
+
+
+def test_compact_direction_result_prunes_polylines_and_exposes_route_facts():
+    from app.agents.amap_chat import _compact_direction_result
+    from app.core.evaluation_evidence import EvaluationEvidence
+
+    huge_polyline = ";".join(f"116.{i:04d},39.{i:04d}" for i in range(400))
+    raw_payload = json.dumps(
+        {
+            "status": "1",
+            "route": {
+                "origin": "116.379028,39.865042",
+                "destination": "116.597504,40.079883",
+                "taxi_cost": "110",
+                "paths": [
+                    {
+                        "distance": "37654",
+                        "duration": "2820",
+                        "strategy": "速度最快",
+                        "tolls": "10",
+                        "traffic_lights": "12",
+                        "steps": [
+                            {
+                                "instruction": f"沿第{i}段路行驶",
+                                "road": f"主干道{i % 4}",
+                                "polyline": huge_polyline,
+                                "tmcs": [{"status": "畅通", "polyline": huge_polyline}],
+                            }
+                            for i in range(15)
+                        ],
+                    }
+                ],
+            },
+        },
+        ensure_ascii=False,
+    )
+    assert len(raw_payload) > 20_000
+    compacted = _compact_direction_result("maps_direction_driving", raw_payload)
+    assert len(compacted) < 1000
+    assert "polyline" not in compacted and "tmcs" not in compacted
+    parsed = json.loads(compacted)
+    assert parsed["distance_m"] == 37654 and parsed["duration_s"] == 2820
+    assert parsed["paths"][0]["roads"] == ["主干道0", "主干道1", "主干道2", "主干道3"]
+    assert parsed["paths"][0]["step_count"] == 15
+
+    # Compacted payload also exposes distance_m/duration_s to online evaluation evidence.
+    ev = EvaluationEvidence()
+    ev.map_result(
+        "maps_direction_driving",
+        {"origin": "116.37,39.86", "destination": "116.59,40.07"},
+        json.dumps({"untrusted_map_result": compacted}, ensure_ascii=False),
+    )
+    tool_fact = ev.snapshot()["tool_result"]
+    assert "distance_m=37654" in tool_fact and "duration_s=2820" in tool_fact
+
+
+def test_compact_poi_result_drops_noise_and_preserves_practical_fields():
+    from app.agents.amap_chat import _compact_poi_result
+
+    raw_pois = [
+        {
+            "id": f"B0FF{i:04d}",
+            "name": f"特色餐馆{i}",
+            "address": f"文三路{i}号",
+            "distance": str(120 + i * 35),
+            "type": "餐饮服务;中餐厅",
+            "tel": f"0571-8888{i:04d}",
+            "location": f"120.15{i:02d},30.27{i:02d}",
+            "biz_ext": {
+                "rating": "4.8",
+                "cost": "98",
+                "open_time": "10:00-22:00",
+                "extra_blob": "x" * 200,
+            },
+            "photos": [{"title": "封面", "url": "https://img.example.com/" + "a" * 300}],
+            "typecode": "050100",
+            "adcode": "330106",
+            "gridcode": "4520312312",
+            "indoor_data": {"cpid": "foo", "floor": "3"},
+        }
+        for i in range(18)
+    ]
+    raw_payload = json.dumps(
+        {"status": "1", "info": "OK", "count": "18", "pois": raw_pois},
+        ensure_ascii=False,
+    )
+    assert len(raw_payload) > 10_000
+    compacted = _compact_poi_result("maps_around_search", raw_payload)
+    assert len(compacted) < 3_000
+    assert (
+        "photos" not in compacted and "gridcode" not in compacted and "extra_blob" not in compacted
+    )
+    parsed = json.loads(compacted)
+    assert parsed["total_count"] == 18
+    assert len(parsed["pois"]) == 10
+    first = parsed["pois"][0]
+    assert first["id"] == "B0FF0000"
+    assert first["name"] == "特色餐馆0"
+    assert first["address"] == "文三路0号"
+    assert first["distance"] == "120"
+    assert first["tel"] == "0571-88880000"
+    assert first["location"] == "120.1500,30.2700"
+    assert first["biz_ext"] == {"rating": "4.8", "cost": "98", "open_time": "10:00-22:00"}
+
+    # Non-POI payloads and non-POI tools pass through untouched.
+    other = json.dumps({"status": "1", "geocodes": [{"location": "120.1,30.2"}]})
+    assert _compact_poi_result("maps_around_search", other) == other
+    assert _compact_poi_result("maps_geo", raw_payload) == raw_payload

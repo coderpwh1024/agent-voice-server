@@ -678,3 +678,70 @@ async def test_batch_preserves_queues_when_config_check_fails(monkeypatch):
     assert worker.cases == {("one", A): case}
     assert worker._skipped == {("one", B): voice_sync._Status("private")}
     assert worker._supplements == {("one", A)}
+
+
+def test_system_email_draft_preview_passes_privacy_only_when_body_and_user_are_safe(monkeypatch):
+    _enable(monkeypatch)
+    worker = voice_sync.VoiceScorer(_sdk())
+    draft_evidence = EvaluationEvidence()
+    draft_evidence.email_draft(
+        had_subject=False,
+        had_body=False,
+        has_subject=True,
+        has_body=True,
+        needs_time=False,
+    )
+    safe_preview = (
+        "邮件草稿已准备好。\n"
+        "主题：北京南站到首都机场路线\n"
+        "正文：全程约37公里，预计45分钟。\n"
+        "将立即发送到你的注册邮箱，确认发送吗？"
+    )
+    worker.notify(
+        "one",
+        A,
+        user="查一下从北京南站到首都机场怎么开车，并整理成邮件草稿发给我",
+        answer=safe_preview,
+        evidence=draft_evidence,
+    )
+    assert ("one", A) in worker.cases
+    assert ("one", A) not in worker._skipped
+
+    # Counterexamples that MUST still be blocked as private:
+    blocked_cases = [
+        # 1. Draft preview without draft evidence.
+        ("帮我查一下路线", safe_preview, None),
+        # 2. User directly dictating email body content.
+        ("发封邮件，正文是今晚保密安排", safe_preview, draft_evidence),
+        # 3. Draft body containing secrets / phone / address / recipient / URL / coordinates.
+        (
+            "整理成邮件草稿",
+            "邮件草稿已准备好。\n主题：测试\n正文：验证码是123456\n确认发送吗？",
+            draft_evidence,
+        ),
+        (
+            "整理成邮件草稿",
+            "邮件草稿已准备好。\n主题：联系\n正文：手机号13800138000\n确认发送吗？",
+            draft_evidence,
+        ),
+        (
+            "整理成邮件草稿",
+            "邮件草稿已准备好。\n主题：住址\n正文：家庭住址在朝阳区\n确认发送吗？",
+            draft_evidence,
+        ),
+        (
+            "整理成邮件草稿",
+            "邮件草稿已准备好。\n主题：通知\n正文：发给收件人张三\n确认发送吗？",
+            draft_evidence,
+        ),
+        (
+            "整理成邮件草稿",
+            "邮件草稿已准备好。\n主题：坐标\n正文：位置 39.9042,116.4074\n确认发送吗？",
+            draft_evidence,
+        ),
+    ]
+    for index, (user_text, answer_text, ev) in enumerate(blocked_cases):
+        tid = f"{index + 1:032x}"
+        worker.notify("one", tid, user=user_text, answer=answer_text, evidence=ev)
+        assert ("one", tid) not in worker.cases, (index, user_text)
+        assert worker._skipped[("one", tid)] == voice_sync._Status("private")

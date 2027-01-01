@@ -35,6 +35,7 @@ METRICS = {
     "turn_answer_ttfa_ms",
     "answer_playback_ack_ms",
     "turn_filler_used",
+    "turn_wake_greeting",
     "plan_task_count",
     "plan_incomplete",
     "plan_dependency_error",
@@ -64,7 +65,7 @@ METRICS = {
     "llm_tool_valid",
 }
 _ROOTS = {"voice.turn", "chat.turn"}
-_TOOLS = {"email.send", "image.submit", "video.submit"}
+_TOOLS = {"email.send", "image.submit", "video.submit", "recall_memory_archive"}
 NODES = {
     *_ROOTS,
     *_TOOLS,
@@ -483,6 +484,19 @@ def build_report(
                     "reason": "文字轮次不适用语音题",
                     "evidence": "chat.turn",
                 }
+        elif "voice.turn" in row["nodes"] and set(metrics.get("turn_wake_greeting", [])) == {1}:
+            # Pure local wake-word greeting turns only assess timing (and interruption if any).
+            for q in _questions(config):
+                qid = q["id"]
+                if qid in _TIMING or qid.startswith("interrupt."):
+                    continue
+                turn_reviews.pop(qid, None)
+                evidence[qid] = {
+                    "status": "na",
+                    "source": "rule",
+                    "reason": "唤醒问候轮次仅考核响应时延",
+                    "evidence": "turn_wake_greeting",
+                }
         card = score_turn(tid, evidence, reviews=turn_reviews, config=config)
         results.append(
             {
@@ -563,6 +577,8 @@ def _question_reason(q: dict, card: dict, targets: dict, *, machine: bool = Fals
         return _MISSING.get(code, "尚无充分证据，待补评")
     if mark["status"] == "na":
         if mark["source"] == "rule":
+            if mark.get("evidence") == "turn_wake_greeting":
+                return "唤醒问候轮次仅考核响应时延"
             return "文字轮次不适用语音题" if "chat.turn" in card["nodes"] else "本轮无打断记录"
         return "本轮不适用，未计入分母"
     reason = "人工复核" if reviewed else "机器评分"

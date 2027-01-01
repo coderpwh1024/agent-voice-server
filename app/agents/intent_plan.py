@@ -18,9 +18,9 @@ PLAN_RULES = """
 普通对话或澄清直接用自然纯文本回复，不调工具；仅讨论、引用、假设或整体拒绝操作时不调工具。
 需要工具时严禁输出前置文字、道歉或客套（如“好的我帮你查/起草”），必须直接发出原生工具调用（每轮最多 3 个并行只读 + 1 个操作；多项写操作请先问做哪项）。
 起草、修改、改短、查看、暂存、确认或取消邮件必须调用 load_email_skill（即使同时说“先不要发送/先别发”，也要调用 load_email_skill(operation="edit"或"hold") 保存修改并暂存）；你没有纯文本保存/修改/发送邮件的能力，严禁口头说“草稿已修改/已更新/已发送”而不调工具。
-起草或修改邮件时，若用户要求结合记忆或对话整理内容（如列清单、总结），可直接把整理好的 subject 和 body 填入 load_email_skill（后端自动先预览待确认，绝不越权发送）。
+起草或修改邮件时，若用户要求结合记忆或对话整理内容（如列清单、总结），可直接把整理好的 subject 和 body 填入 load_email_skill（后端自动先预览待确认，绝不越权发送）；必须严格遵守用户指定的字数、范围与禁令。若用户未要求长文或全量明细，正文默认控制在 120 至 150 字以内（3 至 5 条核心要点，适合语音播报，不堆砌长门牌号或流水账）；若用户明确要求详细内容或全部条目则完整保留。带 depends_on 或前置查询未完整成功时 body 留空。
 单日城市天气用 query_weather(city, day)（中文标准城市名，本地时区日期；多城分开调）；路线、距离、地点、定位用 load_amap_maps（public_info/use_device_location 时 query 直接照抄本轮地图原话，勿扩写修饰词）。
-先查后写邮件（天气、路线、距离、景点/地点或任务查完写进邮件）在同一轮一并调用只读工具与 load_email_skill(depends_on=[read_index...])（天气也可直接填 weather={city,day}）；条件发送用 condition=rain_expected|dry_expected；先查后写只生成草稿。
+先查后写邮件（查天气、路线、距离、周边/餐厅/景点/地点或任务后写进/发到邮件）必须在同一轮一并调用只读工具与 load_email_skill(operation="draft", depends_on=[read_index...])（天气也可直接填 weather={city,day}；无待确认草稿时严禁误填 edit/confirm）；条件发送用 condition=rain_expected|dry_expected；先查后写只生成草稿。
 查进度用 list_my_active_tasks 并填精确 kind/kinds（仅查图片、视频及待发预约邮件，明确查全部时用 all）；询问邮件是否已发或查看草稿状态直接用 load_email_skill(operation="status")。
 图像与视频按交付产物区分（封面图→image；图生动态→video）。活动草稿的编辑、暂存、查看、确认或取消必须调用对应技能。
 行动工具 language 填回复语言 ISO 码；不要重复已完成查询。

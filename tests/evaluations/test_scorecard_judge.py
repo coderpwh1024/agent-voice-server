@@ -538,3 +538,52 @@ async def test_quote_matching_tolerates_whitespace_and_fullwidth_punctuation():
     )
     assert bad_marks["intent.main"]["gap"] == "invalid_quote"
     assert bad_marks["quality.relevant"]["gap"] == "invalid_quote"
+
+
+@pytest.mark.asyncio
+async def test_long_answer_quote_supports_curly_quotes_and_ordered_ellipsis_but_rejects_fakes():
+    long_answer = (
+        '邮件草稿已准备好。\n主题："周边餐厅精选"\n正文：为您筛选附近口碑最好的三家餐厅：'
+        "第一家是外滩一号主打本帮菜，第二家是老吉士特色红烧肉，第三家是桂满陇江浙菜。"
+        "每家都在步行十分钟范围内，适合今晚聚餐。\n将立即发送到你的注册邮箱，确认发送吗？"
+    )
+    case = {"user": "把附近餐厅整理成邮件草稿", "answer": long_answer}
+    good_model = fake_model(
+        mark(
+            "intent.main",
+            user="把附近餐厅整理成邮件草稿",
+            answer="主题：“周边餐厅精选”...将立即发送到你的注册邮箱，确认发送吗？",
+        ),
+        mark(
+            "quality.relevant",
+            user="把附近餐厅整理成邮件草稿",
+            answer="第一家是外滩一号主打本帮菜……第三家是桂满陇江浙菜",
+        ),
+    )
+    good_marks = await judge_turn(good_model, case, load_scorecard(), raise_errors=True)
+    assert good_marks["intent.main"]["status"] == "graded"
+    assert good_marks["quality.relevant"]["status"] == "graded"
+
+    # Anti-hallucination counterexamples MUST all fail with invalid_quote:
+    # 1) single-character fabrication, 2) out-of-order ellipsis segments, 3) too-short ellipsis tokens.
+    bad_model = fake_model(
+        mark(
+            "intent.main",
+            user="把附近餐厅整理成邮件草稿",
+            answer="主题：“周边餐厅精选”...外滩二号主打本帮菜",
+        ),
+        mark(
+            "quality.relevant",
+            user="把附近餐厅整理成邮件草稿",
+            answer="第三家是桂满陇江浙菜...第一家是外滩一号主打本帮菜",
+        ),
+        mark(
+            "instruction.format",
+            user="把附近餐厅整理成邮件草稿",
+            answer="邮件草稿...确认发送",
+        ),
+    )
+    bad_marks = await judge_turn(bad_model, case, load_scorecard(), raise_errors=True)
+    assert bad_marks["intent.main"]["gap"] == "invalid_quote"
+    assert bad_marks["quality.relevant"]["gap"] == "invalid_quote"
+    assert bad_marks["instruction.format"]["gap"] == "invalid_quote"

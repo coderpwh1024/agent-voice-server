@@ -1877,3 +1877,161 @@ async def test_short_latin_confirm_preserves_chinese_draft_language_without_affe
     )
     assert cancel_reply.response_metadata["email_status"] == "cancelled"
     assert "Draft cancelled" in cancel_reply.text
+
+
+@pytest.mark.asyncio
+async def test_draft_audit_reuses_planned_draft_without_regenerating_body(email_runtime):
+    from app.schemas.email_skill import EmailDraftAudit
+
+    service, model, structured = email_runtime
+    structured.ainvoke.return_value = EmailDraftAudit(action="draft", needs_rewrite=False)
+
+    reply, saved = await handle_email_command(
+        HumanMessage(content="把刚才查到的三家餐厅整理成邮件草稿"),
+        None,
+        model,
+        config(),
+        operation="draft",
+        language="zh",
+        planned_subject="附近餐厅推荐",
+        planned_body="1. 外滩一号 2. 老吉士 3. 桂满陇。",
+    )
+
+    # Physically passed compact EmailDraftAudit (no subject/body fields) and only called model once.
+    assert model.with_structured_output.call_args.args[0] is EmailDraftAudit
+    assert structured.ainvoke.await_count == 1
+    assert reply.response_metadata["email_status"] == "draft"
+    assert saved is not None and saved["previewed"] is True
+    assert saved["subject"] == "附近餐厅推荐"
+    assert saved["body"] == "1. 外滩一号 2. 老吉士 3. 桂满陇。"
+    service.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_draft_audit_falls_back_to_full_rewrite_when_constraint_violated(email_runtime):
+    from app.schemas.email_skill import EmailDraftAudit
+
+    service, model, structured = email_runtime
+    structured.ainvoke.side_effect = [
+        EmailDraftAudit(action="draft", needs_rewrite=True),
+        EmailIntent(action="draft", subject="简版推荐", body="仅列 2 家：外滩一号、老吉士。"),
+    ]
+
+    reply, saved = await handle_email_command(
+        HumanMessage(content="只列前两家，不要写地址"),
+        None,
+        model,
+        config(),
+        operation="draft",
+        language="zh",
+        planned_subject="附近餐厅",
+        planned_body="1. 外滩一号（中山东一路1号）2. 老吉士（天平路41号）3. 桂满陇",
+    )
+
+    assert [call.args[0] for call in model.with_structured_output.call_args_list] == [
+        EmailDraftAudit,
+        EmailIntent,
+    ]
+    assert structured.ainvoke.await_count == 2
+    assert reply.response_metadata["email_status"] == "draft"
+    assert saved is not None and saved["body"] == "仅列 2 家：外滩一号、老吉士。"
+    service.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_confirm_fast_decision_omits_body_and_auto_upgrades_on_hidden_edit(email_runtime):
+    from app.schemas.email_skill import EmailDecisionIntent
+
+    service, model, structured = email_runtime
+    long_body = "详细正文内容：" + "外滩一号、老吉士、桂满陇、" * 25
+    draft = {
+        "user_id": "7",
+        "subject": "附近餐厅推荐",
+        "body": long_body,
+        "timing": "immediate",
+        "send_at": None,
+        "requires_confirmation": True,
+        "composing": True,
+        "edit_pending": False,
+        "paused": False,
+        "previewed": True,
+        "expires_at": datetime.now(UTC).timestamp() + 600,
+    }
+
+    # Case 1: Pure confirm uses compact EmailDecisionIntent without dumping pending body/skill_reference.
+    structured.ainvoke.return_value = EmailDecisionIntent(
+        action="confirm", direct_request=True, evidence="确认发送"
+    )
+    service.send.return_value = EmailSendResult(status="sent")
+    reply, cleared = await handle_email_command(
+        HumanMessage(content="确认发送", id="fast-confirm-1"),
+        draft,
+        model,
+        config(),
+        operation="confirm",
+        language="zh",
+    )
+    assert model.with_structured_output.call_args.args[0] is EmailDecisionIntent
+    confirm_payload = json.loads(structured.ainvoke.await_args.args[0][1].content)
+    assert "skill_reference" not in confirm_payload
+    assert "body" not in confirm_payload["pending"]
+    assert confirm_payload["pending"]["body_chars"] == len(long_body)
+    assert reply.response_metadata["email_status"] == "sent" and cleared is None
+    service.send.assert_awaited_once_with(
+        "7", "fast-confirm-1", EmailContent(subject="附近餐厅推荐", body=long_body)
+    )
+
+    # Case 2: User asks to edit while planner guessed operation="confirm" -> MUST NOT send old draft;
+    # automatically upgrades to full EmailIntent with full body and previews the updated draft.
+    service.send.reset_mock()
+    model.with_structured_output.reset_mock()
+    structured.ainvoke.reset_mock()
+    structured.ainvoke.side_effect = [
+        EmailDecisionIntent(action="edit"),
+        EmailIntent(action="edit", body="1. 外滩一号 2. 老吉士。"),
+    ]
+    edit_reply, updated = await handle_email_command(
+        HumanMessage(content="把第三家删掉然后发吧", id="confirm-actually-edit"),
+        draft,
+        model,
+        config(),
+        operation="confirm",
+        language="zh",
+    )
+    assert [call.args[0] for call in model.with_structured_output.call_args_list] == [
+        EmailDecisionIntent,
+        EmailIntent,
+    ]
+    upgrade_payload = json.loads(structured.ainvoke.await_args_list[1].args[0][1].content)
+    assert upgrade_payload["pending"]["body"] == long_body
+    assert edit_reply.response_metadata["email_status"] == "draft"
+    assert updated is not None and updated["body"] == "1. 外滩一号 2. 老吉士。"
+    service.send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_early_reject_records_diagnostic_metadata(email_runtime, monkeypatch):
+    from app.schemas.email_skill import EmailDraftAudit
+
+    service, model, structured = email_runtime
+    captured: list[dict] = []
+    monkeypatch.setattr(
+        "app.agents.email_commands.update_current_observation_metadata",
+        lambda meta: captured.append(meta),
+    )
+    structured.ainvoke.return_value = EmailDraftAudit(action="draft", recipient="other")
+    reply, saved = await handle_email_command(
+        HumanMessage(content="发邮件给张三"),
+        None,
+        model,
+        config(),
+        operation="draft",
+        planned_subject="通知",
+        planned_body="明天开会",
+    )
+    assert reply.response_metadata["email_status"] == "rejected"
+    assert saved is None
+    assert captured and captured[-1]["email_blocked_reason"] == "external_recipient"
+    assert captured[-1]["email_recipient"] == "other"
+    assert captured[-1]["email_requested_operation"] == "draft"
+    service.send.assert_not_awaited()

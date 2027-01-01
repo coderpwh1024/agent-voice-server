@@ -179,3 +179,23 @@ async def test_generated_credential_is_not_saved_as_digest(monkeypatch):
     model.with_config.return_value.ainvoke.assert_awaited_once()
     assert count == 0
     assert not (await service.list_items("alice", layer="digest")).items
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ack", ["好的。", "谢谢！", "确认发送", "ok", "再见"])
+async def test_trivial_ack_skips_reflection_and_marks_empty_evidence(extraction, ack):
+    from app.core.evaluation_evidence import NO_MEMORY_WRITTEN, capture_evidence
+
+    with capture_evidence(enabled=True) as ev:
+        ev.reflection_scheduled = True
+        ev.complete()
+        result = await MemoryReflectionService().reflect_now(
+            user_id="alice",
+            thread_id="test",
+            messages=[HumanMessage(ack)],
+            store=InMemoryStore(),
+            model_name="test",
+        )
+    assert result.status == "skipped"
+    extraction.assert_not_awaited()
+    assert NO_MEMORY_WRITTEN in ev.judge_snapshot()["scope"]

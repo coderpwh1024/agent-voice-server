@@ -249,3 +249,21 @@ def test_feedback_blocks_reserved_keys_and_forwards_timestamp_and_score_id(monke
     )
     assert client.create_score.call_args.kwargs["score_id"] == "sid-bool"
     assert client.create_score.call_args.kwargs["timestamp"] == created
+
+
+def test_user_interrupted_upserts_with_same_deterministic_score_id(monkeypatch) -> None:
+    client = Mock()
+    span = Mock(id="obs-1", trace_id="b" * 32)
+    monkeypatch.setattr(observability.settings, "LANGFUSE_ONLINE_SCORING", True)
+    monkeypatch.setattr(observability, "langfuse_client", lambda: client)
+
+    handle = observability.ObservationHandle(span, client)
+    handle.online_score("user_interrupted", False, trace_level=True)
+    first_call = client.create_score.call_args.kwargs
+
+    observability.record_online_score("user_interrupted", True, trace_id="b" * 32)
+    second_call = client.create_score.call_args.kwargs
+
+    assert first_call["score_id"] is not None
+    assert first_call["score_id"] == second_call["score_id"]
+    assert first_call["value"] == 0.0 and second_call["value"] == 1.0

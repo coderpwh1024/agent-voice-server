@@ -130,7 +130,7 @@ async def _read(
         raise ValueError("Unknown read or missing scope")
     output = await recall_memory_archive.ainvoke(args)
     if evidence := current_evidence():
-        evidence.archive(output)
+        evidence.archive(output, args=args)
     data = json.loads(output)
     status = "succeeded" if data["status"] == "found" else data["status"]
     summary = "已回查历史记录。" if status == "succeeded" else "未查到可用的历史记录。"

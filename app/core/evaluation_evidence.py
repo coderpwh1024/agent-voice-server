@@ -44,6 +44,8 @@ _MAP_TOOLS = {
     "maps_direction_transit_integrated",
 }
 _MAP_ARGS = ("city", "address", "keywords", "location", "origin", "origins", "destination")
+_ARCHIVE_ARGS = ("query", "topic", "scope", "layer", "limit")
+_EMAIL_FIELDS = ("subject", "body", "send_at")
 _WEATHER = {"晴", "多云", "阴", "晴转多云", "小雨", "中雨", "大雨", "雷阵雨", "雪", "雾"}
 
 DIRECT_REPLY = "主回答未选择应用工具（不含平台内置搜索）"
@@ -52,7 +54,16 @@ FIRST_TURN = "提示词无前一轮"
 HAS_HISTORY = "提示词有前文"
 NO_MEMORY = "提示词未提供长期记忆"
 NO_WRITE = "本轮未安排记忆写入"
-SCOPE_LABELS = {DIRECT_REPLY, MAP_AVAILABLE, FIRST_TURN, HAS_HISTORY, NO_MEMORY, NO_WRITE}
+NO_MEMORY_WRITTEN = "后台反思已完成且本轮未写入记忆"
+SCOPE_LABELS = {
+    DIRECT_REPLY,
+    MAP_AVAILABLE,
+    FIRST_TURN,
+    HAS_HISTORY,
+    NO_MEMORY,
+    NO_WRITE,
+    NO_MEMORY_WRITTEN,
+}
 
 
 def _style(text: object) -> str | None:
@@ -208,6 +219,7 @@ class EvaluationEvidence:
         self._plan: list[_TaskResult] = []
         self._complete = False
         self.reflection_scheduled = False
+        self.reflection_completed_empty = False
         self._on_finish = on_finish
         self._on_saved = on_saved
 
@@ -258,12 +270,18 @@ class EvaluationEvidence:
     def complete(self) -> None:
         self._complete = True
 
+    def reflection_finished(self, *, wrote: bool) -> None:
+        if not wrote and "memory_saved" not in self._facts:
+            self.reflection_completed_empty = True
+
     def judge_snapshot(self) -> dict[str, str]:
         result = self.snapshot()
         if self._complete:
             labels = list(self._scope)
             if not self.reflection_scheduled and "memory_saved" not in result:
                 labels.append(NO_WRITE)
+            elif self.reflection_completed_empty and "memory_saved" not in result:
+                labels.append(NO_MEMORY_WRITTEN)
             if labels:
                 result["scope"] = "；".join(labels)
         return result
@@ -285,13 +303,25 @@ class EvaluationEvidence:
         if styles:
             self._facts["memory"] = [f"已提供的记忆，{style}" for style in styles]
 
-    def archive(self, output: object) -> None:
+    def archive(self, output: object, *, args: dict[str, Any] | None = None) -> None:
         # A later archive read supersedes the initial prompt's negative evidence.
         if NO_MEMORY in self._scope:
             self._scope.remove(NO_MEMORY)
         result = _object(output)
+        status = result.get("status")
         hits = result.get("hits")
-        if result.get("status") != "found" or not isinstance(hits, list):
+        if args is not None and status in {"found", "empty"}:
+            fields = ",".join(
+                key
+                for key in _ARCHIVE_ARGS
+                if (isinstance(args.get(key), str) and args[key].strip())
+                or (type(args.get(key)) is int and args[key] > 0)
+            )
+            hit_count = min(len(hits), 20) if status == "found" and isinstance(hits, list) else 0
+            self._facts.setdefault("tool_result", []).append(
+                f"recall_memory_archive，仅核实参数名({fields})，未核实检索内容，status={status}，hits={hit_count}"
+            )
+        if status != "found" or not isinstance(hits, list):
             return
         for hit in hits[:8]:
             if isinstance(hit, dict) and (style := _style(hit.get("content"))):
@@ -309,8 +339,15 @@ class EvaluationEvidence:
                 except Exception:
                     logger.warning("Skipped memory evaluation notification")
 
-    def email(self, status: str) -> None:
-        if status in _EMAIL:
+    def email(self, status: str, *, fields: Sequence[str] = ()) -> None:
+        if status not in _EMAIL:
+            return
+        valid = [key for key in _EMAIL_FIELDS if key in fields]
+        if valid:
+            self._facts.setdefault("tool_result", []).append(
+                f"email.send，仅核实参数名({','.join(valid)})，{_EMAIL[status]}"
+            )
+        else:
             self._facts.setdefault("tool_result", []).append(f"email.send，{_EMAIL[status]}")
 
     def email_draft(

@@ -80,6 +80,9 @@ type VoiceInputSource = Literal["ws_text", "ws_asr", "ws_approval", "ws_memory_c
 
 _SHORT_LATIN_ACK_RE = re.compile(r"^(?:yes|yeah|yep|ok|okay|sure|no|nope)$")
 _FILLER_DELAY = 1.2
+_EMAIL_FILLER_DELAY = 2.2
+_PLAYBACK_ACK_GRACE_SECONDS = 5.0
+_PLAYBACK_UNACKED_GRACE_SECONDS = 8.0
 _CHAT_FILLER_DELAY = 2.2
 _CONTINUATION_SECONDS = 0.12
 _MAX_CONTINUATION_SECONDS = 2.5
@@ -90,7 +93,6 @@ _SLOW_STEPS = frozenset(
         "video.parameters",
         "image.intent",
         "memory.archive",
-        "email.prepare",
     }
 )
 
@@ -164,7 +166,7 @@ class VoiceConnection:
         self.turns: dict[str, VoiceTurn] = {}
         self.turn_traces: dict[str, str] = {}
         self.traced_turns: set[str] = set()
-        self.pending_cancellations: dict[str, tuple[float, int]] = {}
+        self.pending_cancellations: dict[str, tuple[float, int, str]] = {}
         self.timings: dict[str, dict[str, float]] = {}
         self.invalid: set[str] = set()
         self.current: VoiceTurn | None = None
@@ -178,6 +180,11 @@ class VoiceConnection:
         self.media_responses: dict[tuple[str, int], str] = {}
         self.deferred_notices: deque[str] = deque(maxlen=4)
         self.filler_response_id: str | None = None
+        self.filler_played_responses: set[str] = set()
+        self.awaiting_post_tool_answer: set[str] = set()
+        self.answer_segment_min_index: dict[str, int] = {}
+        self.preface_reclassified: set[str] = set()
+        self.preface_text_len: dict[str, int] = {}
         self.prompts = voice_prompts(session.language)
         self.has_language_turn = False
         self.completed_text_responses: set[str] = set()
@@ -341,20 +348,72 @@ class VoiceConnection:
             and not turn.interrupted
             and not turn.generated_text
             and not self._user_speaking()
+            and turn.response_id not in self.filler_played_responses
+            and self.filler_response_id != turn.response_id
             and self.tts_task
             and not self.tts_task.done()
             and queue.empty()
         ):
             self.filler_response_id = turn.response_id
+            self.filler_played_responses.add(turn.response_id)
             queue.put_nowait(self.filler_text)
             if not queue.full():
                 queue.put_nowait(SpeechText.RESET_OPENING)
 
+    def _is_answer_segment(self, response_id: str, segment: AudioSegment) -> bool:
+        return (
+            bool(segment.text)
+            and response_id not in self.awaiting_post_tool_answer
+            and segment.index >= self.answer_segment_min_index.get(response_id, 1)
+        )
+
+    def _reclassify_pre_tool_preface(self, turn: VoiceTurn, text_queue: asyncio.Queue[Any]) -> None:
+        """Demote model-leaked pre-tool chatter so formal latency measures post-tool answer only."""
+        response_id = turn.response_id
+        current_len = len(turn.generated_text)
+        if current_len <= self.preface_text_len.get(response_id, 0):
+            return
+        self.preface_text_len[response_id] = current_len
+        self.awaiting_post_tool_answer.add(response_id)
+        timing = self.timings.get(response_id)
+        if timing:
+            for key in (
+                "answer_first_text",
+                "answer_first_audio",
+                "answer_audio_sent",
+                "answer_playback_ack",
+            ):
+                timing.pop(key, None)
+
+        def _finish_preface() -> None:
+            self.answer_segment_min_index[response_id] = max(
+                self.answer_segment_min_index.get(response_id, 1), len(turn.segments) + 1
+            )
+            self.awaiting_post_tool_answer.discard(response_id)
+
+        try:
+            text_queue.put_nowait(_finish_preface)
+        except asyncio.QueueFull:
+            _finish_preface()
+        if response_id not in self.preface_reclassified:
+            self.preface_reclassified.add(response_id)
+            trace_id = self.turn_traces.get(response_id)
+            if (
+                trace_id
+                and self.settings.LANGFUSE_TRACE_VOICE
+                and timing
+                and "first_audio_sent" in timing
+            ):
+                record_online_score("turn_filler_used", 1, trace_id=trace_id)
+
     async def emit_audio(self, pcm: bytes, turn: VoiceTurn, segment: AudioSegment) -> None:
+        is_answer = self._is_answer_segment(turn.response_id, segment)
         for offset in range(0, len(pcm), 4096):
             if turn.response_id in self.invalid or self.closed.is_set():
                 return
             self.mark_timing(turn.response_id, "first_audio")
+            if is_answer:
+                self.mark_timing(turn.response_id, "answer_first_audio")
             part = pcm[offset : offset + 4096]
             self.audio_sequence += 1
             self.sequence += 1
@@ -365,9 +424,7 @@ class VoiceConnection:
                 segment.index,
                 self.audio_sequence,
             )
-            await self.outgoing.put(
-                (10, self.sequence, (turn.response_id, frame, bool(segment.text)))
-            )
+            await self.outgoing.put((10, self.sequence, (turn.response_id, frame, segment)))
             segment.samples += len(part) // 2
             self.activity = time.monotonic()
 
@@ -376,10 +433,14 @@ class VoiceConnection:
             _, _, item = await self.outgoing.get()
             async with asyncio.timeout(5):
                 if isinstance(item, tuple):
-                    response_id, frame, answer = item
+                    response_id, frame, segment = item
                     if response_id not in self.invalid:
                         await self.ws.send_bytes(frame)
-                        self._mark_delivery(response_id, "first_audio_sent", answer=answer)
+                        self._mark_delivery(
+                            response_id,
+                            "first_audio_sent",
+                            answer=self._is_answer_segment(response_id, segment),
+                        )
                 else:
                     if item.get("response_id") in self.invalid and item["type"] in {
                         "text.delta",
@@ -448,9 +509,29 @@ class VoiceConnection:
         result = {
             f"{stage}_ms": round((value - accepted) * 1000)
             for stage, value in timings.items()
-            if stage not in {"accepted", "speech_stopped", "asr_completed"}
+            if stage
+            not in {
+                "accepted",
+                "speech_stopped",
+                "asr_completed",
+                "answer_first_text",
+                "answer_first_audio",
+            }
         }
-        if "first_text" in timings and timings.get("first_audio", 0) >= timings["first_text"]:
+        if (
+            self.filler_response_id != response_id
+            and "answer_first_text" in timings
+            and timings.get("answer_first_audio", 0) >= timings["answer_first_text"]
+        ):
+            result["text_to_audio_ms"] = round(
+                (timings["answer_first_audio"] - timings["answer_first_text"]) * 1000
+            )
+        elif (
+            "first_text" in timings
+            and timings.get("first_audio", 0) >= timings["first_text"]
+            and self.filler_response_id != response_id
+            and response_id not in self.preface_reclassified
+        ):
             result["text_to_audio_ms"] = round(
                 (timings["first_audio"] - timings["first_text"]) * 1000
             )
@@ -465,21 +546,45 @@ class VoiceConnection:
             result["answer_ttfa_ms"] = max(0, round((timings["answer_audio_sent"] - start) * 1000))
         return result
 
+    def _has_unplayed_audio(self, turn: VoiceTurn, *, now: float | None = None) -> bool:
+        if not any(s.played_samples < s.samples for s in turn.segments):
+            return False
+        if turn.status in {"queued", "running"}:
+            return True
+        timing = self.timings.get(turn.response_id)
+        if not timing:
+            return True
+        acked_anchor = timing.get("answer_playback_ack") or timing.get("first_playback_ack")
+        sent_anchor = timing.get("answer_audio_sent") or timing.get("first_audio_sent")
+        anchor = acked_anchor if acked_anchor is not None else sent_anchor
+        if anchor is None:
+            return True
+        grace = (
+            _PLAYBACK_ACK_GRACE_SECONDS
+            if acked_anchor is not None
+            else _PLAYBACK_UNACKED_GRACE_SECONDS
+        )
+        total_seconds = sum(s.samples for s in turn.segments) / 24000.0
+        elapsed = (now if now is not None else time.monotonic()) - anchor
+        return elapsed <= total_seconds + grace
+
     async def cancel_response(self, response_id: str | None, reason: str) -> None:
         if not response_id or response_id in self.invalid:
             return
         turn = self._playback_turn(response_id)
         if turn is None:
             return
-        if turn.status not in {"queued", "running"} and all(
-            s.played_samples == s.samples for s in turn.segments
-        ):
+        if turn.status not in {"queued", "running"} and not self._has_unplayed_audio(turn):
+            for segment in turn.segments:
+                segment.played_samples = segment.samples
             return
         is_announcement = self.announcement is turn and response_id not in self.turns
+        phase = "during_generation" if turn.status in {"queued", "running"} else "during_playback"
         if not is_announcement:
             self.pending_cancellations[response_id] = (
                 time.monotonic(),
                 sum(max(0, s.samples - s.played_samples) for s in turn.segments),
+                phase,
             )
         self.invalid.add(response_id)
         if turn.status == "queued":
@@ -519,7 +624,7 @@ class VoiceConnection:
         pending = self.pending_cancellations.pop(response_id, None)
         if pending is None:
             return
-        started, unplayed_samples = pending
+        started, unplayed_samples, phase = pending
         cutoff_ms = max(0, round((time.monotonic() - started) * 1000))
         overrun_ms = round(unplayed_samples / 24000 * 1000)
         record_langfuse_event(
@@ -528,15 +633,26 @@ class VoiceConnection:
             trace_id=self.turn_traces.get(response_id),
             user_id=self.session.user_id,
             session_id=self.session.thread_id,
-            tags=["channel:voice", "voice:barge_in", f"barge_in:{reason}"],
+            tags=[
+                "channel:voice",
+                "voice:barge_in",
+                f"barge_in:{reason}",
+                f"barge_in_phase:{phase}",
+            ],
             output={
                 "reason": reason,
+                "barge_in_phase": phase,
                 "cutoff_ms": cutoff_ms,
                 "overrun_ms": overrun_ms,
                 "unplayed_samples": unplayed_samples,
             },
+            metadata={"barge_in_phase": phase},
             level="WARNING",
-            scores={"barge_in_cutoff_ms": cutoff_ms, "barge_in_overrun_ms": overrun_ms},
+            scores={
+                "barge_in_cutoff_ms": cutoff_ms,
+                "barge_in_overrun_ms": overrun_ms,
+                "user_interrupted": True,
+            },
         )
         if self.scorer and self.settings.LANGFUSE_TRACE_VOICE and response_id in self.traced_turns:
             self.scorer.notify(self.session.thread_id, self.turn_traces.get(response_id))
@@ -749,7 +865,7 @@ class VoiceConnection:
                                 self._mark_delivery(
                                     turn.response_id,
                                     "first_playback_ack",
-                                    answer=bool(segment.text),
+                                    answer=self._is_answer_segment(turn.response_id, segment),
                                 )
                             segment.played_samples = event.played_samples
                             if (
@@ -769,7 +885,10 @@ class VoiceConnection:
                             self._mark_delivery(
                                 turn.response_id,
                                 "first_playback_ack",
-                                answer=any(s.samples and s.text for s in turn.segments),
+                                answer=any(
+                                    s.samples and self._is_answer_segment(turn.response_id, s)
+                                    for s in turn.segments
+                                ),
                             )
                         for segment in turn.segments:
                             segment.played_samples = segment.samples
@@ -1258,23 +1377,44 @@ class VoiceConnection:
                         if turn.response_id in self.invalid:
                             turn.audio_status = "cancelled"
                             return
-                        self.mark_timing(turn.response_id, "first_speech")
                         # Keep filler sample receipts and segment numbering, but never feed
                         # the phrase back into checkpoint delivery notes after interruption.
                         filler = self.filler_response_id == turn.response_id and not turn.segments
+                        if filler and turn.generated_text:
+                            self.filler_response_id = None
+                            continue
                         segment = AudioSegment(
                             index=len(turn.segments) + 1, text="" if filler else text
                         )
-                        turn.segments.append(segment)
-                        await self.emit(
-                            "audio.segment.started",
-                            response_id=turn.response_id,
-                            segment_index=segment.index,
-                            text=text,
-                        )
+                        started_emitted = False
+                        if not filler:
+                            self.mark_timing(turn.response_id, "first_speech")
+                            turn.segments.append(segment)
+                            await self.emit(
+                                "audio.segment.started",
+                                response_id=turn.response_id,
+                                segment_index=segment.index,
+                                text=text,
+                            )
+                            started_emitted = True
                         for attempt in range(3):
                             try:
                                 async for pcm in self.provider.synthesize(tts, text):
+                                    if filler and not started_emitted and turn.generated_text:
+                                        # Formal answer arrived before any filler audio was ready;
+                                        # drop the stale filler so formal playback is not queued.
+                                        self.filler_response_id = None
+                                        break
+                                    if not started_emitted:
+                                        self.mark_timing(turn.response_id, "first_speech")
+                                        turn.segments.append(segment)
+                                        await self.emit(
+                                            "audio.segment.started",
+                                            response_id=turn.response_id,
+                                            segment_index=segment.index,
+                                            text=text,
+                                        )
+                                        started_emitted = True
                                     await self.emit_audio(pcm, turn, segment)
                                 break
                             except (TimeoutError, SpeechProviderError) as error:
@@ -1301,6 +1441,8 @@ class VoiceConnection:
                         if turn.response_id in self.invalid:
                             turn.audio_status = "cancelled"
                             return
+                        if not started_emitted:
+                            continue
                         segment.complete = True
                         await self.emit(
                             "audio.segment.done",
@@ -1416,6 +1558,7 @@ class VoiceConnection:
                     filler.cancel()
                     filler = None
                 self.mark_timing(turn.response_id, "first_text")
+                self.mark_timing(turn.response_id, "answer_first_text")
                 turn.generated_text += text
                 await self.emit("text.delta", response_id=turn.response_id, text=text)
                 await self.enqueue_speech(text_queue, text)
@@ -1516,6 +1659,8 @@ class VoiceConnection:
                     elif event.type == "message":
                         message = event.content
                         if message.type == "ai":
+                            if message.tool_calls and turn.generated_text:
+                                self._reclassify_pre_tool_preface(turn, text_queue)
                             for tool in message.tool_calls:
                                 await self.emit(
                                     "tool.started",
@@ -1537,24 +1682,42 @@ class VoiceConnection:
                             data = message.custom_data
                             if key := _media_key(data):
                                 self.media_responses[key] = turn.response_id
-                            if not turn.generated_text and data.get("type") == "execution.progress":
+                            if data.get("type") == "execution.progress":
                                 running_stages = {
                                     step.get("stage")
                                     for step in data.get("steps", [])
                                     if step.get("status") == "running"
                                 }
-                                if running_stages & _SLOW_STEPS and filler_stage != "slow":
-                                    if filler is not None:
-                                        filler.cancel()
-                                    filler_stage = "slow"
-                                    filler = asyncio.get_running_loop().call_later(
-                                        _FILLER_DELAY, self._play_filler, turn, text_queue
-                                    )
-                                elif "chat.answer" in running_stages and filler is None:
-                                    filler_stage = "chat"
-                                    filler = asyncio.get_running_loop().call_later(
-                                        _CHAT_FILLER_DELAY, self._play_filler, turn, text_queue
-                                    )
+                                if turn.generated_text and (running_stages - {"chat.answer"}):
+                                    # Tools inside voice_chat emit progress events rather than
+                                    # top-level AI tool_calls messages; demote leaked preface here.
+                                    self._reclassify_pre_tool_preface(turn, text_queue)
+                                elif (
+                                    not turn.generated_text
+                                    and turn.response_id not in self.filler_played_responses
+                                ):
+                                    if running_stages & _SLOW_STEPS and filler_stage != "slow":
+                                        if filler is not None:
+                                            filler.cancel()
+                                        filler_stage = "slow"
+                                        filler = asyncio.get_running_loop().call_later(
+                                            _FILLER_DELAY, self._play_filler, turn, text_queue
+                                        )
+                                    elif "email.prepare" in running_stages and filler_stage not in {
+                                        "slow",
+                                        "email",
+                                    }:
+                                        if filler is not None:
+                                            filler.cancel()
+                                        filler_stage = "email"
+                                        filler = asyncio.get_running_loop().call_later(
+                                            _EMAIL_FILLER_DELAY, self._play_filler, turn, text_queue
+                                        )
+                                    elif "chat.answer" in running_stages and filler is None:
+                                        filler_stage = "chat"
+                                        filler = asyncio.get_running_loop().call_later(
+                                            _CHAT_FILLER_DELAY, self._play_filler, turn, text_queue
+                                        )
                             await self.emit(
                                 "agent.custom",
                                 response_id=turn.response_id,
@@ -1725,6 +1888,7 @@ class VoiceConnection:
                         turn.execution_status = "cancelled"
                 await self._finish_tts(turn, tts_task, queue, cancelled)
             finally:
+                self.awaiting_post_tool_answer.discard(turn.response_id)
                 if self.tts_task is tts_task:
                     self.tts_task = None
                 self.turn_cancelled.pop(turn.response_id, None)
@@ -1754,6 +1918,8 @@ class VoiceConnection:
             )
             turn_obs.online_score("turn_succeeded", turn.status == "completed", trace_level=True)
             turn_obs.online_score("user_interrupted", turn.interrupted, trace_level=True)
+            if turn.response_id == self.wake_greeting_response_id and not turn.input_text:
+                turn_obs.online_score("turn_wake_greeting", True, trace_level=True)
             if turn.generated_text.strip():
                 turn_obs.online_score(
                     "voice_ux", score_voice_friendliness(turn.generated_text), trace_level=True

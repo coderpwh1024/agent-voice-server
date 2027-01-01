@@ -48,7 +48,13 @@ async def test_delivery_uses_registered_address_and_logs_no_content(delivery, ca
             "7", "request", EmailContent(subject="私人主题", body="私人正文")
         )
     assert result.status == "sent"
-    assert evidence.snapshot() == {"tool_result": "email.send，已向注册邮箱提交发送，未经收件确认"}
+    assert evidence.snapshot() == {
+        "tool_result": "email.send，仅核实参数名(subject,body)，已向注册邮箱提交发送，未经收件确认"
+    }
+    assert all(
+        value not in str(evidence.snapshot())
+        for value in ["私人主题", "私人正文", "user@example.com"]
+    )
     users.get_by_id.assert_awaited_once_with(7)
     sender.send_email.assert_awaited_once_with("user@example.com", "私人主题", "私人正文")
     assert tasks.reserve.await_count == tasks.mark_sent.await_count == 1
